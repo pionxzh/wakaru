@@ -27,12 +27,13 @@ var example4 = 1 + "".concat(foo, "bar").concat(baz);
 var example5 = "".concat(1, f, "oo", true).concat(b, "ar", 0).concat(baz);
 var example6 = "test ".concat(foo, " ").concat(bar);
 "#;
-    // VarDeclToLetConst converts var to const since these vars are never reassigned.
+    // `1 + <template>` merges once the concat chain is a template: `1` is a
+    // primitive, so converting it first changes nothing.
     let expected = r#"
 var example1 = `the simple ${form}`;
 var example2 = `${1}`;
-var example3 = 1 + `${foo}${bar}${baz}`;
-var example4 = 1 + `${foo}bar${baz}`;
+var example3 = `${1}${foo}${bar}${baz}`;
+var example4 = `${1}${foo}bar${baz}`;
 var example5 = `${1}${f}oo${true}${b}ar${0}${baz}`;
 var example6 = `test ${foo} ${bar}`;
 "#;
@@ -854,11 +855,33 @@ fn splices_template_operands_instead_of_nesting() {
 var a = `<${tag}>` + `|` + body;
 var b = "head: " + `${x} of ${y}` + tail;
 var c = n + `:${m}` + 1;
+var d = 2 + `:${m}` + 1;
+var e = n + o + `:${m}`;
 "#;
+    // `c` converts `n` before `m` once merged, `+` after it: accepted under
+    // `string_coercion_hint`. A primitive `2` or the primitive sum `n + o`
+    // converts the same either way.
     let expected = r#"
 var a = `<${tag}>|${body}`;
 var b = `head: ${x} of ${y}${tail}`;
 var c = `${n}:${m}${1}`;
+var d = `${2}:${m}${1}`;
+var e = `${n + o}:${m}`;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn chain_led_by_a_rewritten_concat_merges_in_one_pass() {
+    // The concat chain only becomes a template while its children are
+    // visited; the `+` around it then reads as string-led.
+    let input = r#"
+var id = "".concat(a(2), "-").concat(a(1), "-") + a(3);
+var css = n.pre + "(".concat(f(n.body), ")") + g(n.post);
+"#;
+    let expected = r#"
+var id = `${a(2)}-${a(1)}-${a(3)}`;
+var css = `${n.pre}(${f(n.body)})${g(n.post)}`;
 "#;
     assert_eq_normalized(&apply(input), expected);
 }

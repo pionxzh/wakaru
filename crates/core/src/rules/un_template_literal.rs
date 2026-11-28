@@ -141,6 +141,12 @@ impl VisitMut for UnTemplateLiteral<'_> {
             expr.visit_mut_children_with(self);
         } else {
             expr.visit_mut_children_with(self);
+            // A child may only now be a template (`"".concat(a, "-") + b` once
+            // its concat chain is rewritten), which makes this chain
+            // string-led.
+            if let Some(next) = rewrite_plus_chain(expr, self.level) {
+                *expr = next;
+            }
         }
         if let Expr::Tpl(tpl) = expr {
             normalize_escaped_newline_template_raw(tpl, self.level);
@@ -510,15 +516,17 @@ fn is_inline_template_helper(expr: &Expr) -> bool {
 /// semantics (e.g. `a + b + "c"` → `` `${a + b}c` `` not `` `${a}${b}c` ``).
 ///
 /// A plus chain evaluates and coerces its operands in the same order a
-/// template does; the only difference is the coercion hint (`+` uses
+/// template does; the main difference is the coercion hint (`+` uses
 /// `default`, a template uses `string`), which matters for objects whose
-/// `valueOf` and `toString` disagree. Babel loose mode, Babel 6, SWC loose
-/// (≥ 1.2.155), TypeScript ≤ 4.4, esbuild ≤ 0.12.5, and Closure (ES5 output)
-/// lower templates to this exact shape, indistinguishable from handwritten
-/// concatenation. `standard` accepts the hint change under the
-/// `string_coercion_hint` assumption (`rewrite-assumptions.md`); `minimal`
-/// rewrites only when every substitution is a syntax-proven primitive, where
-/// the hint is irrelevant.
+/// `valueOf` and `toString` disagree. The order differs only for a lone
+/// leading operand before a template with substitutions: `` a + `x${b}` ``
+/// converts `a` after `b`, the merged `` `${a}x${b}` `` before. Babel loose
+/// mode, Babel 6, SWC loose (≥ 1.2.155), TypeScript ≤ 4.4, esbuild ≤ 0.12.5,
+/// and Closure (ES5 output) lower templates to the plain-literal shape,
+/// indistinguishable from handwritten concatenation. `standard` accepts both
+/// differences under the `string_coercion_hint` assumption
+/// (`rewrite-assumptions.md`); `minimal` rewrites only when every
+/// substitution is a syntax-proven primitive, where neither is observable.
 fn rewrite_plus_chain(expr: &Expr, level: RewriteLevel) -> Option<Expr> {
     // Collect the flat left-associative operand list
     let mut operands: Vec<&Expr> = Vec::new();

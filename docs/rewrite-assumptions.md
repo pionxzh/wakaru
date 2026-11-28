@@ -550,9 +550,22 @@ substituted values coerce to the same string under ToPrimitive hint `default`
 `Hello ${name}!`        // ToString(name): toString first
 ```
 
-Evaluation order is identical in both forms — each operand is evaluated and
-coerced before the next is evaluated — so the hint is the only difference. It
-is observable for objects whose `valueOf` returns a primitive that differs from
+For a chain of plain string literals and values, evaluation order is identical
+in both forms — each operand is evaluated and coerced before the next is
+evaluated — so the hint is the only difference. A chain whose first string
+operand is itself a template with substitutions, led by a single other
+operand, also moves that operand's coercion:
+
+```js
+a + `x${b()}`     // b() runs and is converted, then a is converted
+`${a}x${b()}`     // a is converted, then b() runs and is converted
+```
+
+The assumption covers this too: a substituted value's string does not depend
+on side effects of the substitutions after it. Two or more leading operands do
+not move anything, since their sum is a primitive computed first.
+
+The hint difference is observable for objects whose `valueOf` returns a primitive that differs from
 their `toString` (date/time libraries such as moment, dayjs, and luxon return a
 timestamp from `valueOf`), for `Symbol.toPrimitive` implementations that branch
 on the hint, and for objects whose `valueOf` throws (Temporal). Every built-in
