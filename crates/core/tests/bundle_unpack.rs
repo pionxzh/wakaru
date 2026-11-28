@@ -1119,6 +1119,64 @@ fn webpack4_global_var_injection_exposes_named_exports() {
 }
 
 #[test]
+fn webpack4_global_var_injection_declares_recovered_exports_with_let() {
+    // The late recovery exposes these exports after the pipeline's
+    // `VarDeclToLetConst`; the kind is decided again for its declarations.
+    let source = r#"
+!function(modules) {
+  function require(id) {
+    var module = { exports: {} };
+    modules[id](module, module.exports, require);
+    return module.exports;
+  }
+  return require("./src/entry.js");
+}({
+  "./node_modules/process/browser.js": function(module) {
+    module.exports = { cwd: function() { return "/"; } };
+  },
+  "./src/path.js": function(module, exports, __webpack_require__) {
+    (function(process) {
+      function normalizeArray(parts) {
+        for (var up = 0, i = parts.length - 1; i >= 0; i--) parts[i] === ".." && up++;
+        return parts;
+      }
+      exports.resolve = function() {
+        return normalizeArray([process.cwd()]).join(exports.sep);
+      };
+      exports.sep = "/";
+      var substr = "b" === "ab".substr(-1) ? function(s, a) { return s.substr(a); } : function(s, a) { return s.substr(a + 1); };
+      exports.ext = function(p) { return substr(p, 1); };
+    }).call(this, __webpack_require__("./node_modules/process/browser.js"));
+  },
+  "./src/entry.js": function(module, exports, __webpack_require__) {
+    var path = __webpack_require__("./src/path.js");
+    module.exports = path.resolve() + path.ext("x");
+  }
+});
+"#;
+
+    let output = unpack(
+        source,
+        DecompileOptions {
+            filename: "webpack4-global-injection-kinds.js".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("webpack4 global injection should unpack");
+    let provider = output
+        .modules
+        .iter()
+        .find(|(name, _)| name == "src/path.js")
+        .map(|(_, code)| code)
+        .expect("expected injected-global provider");
+    assert!(
+        provider.contains("export") && !provider.contains("var "),
+        "the recovered exports must not stay `var`:\n{provider}"
+    );
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+}
+
+#[test]
 fn webpack4_injected_global_fallback_exposes_default_export() {
     let source = r#"
 !function(modules) {

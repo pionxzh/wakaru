@@ -622,7 +622,10 @@ rationale, or level gating appear.
   construct declarations must emit the consumed statements' kind (or `var`)
   and let this rule decide mutability — it converts `var` to `let`/`const`
   but never widens an existing `const`, so a hardcoded `const` on a binding
-  that is later written ships a runtime `TypeError`.
+  that is later written ships a runtime `TypeError`. Unpack Phase 2's late
+  ESM recovery runs `UnEsm` again after this rule, and its declarations
+  (`export var name`, `var name = require(…)`) start as `var`; when the
+  module then has a module-level `var`, Phase 2 runs this rule again.
 - **ArgRest → UnRestArrayCopy** — hard chain: UnRestArrayCopy detects the
   Babel copy loop for rest params that ArgRest just created. ArgRest is
   `standard+`. Nested arrows read the enclosing function's `arguments`, so

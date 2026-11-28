@@ -7,8 +7,8 @@ use std::sync::Arc;
 use anyhow::{bail, Result};
 use swc_core::common::{sync::Lrc, Globals, Mark, SourceMap, SyntaxContext, DUMMY_SP, GLOBALS};
 use swc_core::ecma::ast::{
-    AssignExpr, AssignOp, AssignTarget, Expr, ExprStmt, Ident, IdentName, MemberExpr, MemberProp,
-    Module, ModuleDecl, ModuleItem, ObjectLit, SimpleAssignTarget, Stmt,
+    AssignExpr, AssignOp, AssignTarget, Decl, Expr, ExprStmt, Ident, IdentName, MemberExpr,
+    MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit, SimpleAssignTarget, Stmt, VarDeclKind,
 };
 use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
@@ -79,6 +79,7 @@ use crate::rules::{
     lowers_to_commonjs_namespace, ImportDedup, ImportSourceRename, PipelineMode, RewriteLevel,
     RulePipelineOptions, SimplifySequence, UnAssignmentMerging, UnConditionals,
     UnConditionalsAssignmentOnly, UnEsbuildKeepNames, UnImportRename, UnOptionalChaining,
+    VarDeclToLetConst,
 };
 use crate::sourcemap_rename::{apply_sourcemap_renames, parse_sourcemap};
 use crate::synthetic_import_cleanup::downgrade_unused_synthetic_imports;
@@ -318,6 +319,19 @@ fn run_un_esm_range(
             .with_interface_plan(plan),
     );
     import_tags.into_inner()
+}
+
+/// Whether a statement at module level, exported or not, is a `var`
+/// declaration.
+fn has_module_level_var(module: &Module) -> bool {
+    module.body.iter().any(|item| {
+        let decl = match item {
+            ModuleItem::Stmt(Stmt::Decl(decl)) => decl,
+            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export)) => &export.decl,
+            _ => return false,
+        };
+        matches!(decl, Decl::Var(var) if var.kind == VarDeclKind::Var)
+    })
 }
 
 /// What Phase 2's rule range reads from the other modules.
@@ -1465,6 +1479,15 @@ pub(super) fn unpack_multi_module_with_plan(
                                 .is_some_and(|facts| facts.stays_commonjs),
                     ),
             );
+            // The recovery's `UnEsm` declares the bindings it recovers
+            // (`export var name`, `var name = require(…)`) with `var`, after
+            // the range above ran `VarDeclToLetConst`; decide their kind.
+            if has_module_level_var(&module) {
+                module.visit_mut_with(&mut VarDeclToLetConst::new_with_level(
+                    unresolved_mark,
+                    options.level,
+                ));
+            }
             module.visit_mut_with(&mut UnOptionalChaining::new(unresolved_mark, options.level));
             module.visit_mut_with(&mut UnConditionalsAssignmentOnly);
             // Unpack counterpart of the pipeline's UnConditionals2 cleanup pass.
