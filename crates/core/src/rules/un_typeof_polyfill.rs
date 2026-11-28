@@ -10,6 +10,7 @@ use super::helper_matcher::{
     remove_import_specifiers_by_binding, remove_var_declarators_by_binding, BindingKey,
 };
 use super::transpiler_helper_utils::{LocalHelperContext, TranspilerHelperKind};
+use super::UnTypeofStrict;
 
 /// Detects and simplifies Babel's `_typeof` polyfill.
 ///
@@ -49,8 +50,16 @@ fn run_un_typeof_polyfill(module: &mut Module, local_helpers: &LocalHelperContex
         return;
     }
 
-    let mut replacer = TypeofReplacer { helpers: &helpers };
+    let mut replacer = TypeofReplacer {
+        helpers: &helpers,
+        replaced: false,
+    };
     module.visit_mut_with(&mut replacer);
+    // UnTypeofStrict ran before this rule, so `_typeof(x) == "object"` only
+    // now reads as a typeof comparison it would upgrade.
+    if replacer.replaced {
+        module.visit_mut_with(&mut UnTypeofStrict);
+    }
 
     // Remove declarations if no remaining references
     let safe_to_remove = removable_without_remaining_refs(module, &helpers);
@@ -67,6 +76,7 @@ fn run_un_typeof_polyfill(module: &mut Module, local_helpers: &LocalHelperContex
 
 struct TypeofReplacer<'a> {
     helpers: &'a HashSet<BindingKey>,
+    replaced: bool,
 }
 
 impl VisitMut for TypeofReplacer<'_> {
@@ -101,6 +111,7 @@ impl VisitMut for TypeofReplacer<'_> {
             return;
         }
 
+        self.replaced = true;
         *expr = Expr::Unary(UnaryExpr {
             span: DUMMY_SP,
             op: UnaryOp::TypeOf,

@@ -233,3 +233,30 @@ const x = typeof y === `object`;
 "#;
     assert_eq_normalized(&render(input), expected);
 }
+
+#[test]
+fn loose_comparison_of_replaced_call_becomes_strict() {
+    // UnTypeofStrict runs before the polyfill is recognized, so the
+    // comparison only becomes a typeof comparison once the call is replaced.
+    let input = r#"
+var _typeof = typeof Symbol == "function" && typeof Symbol.iterator == "symbol" ? function(e) { return typeof e; } : function(e) {
+    if (e && typeof Symbol == "function" && e.constructor === Symbol && e !== Symbol.prototype) {
+        return "symbol";
+    }
+    return typeof e;
+};
+export function f(y) {
+    if ("object" != _typeof(y) || !y) return y;
+    return _typeof(y) == "symbol";
+}
+"#;
+    let expected = r#"
+export function f(y) {
+    if (typeof y !== "object" || !y) {
+        return y;
+    }
+    return typeof y === "symbol";
+}
+"#;
+    assert_eq_normalized(&render(input), expected);
+}
