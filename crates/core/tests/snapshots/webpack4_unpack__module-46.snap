@@ -250,8 +250,9 @@ function z(e, n) {
             }
             N = O(_);
         }
-        if (N !== null) var c = true;
-        else {
+        if (N !== null) {
+            var c = true;
+        } else {
             const s = O(j);
             if (s !== null) {
                 o(F, s.startTime - n);

@@ -316,7 +316,9 @@ export const cloneElement = function(e, t, n) {
         if (t.key !== undefined) {
             e_key = `${t.key}`;
         }
-        if (e.type && e.type.defaultProps) var c = e.type.defaultProps;
+        if (e.type && e.type.defaultProps) {
+            var c = e.type.defaultProps;
+        }
         for(s in t){
             if (hasOwnProperty.call(t, s) && !O.hasOwnProperty(s)) {
                 o[s] = t[s] === undefined && c !== undefined ? c[s] : t[s];

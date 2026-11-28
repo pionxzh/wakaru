@@ -2417,8 +2417,9 @@ const ChangeEventPlugin = {
     extractEvents: function(e, t, n, r) {
         const o = t ? jn(t) : window;
         let i = o.nodeName && o.nodeName.toLowerCase();
-        if (i === "select" || i === "input" && o.type === "file") var a = vr;
-        else if (sr(o)) {
+        if (i === "select" || i === "input" && o.type === "file") {
+            var a = vr;
+        } else if (sr(o)) {
             if (_isInputEventSupported) {
                 a = Tr;
             } else {
@@ -7580,11 +7581,12 @@ function El(e) {
             yn = Bt;
             let focusedElem = sn();
             if (fn(focusedElem)) {
-                if ("selectionStart" in focusedElem) var selectionRange = {
-                    start: focusedElem.selectionStart,
-                    end: focusedElem.selectionEnd
-                };
-                else {
+                if ("selectionStart" in focusedElem) {
+                    var selectionRange = {
+                        start: focusedElem.selectionStart,
+                        end: focusedElem.selectionEnd
+                    };
+                } else {
                     e: {
                         let c = (selectionRange = (selectionRange = focusedElem.ownerDocument) && selectionRange.defaultView || window).getSelection && selectionRange.getSelection();
                         if (c && c.rangeCount !== 0) {

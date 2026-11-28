@@ -4552,7 +4552,9 @@ exports.e = function () { return 5; };
     assert_eq_normalized(
         &output,
         r#"
-if (globalThis.flag) var _A = 1;
+if (globalThis.flag) {
+    var _A = 1;
+}
 try {
     var _b = globalThis.x;
 } catch (e) {}

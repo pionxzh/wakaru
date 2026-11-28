@@ -133,13 +133,23 @@ const fn = () => {
 }
 
 #[test]
-fn does_not_wrap_var_declaration_in_if_body() {
-    // Reused from packages/unminify/src/transformations/__tests__/un-curly-braces.spec.ts
+fn wraps_var_declaration_body() {
+    // `var` is function-scoped, so the block declares the same binding; the
+    // block form lets later rules split declarators and decide let/const.
     let input = r#"
 if (a) var b = 1;
+for (;;) var c = f(), d = g(c);
+"#;
+    let expected = r#"
+if (a) {
+    var b = 1;
+}
+for (;;) {
+    var c = f(), d = g(c);
+}
 "#;
     let output = apply(input);
-    assert_eq_normalized(&output, input);
+    assert_eq_normalized(&output, expected);
 }
 
 #[test]

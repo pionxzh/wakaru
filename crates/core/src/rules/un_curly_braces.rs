@@ -1,7 +1,7 @@
 use swc_core::common::DUMMY_SP;
 use swc_core::ecma::ast::{
-    ArrowExpr, ArrowFunctionBody, BlockStmt, Decl, DoWhileStmt, EmptyStmt, Expr, ForInStmt,
-    ForOfStmt, ForStmt, FunctionBody, IfStmt, ReturnStmt, Stmt, VarDeclKind, WhileStmt,
+    ArrowExpr, ArrowFunctionBody, BlockStmt, DoWhileStmt, EmptyStmt, Expr, ForInStmt, ForOfStmt,
+    ForStmt, FunctionBody, IfStmt, ReturnStmt, Stmt, WhileStmt,
 };
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
@@ -118,7 +118,10 @@ impl VisitMut for UnCurlyBraces {
     }
 }
 
-/// Wrap a body statement in a block unless it is already a block or a var declaration.
+/// Wrap a body statement in a block unless it already is one. A `var` body
+/// wraps too: `var` is function-scoped, so `for (;;) var x = f();` and
+/// `for (;;) { var x = f(); }` declare the same binding, and only the block
+/// form lets later rules split its declarators or decide `let`/`const`.
 fn wrap_body(body: Box<Stmt>) -> Box<Stmt> {
     if should_skip_wrapping(&body) {
         body
@@ -131,7 +134,6 @@ fn should_skip_wrapping(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Block(_) => true,
         Stmt::Empty(_) => true,
-        Stmt::Decl(Decl::Var(v)) if v.kind == VarDeclKind::Var => true,
         _ => false,
     }
 }

@@ -201,7 +201,9 @@ rationale, or level gating appear.
   matchers in `un_webpack_interop.rs` do not recognize. The JS-era wakaru ran
   it first; the Rust pipeline cannot until those matchers handle the
   block-body form. Produces the block shapes UnConditionals and UnParameters
-  expect.
+  expect. A body that is a lone `var` declaration is wrapped too, so later
+  rules can split its declarators and VarDeclToLetConst can decide them; in
+  statement position a `var` could never become `let` or `const`.
 - **UnTypeConstructor** — whole rule is `aggressive` only. `+x` → `Number(x)`
   changes BigInt behavior from throwing to conversion, while `x + ""` →
   `String(x)` changes the coercion hint observed by `Symbol.toPrimitive`.
