@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_eq_normalized, render_rule};
+use common::{assert_eq_normalized, render, render_rule};
 use wakaru_core::rules::UnReturn;
 
 fn apply(input: &str) -> String {
@@ -192,4 +192,30 @@ function f() {
 }
 "#;
     assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn trailing_return_void_of_a_short_circuit_becomes_an_if_in_the_pipeline() {
+    // UnReturn leaves `(a && b())` as the statement; the late conditional
+    // pass converts it in the same run.
+    let input = r#"
+export function f(x, d) {
+  if (x) return void (d.v = 1);
+  k(d);
+  return void (false === d.w && (delete d.w, m(d)));
+}
+"#;
+    let expected = r#"
+export function f(x, d) {
+  if (x) {
+    return void (d.v = 1);
+  }
+  k(d);
+  if (d.w === false) {
+    delete d.w;
+    m(d);
+  }
+}
+"#;
+    assert_eq_normalized(&render(input), expected);
 }

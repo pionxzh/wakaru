@@ -152,6 +152,19 @@ impl VisitMut for UnConditionalsExprStmtOnly {
 /// Convert a single statement, returning one or more statements.
 fn convert_stmt(stmt: Stmt, mode: Mode) -> Vec<Stmt> {
     match stmt {
+        // A parenthesized statement expression comes from a rewrite (UnReturn
+        // turns `return void (a && b())` into `(a && b());`); the printer
+        // drops the parens, so look through them. A statement this pass does
+        // not convert keeps them.
+        Stmt::Expr(ExprStmt { expr, span }) if matches!(*expr, Expr::Paren(_)) => {
+            let converted =
+                try_convert_expr_stmt_to_if(span, strip_parens_owned(*expr.clone()), mode);
+            if matches!(converted.as_slice(), [Stmt::Expr(_)]) {
+                vec![Stmt::Expr(ExprStmt { expr, span })]
+            } else {
+                converted
+            }
+        }
         Stmt::Expr(ExprStmt { expr, span }) => try_convert_expr_stmt_to_if(span, *expr, mode),
         Stmt::Return(ReturnStmt {
             span,
@@ -764,7 +777,9 @@ fn return_stmts(span: Span, arg: Box<Expr>, mode: Mode) -> Vec<Stmt> {
         .into_iter()
         .flat_map(|stmt| match stmt {
             Stmt::Expr(ExprStmt { span, expr }) => expr_stmts(span, expr, mode),
-            other => vec![other],
+            // `return (c = v, t ? a : b)`: the trailing return can itself be
+            // a return ternary to split.
+            other => convert_stmt(other, mode),
         })
         .collect()
 }

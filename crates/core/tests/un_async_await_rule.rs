@@ -3240,7 +3240,9 @@ async function r(r) {
   const e = [];
   try {
     for await (const o of r) {
-      if (o.done) break;
+      if (o.done) {
+        break;
+      }
       e.push(await normalize_item(o));
     }
   } finally {

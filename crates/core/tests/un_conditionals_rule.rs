@@ -859,3 +859,45 @@ if (flag) {
 "#;
     assert_eq_normalized(&apply(input), expected);
 }
+
+#[test]
+fn return_ternary_branch_ending_in_a_ternary_splits_again() {
+    let input = r#"
+function f() {
+  return hook ? got : (c = el.value, typeof c === "string" ? c.trim() : c ?? "");
+}
+"#;
+    let expected = r#"
+function f() {
+  if (hook) {
+    return got;
+  }
+  c = el.value;
+  if (typeof c === "string") {
+    return c.trim();
+  }
+  return c ?? "";
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn parenthesized_statement_expression_converts() {
+    let input = r#"
+(d.v === false && (delete d.v, reset(d)));
+(ready || wait());
+(plain, value);
+"#;
+    let expected = r#"
+if (d.v === false) {
+  delete d.v;
+  reset(d);
+}
+if (!ready) {
+  wait();
+}
+plain, value;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
