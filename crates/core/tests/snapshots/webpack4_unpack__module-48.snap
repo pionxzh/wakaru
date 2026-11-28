@@ -2712,7 +2712,11 @@ function Qr(e, t) {
     if (Br && qr(Br, n)) {
         return null;
     }
-    return Br = n, (e = Bn.getPooled(Hr.select, $r, e, t)).type = "select", e.target = Wr, Fn(e), e;
+    Br = n;
+    (e = Bn.getPooled(Hr.select, $r, e, t)).type = "select";
+    e.target = Wr;
+    Fn(e);
+    return e;
 }
 const SelectEventPlugin = {
     eventTypes: Hr,

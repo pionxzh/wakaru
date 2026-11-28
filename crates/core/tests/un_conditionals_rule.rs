@@ -708,3 +708,90 @@ if (a) {
     let output = apply(input);
     assert_eq_normalized(&output, expected);
 }
+
+#[test]
+fn return_ternary_splits_sequence_branches() {
+    let input = r#"
+function f() {
+  return c ? (a(), 1) : (b(), x && y(), 2);
+}
+"#;
+    let expected = r#"
+function f() {
+  if (c) {
+    a();
+    return 1;
+  }
+  b();
+  if (x) {
+    y();
+  }
+  return 2;
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn return_ternary_chain_and_switch_split_sequence_branches() {
+    let input = r#"
+function f() {
+  return p ? (a(), 1) : q ? (b(), 2) : 3;
+}
+function g() {
+  return k === "a" ? (a(), 1) : k === "b" ? (b(), 2) : (c(), 3);
+}
+"#;
+    let expected = r#"
+function f() {
+  if (p) {
+    a();
+    return 1;
+  }
+  if (q) {
+    b();
+    return 2;
+  }
+  return 3;
+}
+function g() {
+  switch (k) {
+    case "a":
+      a();
+      return 1;
+    case "b":
+      b();
+      return 2;
+    default:
+      c();
+      return 3;
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn nested_pass_converts_split_off_nested_actions() {
+    let input = r#"
+function f() {
+  return c ? (x && (p ? g() : h()), 1) : 2;
+}
+"#;
+    let expected = r#"
+function f() {
+  if (c) {
+    if (x) {
+      if (p) {
+        g();
+      } else {
+        h();
+      }
+    }
+    return 1;
+  }
+  return 2;
+}
+"#;
+    assert_eq_normalized(&apply_nested(input), expected);
+}

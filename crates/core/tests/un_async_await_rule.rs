@@ -3652,3 +3652,43 @@ function collect(output) {
         "writes to outer bindings must stay:\n{output}"
     );
 }
+
+#[test]
+fn generator_loop_with_work_before_the_yield_in_the_if_body() {
+    // UnConditionals splits `return cond ? (log(index), [4, X]) : [3, 4]` into
+    // an if-body with the split-off work before the opcode return.
+    let input = r#"
+function iter_items(items) {
+  var index;
+  return __generator(this, function (_a) {
+    switch (_a.label) {
+      case 0:
+        index = 0, _a.label = 1;
+      case 1:
+        if (index < items.length) {
+          log(index);
+          return [4, items[index]];
+        }
+        return [3, 4];
+      case 2:
+        _a.sent(), _a.label = 3;
+      case 3:
+        return index++, [3, 1];
+      case 4:
+        return [2];
+    }
+  });
+}
+"#;
+    let expected = r#"
+function* iter_items(items) {
+  var index;
+  index = 0;
+  for (; index < items.length; index++) {
+    log(index);
+    yield items[index];
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}

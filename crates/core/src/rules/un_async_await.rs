@@ -779,8 +779,9 @@ fn expand_terser_case_stmts(stmts: &[Stmt]) -> Vec<Stmt> {
 
 /// Rearrange `if (test) { return [opcode, X]; } return [3, N];` into
 /// `if (!test) return [3, N]; return [opcode, X];` so the goto ends up in
-/// the if-body where `loop_break_test` can detect it. `SimplifySequence`
-/// produces this pattern from `return test ? [opcode, X] : [3, N]`.
+/// the if-body where `loop_break_test` can detect it. `UnConditionals`
+/// produces this pattern from `return test ? [opcode, X] : [3, N]`; the
+/// if-body may also carry the statements split from a sequence branch.
 fn try_rearrange_if_goto_pair(stmts: &[Stmt], result: &mut Vec<Stmt>) -> Option<usize> {
     if stmts.len() < 2 {
         return None;
@@ -816,7 +817,12 @@ fn if_body_has_opcode_return(stmt: &Stmt) -> bool {
             .arg
             .as_deref()
             .is_some_and(|a| is_opcode_like(strip_parens(a))),
-        Stmt::Block(block) if block.stmts.len() == 1 => if_body_has_opcode_return(&block.stmts[0]),
+        // `if (test) { work; return [opcode, X]; }`: UnConditionals splits
+        // the sequence of `return test ? (work, [opcode, X]) : [3, N]` into
+        // statements before the opcode return.
+        Stmt::Block(block) => block.stmts.split_last().is_some_and(|(last, work)| {
+            if_body_has_opcode_return(last) && work.iter().all(|stmt| matches!(stmt, Stmt::Expr(_)))
+        }),
         _ => false,
     }
 }

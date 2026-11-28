@@ -862,7 +862,7 @@ fn for_head_has_lexical_decl(head: &ForHead) -> bool {
 // Existing helpers
 // ---------------------------------------------------------------------------
 
-fn split_return(span: swc_core::common::Span, arg: Box<Expr>) -> Vec<Stmt> {
+pub(super) fn split_return(span: swc_core::common::Span, arg: Box<Expr>) -> Vec<Stmt> {
     let (prefix, last) = split_expr_seq(arg);
     if prefix.is_empty() {
         return vec![Stmt::Return(ReturnStmt {

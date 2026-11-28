@@ -9,6 +9,7 @@ use swc_core::ecma::utils::ExprFactory;
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
 use super::decl_utils::same_ident;
+use super::simplify_sequence::split_return;
 use crate::utils::paren::strip_parens_owned;
 
 /// Rewrites short-circuit and ternary expression statements into `if`
@@ -125,7 +126,7 @@ fn convert_stmt(stmt: Stmt, nested: bool) -> Vec<Stmt> {
         }) => {
             let is_cond = matches!(*arg, Expr::Cond(_));
             if is_cond {
-                try_split_return_ternary(*arg, span).expect("checked it is Cond above")
+                try_split_return_ternary(*arg, span, nested).expect("checked it is Cond above")
             } else {
                 vec![Stmt::Return(ReturnStmt {
                     span,
@@ -349,7 +350,7 @@ fn try_cond_to_switch_expr_stmt(cond: &CondExpr, nested: bool) -> Option<Stmt> {
     }))
 }
 
-fn try_cond_to_switch_return(cond: &CondExpr, return_span: Span) -> Option<Stmt> {
+fn try_cond_to_switch_return(cond: &CondExpr, return_span: Span, nested: bool) -> Option<Stmt> {
     let chain = collect_switch_chain(cond)?;
     let mut cases = Vec::with_capacity(chain.cases.len() + 1);
 
@@ -357,20 +358,14 @@ fn try_cond_to_switch_return(cond: &CondExpr, return_span: Span) -> Option<Stmt>
         cases.push(SwitchCase {
             span: DUMMY_SP,
             test: Some(test),
-            cons: vec![Stmt::Return(ReturnStmt {
-                span: return_span,
-                arg: Some(body),
-            })],
+            cons: return_stmts(return_span, body, nested),
         });
     }
 
     cases.push(SwitchCase {
         span: DUMMY_SP,
         test: None,
-        cons: vec![Stmt::Return(ReturnStmt {
-            span: return_span,
-            arg: Some(chain.default),
-        })],
+        cons: return_stmts(return_span, chain.default, nested),
     });
 
     Some(Stmt::Switch(SwitchStmt {
@@ -676,12 +671,12 @@ fn negate_expr(expr: Expr) -> Box<Expr> {
 /// Try to split a `return cond ? a : b ? c : d` into
 /// `if (cond) { return a; } if (b) { return c; } return d;`
 /// Only converts if the top-level expression is a ternary.
-fn try_split_return_ternary(expr: Expr, return_span: Span) -> Option<Vec<Stmt>> {
+fn try_split_return_ternary(expr: Expr, return_span: Span, nested: bool) -> Option<Vec<Stmt>> {
     let Expr::Cond(cond) = expr else {
         return None;
     };
 
-    if let Some(switch_stmt) = try_cond_to_switch_return(&cond, return_span) {
+    if let Some(switch_stmt) = try_cond_to_switch_return(&cond, return_span, nested) {
         return Some(vec![switch_stmt]);
     }
 
@@ -693,6 +688,7 @@ fn try_split_return_ternary(expr: Expr, return_span: Span) -> Option<Vec<Stmt>> 
         cond.alt,
         &mut stmts,
         return_span,
+        nested,
     );
     Some(stmts)
 }
@@ -705,6 +701,7 @@ fn build_return_chain(
     alt: Box<Expr>,
     stmts: &mut Vec<Stmt>,
     span: Span,
+    nested: bool,
 ) {
     // if (test) { return cons; }
     stmts.push(Stmt::If(IfStmt {
@@ -713,7 +710,7 @@ fn build_return_chain(
         cons: Box::new(Stmt::Block(BlockStmt {
             span: DUMMY_SP,
             ctxt: Default::default(),
-            stmts: return_stmts_from_expr(*cons, span),
+            stmts: return_stmts_from_expr(*cons, span, nested),
         })),
         alt: None,
     }));
@@ -728,23 +725,47 @@ fn build_return_chain(
                 next_cond.alt,
                 stmts,
                 span,
+                nested,
             );
         }
-        other => {
-            stmts.push(Stmt::Return(ReturnStmt {
-                span,
-                arg: Some(Box::new(other)),
-            }));
-        }
+        other => stmts.extend(return_stmts(span, Box::new(other), nested)),
     }
 }
 
-fn return_stmts_from_expr(expr: Expr, span: Span) -> Vec<Stmt> {
+fn return_stmts_from_expr(expr: Expr, span: Span, nested: bool) -> Vec<Stmt> {
     match expr {
-        Expr::Cond(_) => try_split_return_ternary(expr, span).expect("checked it is Cond above"),
-        other => vec![Stmt::Return(ReturnStmt {
+        Expr::Cond(_) => {
+            try_split_return_ternary(expr, span, nested).expect("checked it is Cond above")
+        }
+        other => return_stmts(span, Box::new(other), nested),
+    }
+}
+
+/// `return arg`, with a sequence branch split the way SimplifySequence splits
+/// it: `return (a(), 1)` becomes `a(); return 1;`. SimplifySequence has
+/// already run when this rule splits a return ternary, so a sequence left in
+/// a branch would otherwise stay in the output. The split-off statements get
+/// the same conversion as any other statement of this pass.
+fn return_stmts(span: Span, arg: Box<Expr>, nested: bool) -> Vec<Stmt> {
+    if !is_seq(&arg) {
+        return vec![Stmt::Return(ReturnStmt {
             span,
-            arg: Some(Box::new(other)),
-        })],
+            arg: Some(arg),
+        })];
+    }
+    split_return(span, arg)
+        .into_iter()
+        .flat_map(|stmt| match stmt {
+            Stmt::Expr(_) => convert_stmt(stmt, nested),
+            other => vec![other],
+        })
+        .collect()
+}
+
+fn is_seq(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(paren) => is_seq(&paren.expr),
+        Expr::Seq(_) => true,
+        _ => false,
     }
 }
