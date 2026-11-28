@@ -211,7 +211,10 @@ fn split_yield_arg_sequence(
 // Assignment-member pattern: (a = expr)[prop] = val  →  a = expr; a[prop] = val
 // ---------------------------------------------------------------------------
 
-fn try_split_assign_member(expr: &Expr, span: swc_core::common::Span) -> Option<Vec<Stmt>> {
+pub(super) fn try_split_assign_member(
+    expr: &Expr,
+    span: swc_core::common::Span,
+) -> Option<Vec<Stmt>> {
     let Expr::Assign(outer) = expr else {
         return None;
     };

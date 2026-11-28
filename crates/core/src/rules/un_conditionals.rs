@@ -2,14 +2,14 @@ use crate::collections::HashSet;
 
 use swc_core::common::{Span, DUMMY_SP};
 use swc_core::ecma::ast::{
-    BinExpr, BinaryOp, BlockStmt, BreakStmt, CondExpr, Expr, ExprStmt, Ident, IfStmt, Lit,
+    BinExpr, BinaryOp, BlockStmt, BreakStmt, CondExpr, Expr, ExprStmt, Ident, IfStmt, Lit, Module,
     ModuleItem, ReturnStmt, Stmt, SwitchCase, SwitchStmt, UnaryExpr, UnaryOp,
 };
 use swc_core::ecma::utils::ExprFactory;
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
 use super::decl_utils::same_ident;
-use super::simplify_sequence::split_return;
+use super::simplify_sequence::{split_return, try_split_assign_member};
 use crate::utils::paren::strip_parens_owned;
 
 /// Rewrites short-circuit and ternary expression statements into `if`
@@ -24,17 +24,50 @@ use crate::utils::paren::strip_parens_owned;
 #[derive(Default)]
 pub struct UnConditionals {
     nested_actions: bool,
+    split_member_assign: bool,
 }
 
 impl UnConditionals {
     pub fn with_nested_actions() -> Self {
         Self {
             nested_actions: true,
+            split_member_assign: false,
+        }
+    }
+
+    fn mode(&self) -> Mode {
+        Mode {
+            nested: self.nested_actions,
+            split_member_assign: self.split_member_assign,
         }
     }
 }
 
+/// How the pass converts the statements it builds.
+#[derive(Clone, Copy)]
+struct Mode {
+    /// Also convert actions nested under `&&`, `||`, and ternaries.
+    nested: bool,
+    /// Split `(a = e).p = v` into `a = e; a.p = v;` as SimplifySequence
+    /// does. Splitting re-reads `a`, which an accessor on a `with` object can
+    /// observe, so a module with a `with` statement keeps the pattern.
+    split_member_assign: bool,
+}
+
+impl Mode {
+    /// The fixed passes convert only top-level actions and never re-read.
+    const PLAIN: Mode = Mode {
+        nested: false,
+        split_member_assign: false,
+    };
+}
+
 impl VisitMut for UnConditionals {
+    fn visit_mut_module(&mut self, module: &mut Module) {
+        self.split_member_assign = !super::eval_utils::module_has_with_stmt(module);
+        module.visit_mut_children_with(self);
+    }
+
     fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
         items.visit_mut_children_with(self);
 
@@ -42,7 +75,7 @@ impl VisitMut for UnConditionals {
         for item in old {
             match item {
                 ModuleItem::Stmt(stmt) => {
-                    let converted = convert_stmt(stmt, self.nested_actions);
+                    let converted = convert_stmt(stmt, self.mode());
                     items.extend(converted.into_iter().map(ModuleItem::Stmt));
                 }
                 other => items.push(other),
@@ -55,7 +88,7 @@ impl VisitMut for UnConditionals {
 
         let old = std::mem::take(stmts);
         for stmt in old {
-            stmts.extend(convert_stmt(stmt, self.nested_actions));
+            stmts.extend(convert_stmt(stmt, self.mode()));
         }
     }
 }
@@ -117,16 +150,16 @@ impl VisitMut for UnConditionalsExprStmtOnly {
 }
 
 /// Convert a single statement, returning one or more statements.
-fn convert_stmt(stmt: Stmt, nested: bool) -> Vec<Stmt> {
+fn convert_stmt(stmt: Stmt, mode: Mode) -> Vec<Stmt> {
     match stmt {
-        Stmt::Expr(ExprStmt { expr, span }) => try_convert_expr_stmt_to_if(span, *expr, nested),
+        Stmt::Expr(ExprStmt { expr, span }) => try_convert_expr_stmt_to_if(span, *expr, mode),
         Stmt::Return(ReturnStmt {
             span,
             arg: Some(arg),
         }) => {
             let is_cond = matches!(*arg, Expr::Cond(_));
             if is_cond {
-                try_split_return_ternary(*arg, span, nested).expect("checked it is Cond above")
+                try_split_return_ternary(*arg, span, mode).expect("checked it is Cond above")
             } else {
                 vec![Stmt::Return(ReturnStmt {
                     span,
@@ -141,7 +174,7 @@ fn convert_stmt(stmt: Stmt, nested: bool) -> Vec<Stmt> {
 fn convert_cond_expr_stmt_only(stmt: Stmt) -> Vec<Stmt> {
     match stmt {
         Stmt::Expr(ExprStmt { expr, span }) if matches!(*expr, Expr::Cond(_)) => {
-            try_convert_expr_stmt_to_if(span, *expr, false)
+            try_convert_expr_stmt_to_if(span, *expr, Mode::PLAIN)
         }
         other => vec![other],
     }
@@ -225,27 +258,31 @@ fn expr_to_assignment_only_block_stmt(expr: Expr) -> Stmt {
 /// Try to convert an ExprStmt-level expression to an if statement.
 /// Returns a Vec<Stmt> which is either the converted if statement(s) or
 /// the original ExprStmt wrapped in a Vec.
-fn try_convert_expr_stmt_to_if(span: Span, expr: Expr, nested: bool) -> Vec<Stmt> {
+fn try_convert_expr_stmt_to_if(span: Span, expr: Expr, mode: Mode) -> Vec<Stmt> {
     match expr {
         Expr::Cond(cond_expr) => {
-            if let Some(switch_stmt) = try_cond_to_switch_expr_stmt(&cond_expr, nested) {
+            if let Some(switch_stmt) = try_cond_to_switch_expr_stmt(&cond_expr, mode) {
                 return vec![switch_stmt];
             }
 
             // Only convert if at least one branch is action-like (has side effects)
-            if !is_action_expr(&cond_expr.cons, nested) && !is_action_expr(&cond_expr.alt, nested) {
+            if !is_action_expr(&cond_expr.cons, mode.nested)
+                && !is_action_expr(&cond_expr.alt, mode.nested)
+            {
                 return vec![Stmt::Expr(ExprStmt {
                     span,
                     expr: Box::new(Expr::Cond(cond_expr)),
                 })];
             }
-            vec![convert_cond_to_if(
+            let (mut stmts, test) = lift_test_prefix(span, cond_expr.test, mode);
+            stmts.push(convert_cond_to_if(
                 span,
-                *cond_expr.test,
+                *test,
                 cond_expr.cons,
                 cond_expr.alt,
-                nested,
-            )]
+                mode,
+            ));
+            stmts
         }
         Expr::Bin(BinExpr {
             op: BinaryOp::LogicalAnd,
@@ -255,18 +292,20 @@ fn try_convert_expr_stmt_to_if(span: Span, expr: Expr, nested: bool) -> Vec<Stmt
         }) => {
             // x && action() → if (x) { action(); }
             // But only if right-hand side is "action-like" (not a simple value)
-            if !is_action_expr(&right, nested) {
+            if !is_action_expr(&right, mode.nested) {
                 return vec![Stmt::Expr(ExprStmt {
                     span,
                     expr: Box::new((*left).make_bin(BinaryOp::LogicalAnd, *right)),
                 })];
             }
-            vec![Stmt::If(IfStmt {
+            let (mut stmts, test) = lift_test_prefix(span, left, mode);
+            stmts.push(Stmt::If(IfStmt {
                 span,
-                test: left,
-                cons: Box::new(expr_to_block_stmt(*right, nested)),
+                test,
+                cons: Box::new(expr_to_block_stmt(*right, mode)),
                 alt: None,
-            })]
+            }));
+            stmts
         }
         Expr::Bin(BinExpr {
             op: BinaryOp::LogicalOr,
@@ -275,18 +314,20 @@ fn try_convert_expr_stmt_to_if(span: Span, expr: Expr, nested: bool) -> Vec<Stmt
             ..
         }) => {
             // x || action() → if (!x) { action(); }
-            if !is_action_expr(&right, nested) {
+            if !is_action_expr(&right, mode.nested) {
                 return vec![Stmt::Expr(ExprStmt {
                     span,
                     expr: Box::new((*left).make_bin(BinaryOp::LogicalOr, *right)),
                 })];
             }
-            vec![Stmt::If(IfStmt {
+            let (mut stmts, test) = lift_test_prefix(span, left, mode);
+            stmts.push(Stmt::If(IfStmt {
                 span,
-                test: negate_expr(*left),
-                cons: Box::new(expr_to_block_stmt(*right, nested)),
+                test: negate_expr(*test),
+                cons: Box::new(expr_to_block_stmt(*right, mode)),
                 alt: None,
-            })]
+            }));
+            stmts
         }
         // LogicalNullish (??) - do NOT convert
         other => vec![Stmt::Expr(ExprStmt {
@@ -336,9 +377,9 @@ struct SwitchChain {
     default: Box<Expr>,
 }
 
-fn try_cond_to_switch_expr_stmt(cond: &CondExpr, nested: bool) -> Option<Stmt> {
+fn try_cond_to_switch_expr_stmt(cond: &CondExpr, mode: Mode) -> Option<Stmt> {
     let chain = collect_switch_chain(cond)?;
-    if !chain_has_action(&chain, nested) {
+    if !chain_has_action(&chain, mode.nested) {
         return None;
     }
 
@@ -346,11 +387,11 @@ fn try_cond_to_switch_expr_stmt(cond: &CondExpr, nested: bool) -> Option<Stmt> {
         span: DUMMY_SP,
         body_ctxt: Default::default(),
         discriminant: Box::new(Expr::Ident(chain.discriminant.clone())),
-        cases: switch_cases_from_expr_chain(chain, nested),
+        cases: switch_cases_from_expr_chain(chain, mode),
     }))
 }
 
-fn try_cond_to_switch_return(cond: &CondExpr, return_span: Span, nested: bool) -> Option<Stmt> {
+fn try_cond_to_switch_return(cond: &CondExpr, return_span: Span, mode: Mode) -> Option<Stmt> {
     let chain = collect_switch_chain(cond)?;
     let mut cases = Vec::with_capacity(chain.cases.len() + 1);
 
@@ -358,14 +399,14 @@ fn try_cond_to_switch_return(cond: &CondExpr, return_span: Span, nested: bool) -
         cases.push(SwitchCase {
             span: DUMMY_SP,
             test: Some(test),
-            cons: return_stmts(return_span, body, nested),
+            cons: return_stmts(return_span, body, mode),
         });
     }
 
     cases.push(SwitchCase {
         span: DUMMY_SP,
         test: None,
-        cons: return_stmts(return_span, chain.default, nested),
+        cons: return_stmts(return_span, chain.default, mode),
     });
 
     Some(Stmt::Switch(SwitchStmt {
@@ -436,43 +477,37 @@ fn extract_strict_case_test(test: &Expr) -> Option<(Ident, Box<Expr>)> {
     }
 }
 
-fn switch_cases_from_expr_chain(chain: SwitchChain, nested: bool) -> Vec<SwitchCase> {
+fn switch_cases_from_expr_chain(chain: SwitchChain, mode: Mode) -> Vec<SwitchCase> {
     let mut cases = Vec::with_capacity(chain.cases.len() + 1);
     for (test, body) in chain.cases {
         cases.push(SwitchCase {
             span: DUMMY_SP,
             test: Some(test),
-            cons: expr_to_case_stmts(*body, true, nested),
+            cons: expr_to_case_stmts(*body, true, mode),
         });
     }
 
     cases.push(SwitchCase {
         span: DUMMY_SP,
         test: None,
-        cons: expr_to_case_stmts(*chain.default, false, nested),
+        cons: expr_to_case_stmts(*chain.default, false, mode),
     });
 
     cases
 }
 
-fn expr_to_case_stmts(expr: Expr, append_break: bool, nested: bool) -> Vec<Stmt> {
+fn expr_to_case_stmts(expr: Expr, append_break: bool, mode: Mode) -> Vec<Stmt> {
     let inner = strip_parens_owned(expr);
     let mut stmts = match inner {
         Expr::Seq(seq) => seq
             .exprs
             .into_iter()
-            .flat_map(|expr| expr_to_case_stmts(*expr, false, nested))
+            .flat_map(|expr| expr_to_case_stmts(*expr, false, mode))
             .collect(),
         Expr::Cond(cond) => vec![convert_cond_to_if(
-            cond.span, *cond.test, cond.cons, cond.alt, nested,
+            cond.span, *cond.test, cond.cons, cond.alt, mode,
         )],
-        other => convert_stmt(
-            Stmt::Expr(ExprStmt {
-                span: DUMMY_SP,
-                expr: Box::new(other),
-            }),
-            nested,
-        ),
+        other => expr_stmts(DUMMY_SP, Box::new(other), mode),
     };
 
     if append_break {
@@ -527,15 +562,9 @@ fn unparen_expr(expr: &Expr) -> &Expr {
 }
 
 /// Convert a ternary expression to an if statement.
-fn convert_cond_to_if(
-    span: Span,
-    test: Expr,
-    cons: Box<Expr>,
-    alt: Box<Expr>,
-    nested: bool,
-) -> Stmt {
-    let cons_stmt = convert_cons_branch_to_stmt(*cons, nested);
-    let alt_stmt = convert_alt_branch_to_stmt(*alt, nested);
+fn convert_cond_to_if(span: Span, test: Expr, cons: Box<Expr>, alt: Box<Expr>, mode: Mode) -> Stmt {
+    let cons_stmt = convert_cons_branch_to_stmt(*cons, mode);
+    let alt_stmt = convert_alt_branch_to_stmt(*alt, mode);
 
     Stmt::If(IfStmt {
         span,
@@ -547,29 +576,28 @@ fn convert_cond_to_if(
 
 /// Convert the consequent branch of a ternary to a statement.
 /// If the cons is itself a ternary, wrap it in a block (not an else-if).
-fn convert_cons_branch_to_stmt(expr: Expr, nested: bool) -> Stmt {
+fn convert_cons_branch_to_stmt(expr: Expr, mode: Mode) -> Stmt {
     match expr {
         Expr::Cond(inner) => {
             // Nested ternary in cons position → convert to if, wrapped in a block
-            let inner_if =
-                convert_cond_to_if(inner.span, *inner.test, inner.cons, inner.alt, nested);
+            let inner_if = convert_cond_to_if(inner.span, *inner.test, inner.cons, inner.alt, mode);
             Stmt::Block(BlockStmt {
                 span: DUMMY_SP,
                 ctxt: Default::default(),
                 stmts: vec![inner_if],
             })
         }
-        other => expr_to_block_stmt(other, nested),
+        other => expr_to_block_stmt(other, mode),
     }
 }
 
 /// Convert the alternate branch of a ternary to a statement.
 /// If the alt is another ternary/convertible-logical, make it an else-if (not wrapped in block).
-fn convert_alt_branch_to_stmt(expr: Expr, nested: bool) -> Stmt {
+fn convert_alt_branch_to_stmt(expr: Expr, mode: Mode) -> Stmt {
     match expr {
         // Another ternary → becomes else-if chain
         Expr::Cond(inner) => {
-            convert_cond_to_if(inner.span, *inner.test, inner.cons, inner.alt, nested)
+            convert_cond_to_if(inner.span, *inner.test, inner.cons, inner.alt, mode)
         }
         // Logical AND in alt → convert to if statement (not wrapped in block)
         Expr::Bin(BinExpr {
@@ -577,10 +605,10 @@ fn convert_alt_branch_to_stmt(expr: Expr, nested: bool) -> Stmt {
             op: BinaryOp::LogicalAnd,
             left,
             right,
-        }) if is_action_expr(&right, nested) => Stmt::If(IfStmt {
+        }) if is_action_expr(&right, mode.nested) => Stmt::If(IfStmt {
             span,
             test: left,
-            cons: Box::new(expr_to_block_stmt(*right, nested)),
+            cons: Box::new(expr_to_block_stmt(*right, mode)),
             alt: None,
         }),
         // Logical OR in alt → convert to if statement
@@ -589,46 +617,25 @@ fn convert_alt_branch_to_stmt(expr: Expr, nested: bool) -> Stmt {
             op: BinaryOp::LogicalOr,
             left,
             right,
-        }) if is_action_expr(&right, nested) => Stmt::If(IfStmt {
+        }) if is_action_expr(&right, mode.nested) => Stmt::If(IfStmt {
             span,
             test: negate_expr(*left),
-            cons: Box::new(expr_to_block_stmt(*right, nested)),
+            cons: Box::new(expr_to_block_stmt(*right, mode)),
             alt: None,
         }),
         // Wrap in block
-        other => expr_to_block_stmt(other, nested),
+        other => expr_to_block_stmt(other, mode),
     }
 }
 
 /// Wrap an expression in a block statement.
 /// Sequence expressions (including paren-wrapped) are expanded into converted statements.
-fn expr_to_block_stmt(expr: Expr, nested: bool) -> Stmt {
+fn expr_to_block_stmt(expr: Expr, mode: Mode) -> Stmt {
     let inner = match expr {
         Expr::Paren(paren) => *paren.expr,
         other => other,
     };
-    let stmts = match inner {
-        Expr::Seq(seq) => seq
-            .exprs
-            .into_iter()
-            .flat_map(|expr| {
-                convert_stmt(
-                    Stmt::Expr(ExprStmt {
-                        span: DUMMY_SP,
-                        expr,
-                    }),
-                    nested,
-                )
-            })
-            .collect(),
-        other => convert_stmt(
-            Stmt::Expr(ExprStmt {
-                span: DUMMY_SP,
-                expr: Box::new(other),
-            }),
-            nested,
-        ),
-    };
+    let stmts = expr_stmts(DUMMY_SP, Box::new(inner), mode);
     Stmt::Block(BlockStmt {
         span: DUMMY_SP,
         ctxt: Default::default(),
@@ -671,12 +678,12 @@ fn negate_expr(expr: Expr) -> Box<Expr> {
 /// Try to split a `return cond ? a : b ? c : d` into
 /// `if (cond) { return a; } if (b) { return c; } return d;`
 /// Only converts if the top-level expression is a ternary.
-fn try_split_return_ternary(expr: Expr, return_span: Span, nested: bool) -> Option<Vec<Stmt>> {
+fn try_split_return_ternary(expr: Expr, return_span: Span, mode: Mode) -> Option<Vec<Stmt>> {
     let Expr::Cond(cond) = expr else {
         return None;
     };
 
-    if let Some(switch_stmt) = try_cond_to_switch_return(&cond, return_span, nested) {
+    if let Some(switch_stmt) = try_cond_to_switch_return(&cond, return_span, mode) {
         return Some(vec![switch_stmt]);
     }
 
@@ -688,7 +695,7 @@ fn try_split_return_ternary(expr: Expr, return_span: Span, nested: bool) -> Opti
         cond.alt,
         &mut stmts,
         return_span,
-        nested,
+        mode,
     );
     Some(stmts)
 }
@@ -701,7 +708,7 @@ fn build_return_chain(
     alt: Box<Expr>,
     stmts: &mut Vec<Stmt>,
     span: Span,
-    nested: bool,
+    mode: Mode,
 ) {
     // if (test) { return cons; }
     stmts.push(Stmt::If(IfStmt {
@@ -710,7 +717,7 @@ fn build_return_chain(
         cons: Box::new(Stmt::Block(BlockStmt {
             span: DUMMY_SP,
             ctxt: Default::default(),
-            stmts: return_stmts_from_expr(*cons, span, nested),
+            stmts: return_stmts_from_expr(*cons, span, mode),
         })),
         alt: None,
     }));
@@ -725,19 +732,19 @@ fn build_return_chain(
                 next_cond.alt,
                 stmts,
                 span,
-                nested,
+                mode,
             );
         }
-        other => stmts.extend(return_stmts(span, Box::new(other), nested)),
+        other => stmts.extend(return_stmts(span, Box::new(other), mode)),
     }
 }
 
-fn return_stmts_from_expr(expr: Expr, span: Span, nested: bool) -> Vec<Stmt> {
+fn return_stmts_from_expr(expr: Expr, span: Span, mode: Mode) -> Vec<Stmt> {
     match expr {
         Expr::Cond(_) => {
-            try_split_return_ternary(expr, span, nested).expect("checked it is Cond above")
+            try_split_return_ternary(expr, span, mode).expect("checked it is Cond above")
         }
-        other => return_stmts(span, Box::new(other), nested),
+        other => return_stmts(span, Box::new(other), mode),
     }
 }
 
@@ -746,7 +753,7 @@ fn return_stmts_from_expr(expr: Expr, span: Span, nested: bool) -> Vec<Stmt> {
 /// already run when this rule splits a return ternary, so a sequence left in
 /// a branch would otherwise stay in the output. The split-off statements get
 /// the same conversion as any other statement of this pass.
-fn return_stmts(span: Span, arg: Box<Expr>, nested: bool) -> Vec<Stmt> {
+fn return_stmts(span: Span, arg: Box<Expr>, mode: Mode) -> Vec<Stmt> {
     if !is_seq(&arg) {
         return vec![Stmt::Return(ReturnStmt {
             span,
@@ -756,10 +763,58 @@ fn return_stmts(span: Span, arg: Box<Expr>, nested: bool) -> Vec<Stmt> {
     split_return(span, arg)
         .into_iter()
         .flat_map(|stmt| match stmt {
-            Stmt::Expr(_) => convert_stmt(stmt, nested),
+            Stmt::Expr(ExprStmt { span, expr }) => expr_stmts(span, expr, mode),
             other => vec![other],
         })
         .collect()
+}
+
+/// The statements for evaluating `expr` for its effects, flat in the way
+/// SimplifySequence leaves statements: a sequence becomes one statement per
+/// element, `(a = e).p = v` becomes `a = e; a.p = v;`, and each statement then
+/// gets this pass's conversion. SimplifySequence has already run when this
+/// pass builds a block, so a statement left unflattened here would stay so.
+fn expr_stmts(span: Span, expr: Box<Expr>, mode: Mode) -> Vec<Stmt> {
+    match *expr {
+        Expr::Paren(paren) => expr_stmts(span, paren.expr, mode),
+        Expr::Seq(seq) => seq
+            .exprs
+            .into_iter()
+            .flat_map(|expr| expr_stmts(span, expr, mode))
+            .collect(),
+        other => {
+            if mode.split_member_assign {
+                if let Some(stmts) = try_split_assign_member(&other, span) {
+                    return stmts;
+                }
+            }
+            convert_stmt(
+                Stmt::Expr(ExprStmt {
+                    span,
+                    expr: Box::new(other),
+                }),
+                mode,
+            )
+        }
+    }
+}
+
+/// Move the leading elements of a sequence test out in front of the `if`
+/// built from it: `(a(), b) && c()` becomes `a(); if (b) { c(); }`.
+fn lift_test_prefix(span: Span, test: Box<Expr>, mode: Mode) -> (Vec<Stmt>, Box<Expr>) {
+    match *test {
+        Expr::Paren(paren) if is_seq(&paren.expr) => lift_test_prefix(span, paren.expr, mode),
+        Expr::Seq(mut seq) if seq.exprs.len() > 1 => {
+            let last = seq.exprs.pop().expect("sequence length checked");
+            let prefix = seq
+                .exprs
+                .into_iter()
+                .flat_map(|expr| expr_stmts(span, expr, mode))
+                .collect();
+            (prefix, last)
+        }
+        other => (Vec::new(), Box::new(other)),
+    }
 }
 
 fn is_seq(expr: &Expr) -> bool {

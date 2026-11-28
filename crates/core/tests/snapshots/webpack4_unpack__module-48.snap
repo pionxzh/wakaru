@@ -2713,7 +2713,8 @@ function Qr(e, t) {
         return null;
     }
     Br = n;
-    (e = Bn.getPooled(Hr.select, $r, e, t)).type = "select";
+    e = Bn.getPooled(Hr.select, $r, e, t);
+    e.type = "select";
     e.target = Wr;
     Fn(e);
     return e;

@@ -476,11 +476,13 @@ rationale, or level gating appear.
   the unpack cleanup tail) also converts actions nested under `&&`, `||`, or
   a ternary, such as `a && (b ? f() : g())`: UnEs6Class matches the inlined
   `_inherits` tail `t && (Object.setPrototypeOf ? ... : ...)` in that
-  expression form, so the first pass must leave it alone. Splitting a return
-  ternary also splits a sequence branch (`return c ? (a(), 1) : 2` becomes
-  `if (c) { a(); return 1; } return 2;`), because SimplifySequence has
-  already run; UnAsyncAwait's tslib state-machine decoder accepts that
-  if-body form.
+  expression form, so the first pass must leave it alone. SimplifySequence
+  has already run, so the statements this rule builds are flattened the way
+  it would flatten them: a sequence branch of a return ternary splits
+  (`return c ? (a(), 1) : 2` becomes `if (c) { a(); return 1; } return 2;`),
+  a sequence test moves its prefix in front of the `if`, and
+  `(a = e).p = v` in a built block splits (not in a module with `with`).
+  UnAsyncAwait's tslib state-machine decoder accepts the split if-body form.
 - **UnParameters** — needs the shapes produced by FlipComparisons,
   RemoveVoid, UnConditionals, and UnCurlyBraces. Pattern A
   (`if (arg === undefined) arg = val`) runs at all levels; `arguments[i]`

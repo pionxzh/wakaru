@@ -795,3 +795,67 @@ function f() {
 "#;
     assert_eq_normalized(&apply_nested(input), expected);
 }
+
+#[test]
+fn built_blocks_split_member_assignment_on_an_assigned_object() {
+    let input = r#"
+done ? tag = 17 : ((node = create()).tag = 2, attach(node));
+"#;
+    let expected = r#"
+if (done) {
+  tag = 17;
+} else {
+  node = create();
+  node.tag = 2;
+  attach(node);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn built_blocks_keep_member_assignment_in_a_module_with_with() {
+    // Splitting re-reads `node`, which a `with` object's accessor can observe.
+    let input = r#"
+with (scope) {}
+done ? tag = 17 : ((node = create()).tag = 2, attach(node));
+"#;
+    let expected = r#"
+with (scope) {}
+if (done) {
+  tag = 17;
+} else {
+  (node = create()).tag = 2;
+  attach(node);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn sequence_test_prefix_moves_before_the_built_if() {
+    let input = r#"
+(p && list.push("x"), list.length) && use(list);
+(reset(), ready) || wait();
+(log(), flag) ? on() : off();
+"#;
+    let expected = r#"
+if (p) {
+  list.push("x");
+}
+if (list.length) {
+  use(list);
+}
+reset();
+if (!ready) {
+  wait();
+}
+log();
+if (flag) {
+  on();
+} else {
+  off();
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
