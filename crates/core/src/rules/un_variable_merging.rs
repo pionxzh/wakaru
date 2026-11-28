@@ -354,8 +354,11 @@ fn extract_for_init_stmts(mut for_stmt: ForStmt, ctx: &ForInitContext) -> Vec<St
 ///   (`is_inert_init`): evaluating it runs no code and reads no binding, so
 ///   only the time of the write changes. This also keeps it from reading any
 ///   binding declared earlier in the header.
-/// - No kept declarator before it mentions the name, `arguments`, or `eval`.
-///   That rules out a direct read or write and a closure created there.
+/// - No kept declarator before it mentions the name or `eval`. That rules
+///   out a direct read or write and a closure created there. A mention of
+///   `arguments` is no reason to keep it: the `arguments` object reaches
+///   only parameters, which the rules below exclude, and an inert
+///   declarator never mentions it.
 /// - If those kept declarators are all inert too, no code runs between the
 ///   two positions. Otherwise code runs there, and a call can reach any
 ///   closure that exists by then, so the binding must be out of its reach:
@@ -387,7 +390,7 @@ fn can_move_past_kept(
     if !decl.init.as_deref().is_some_and(is_inert_init) {
         return false;
     }
-    let names = [binding.id.sym.as_str(), "arguments", "eval"];
+    let names = [binding.id.sym.as_str(), "eval"];
     if kept_before.iter().any(|kept| mentions_any(kept, &names)) {
         return false;
     }

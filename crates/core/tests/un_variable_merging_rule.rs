@@ -241,6 +241,31 @@ function collect(src) {
 }
 
 #[test]
+fn extracts_inert_initializer_past_kept_arguments_read() {
+    // The Babel default-parameter shape folded into the loop header. Reading
+    // `arguments` reaches only parameters, and `list` is not one.
+    let input = r#"
+function collect(src) {
+  for (var limit = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : 5, list = [], index = 0; index < limit; index++) {
+    list.push(src[index]);
+  }
+  return list;
+}
+"#;
+    let expected = r#"
+function collect(src) {
+  var list = [];
+  for (var limit = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : 5, index = 0; index < limit; index++) {
+    list.push(src[index]);
+  }
+  return list;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn keeps_order_among_extracted_declarators() {
     let input = r#"
 function collect(src) {
