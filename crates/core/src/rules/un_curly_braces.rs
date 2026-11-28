@@ -131,11 +131,7 @@ fn wrap_body(body: Box<Stmt>) -> Box<Stmt> {
 }
 
 fn should_skip_wrapping(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Block(_) => true,
-        Stmt::Empty(_) => true,
-        _ => false,
-    }
+    matches!(stmt, Stmt::Block(_) | Stmt::Empty(_))
 }
 
 /// Returns true when a concise arrow body contains patterns that
