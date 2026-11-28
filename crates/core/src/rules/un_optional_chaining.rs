@@ -130,16 +130,65 @@ impl VisitMut for UnOptionalChaining {
         }
 
         if let Stmt::Expr(expr_stmt) = stmt {
-            if let Some(result) = try_short_circuit_stmt_optional_chain(
-                &expr_stmt.expr,
-                self.unresolved_mark,
-                self.policy,
-                &self.isolation,
-            )
-            .filter(|result| self.accept_expr_rewrite(&expr_stmt.expr, result))
-            {
-                replace_expr_preserving_span(&mut expr_stmt.expr, result);
+            self.rewrite_discarded_short_circuits(&mut expr_stmt.expr);
+        }
+    }
+}
+
+impl UnOptionalChaining {
+    /// Apply [`try_short_circuit_stmt_optional_chain`] at every position of
+    /// an expression statement whose value is discarded: the statement's
+    /// expression, a parenthesized expression, a sequence element, a ternary
+    /// branch, and the right operand of `&&`, `||`, or `??`. Minifiers fold
+    /// `if (!v) t?.call()` into `!v && (null === t || t.call())`. The left
+    /// operand of a discarded `&&` or `||` is a boolean context, where an
+    /// `&&` chain is recovered as in an `if` test.
+    fn rewrite_discarded_short_circuits(&mut self, expr: &mut Expr) {
+        let result = try_short_circuit_stmt_optional_chain(
+            expr,
+            self.unresolved_mark,
+            self.policy,
+            &self.isolation,
+        );
+        if let Some(result) = result.filter(|result| self.accept_expr_rewrite(expr, result)) {
+            replace_expr_preserving_span(expr, result);
+            return;
+        }
+        match expr {
+            Expr::Paren(paren) => self.rewrite_discarded_short_circuits(&mut paren.expr),
+            Expr::Seq(seq) => {
+                for expr in &mut seq.exprs {
+                    self.rewrite_discarded_short_circuits(expr);
+                }
             }
+            Expr::Cond(cond) => {
+                self.rewrite_discarded_short_circuits(&mut cond.cons);
+                self.rewrite_discarded_short_circuits(&mut cond.alt);
+            }
+            Expr::Bin(BinExpr {
+                op: op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::NullishCoalescing),
+                left,
+                right,
+                ..
+            }) => {
+                // With the result discarded, `&&` and `||` read only the
+                // truthiness of their left operand, like an `if` test.
+                if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
+                    let result = try_logical_and_optional_chain(
+                        left,
+                        self.unresolved_mark,
+                        self.policy,
+                        &self.isolation,
+                    );
+                    if let Some(result) =
+                        result.filter(|result| self.accept_expr_rewrite(left, result))
+                    {
+                        replace_expr_preserving_span(left, result);
+                    }
+                }
+                self.rewrite_discarded_short_circuits(right);
+            }
+            _ => {}
         }
     }
 }

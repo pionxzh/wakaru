@@ -188,6 +188,88 @@ fn standard_transforms_short_circuit_babel_optional_call_statement() {
 }
 
 #[test]
+fn standard_transforms_short_circuit_optional_call_in_discarded_positions() {
+    // The statement's value is discarded, so is the value of each nested
+    // position: the right operand of `&&`/`||`/`??`, a ternary branch, and
+    // a sequence element.
+    let input = r#"
+var a, b, c, d, e;
+!closed && (null === (a = this.onFinalize) || void 0 === a || a.call(this));
+ready || ((b = this.onReady) === null || b === void 0 || b.call(this, 1));
+flag ? (c = this.onYes) === null || c === void 0 || c.call(this) : (d = this.onNo) === null || d === void 0 || d.call(this);
+log(), (e = this.onDone) === null || e === void 0 || e.call(this), next();
+"#;
+    let expected = r#"
+!closed && this.onFinalize?.();
+ready || this.onReady?.(1);
+flag ? this.onYes?.() : this.onNo?.();
+log(), this.onDone?.(), next();
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn pipeline_recovers_optional_call_under_a_logical_and_before_it_becomes_an_if() {
+    let input = r#"
+export class C extends B {
+  unsubscribe() {
+    var p;
+    if (!this.shouldUnsubscribe || this.shouldUnsubscribe()) {
+      const { closed: v } = this;
+      super.unsubscribe(), !v && (null === (p = this.onFinalize) || void 0 === p || p.call(this));
+    }
+  }
+}
+"#;
+    let expected = r#"
+export class C extends B {
+  unsubscribe() {
+    if (!this.shouldUnsubscribe || this.shouldUnsubscribe()) {
+      const { closed } = this;
+      super.unsubscribe();
+      if (!closed) {
+        this.onFinalize?.();
+      }
+    }
+  }
+}
+"#;
+    let output = render(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn standard_transforms_and_chain_left_of_a_discarded_logical() {
+    // `A && action` read as a statement tests only the truthiness of `A`.
+    let input = r#"
+var e, t, u;
+null != (e = o) && e.settings && o.settings.enabled && (t = c.url) && load(t);
+(u = p.ext) !== null && u !== void 0 && u.ready || init();
+"#;
+    let expected = r#"
+var t;
+o?.settings && o.settings.enabled && (t = c.url) && load(t);
+p.ext?.ready || init();
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn keeps_short_circuit_optional_call_whose_value_is_used() {
+    // In a test or an initializer the `||` result is read: `true` when the
+    // check passes, which the optional call would turn into `undefined`.
+    let input = r#"
+var a, b;
+if (!closed && ((a = this.onFinalize) === null || a === void 0 || a.call(this))) done();
+const kept = !closed && ((b = this.onFinalize) === null || b === void 0 || b.call(this));
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
 fn standard_transforms_loose_direct_optional_call_statement() {
     // Emitted by esbuild and Terser for `handler?.(value)`.
     let input = r#"handler == null || handler(value)"#;
