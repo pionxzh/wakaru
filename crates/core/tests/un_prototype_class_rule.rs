@@ -1947,3 +1947,53 @@ fn reading_the_descriptor_of_an_assigned_method_keeps_the_constructor_a_function
         assert!(!output.contains("class Widget"), "{read}\n{output}");
     }
 }
+
+#[test]
+fn var_read_by_a_constructor_that_becomes_a_class_gets_const_in_the_same_run() {
+    // VarDeclToLetConst runs first and keeps `defaults` a `var`: the hoisted
+    // `function View` before it reads it. Once View is a class, which is not
+    // hoisted, the same run decides `defaults` again.
+    let input = r#"
+(function ($) {
+  function View(config) { var options = $.extend({}, defaults, config); this.options = options; }
+  View.prototype.init = function () { return this.options.delay; };
+  var defaults = { delay: 200 };
+  $.view = function (c) { return new View(c); };
+})(jQuery);
+"#;
+    let expected = r#"
+(function(jQuery_1) {
+  class View {
+    constructor(config) {
+      const options = jQuery_1.extend({}, defaults, config);
+      this.options = options;
+    }
+    init() {
+      return this.options.delay;
+    }
+  }
+  const defaults = {
+    delay: 200
+  };
+  jQuery_1.view = function(c) {
+    return new View(c);
+  };
+})(jQuery);
+"#;
+    assert_eq_normalized(&render(input), expected);
+}
+
+#[test]
+fn a_hoisted_constructor_that_stays_a_function_keeps_the_var() {
+    // No class conversion (the constructor has no prototype members), so
+    // nothing changes for `defaults`.
+    let input = r#"
+(function ($) {
+  function make(config) { return $.extend({}, defaults, config); }
+  var defaults = { delay: 200 };
+  $.make = make;
+})(jQuery);
+"#;
+    let output = render(input);
+    assert!(output.contains("var defaults"), "{output}");
+}

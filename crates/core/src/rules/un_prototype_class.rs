@@ -26,15 +26,17 @@ use super::un_es6_class::constructor_calls_super;
 pub struct UnPrototypeClass {
     /// Exported names that still need `[[Call]]` from another module.
     pin_exports: HashSet<Atom>,
+    /// Whether any constructor became a class.
+    converted: bool,
 }
 
 impl VisitMut for UnPrototypeClass {
     fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
-        transform_module_items_to_fixpoint(items, &self.pin_exports);
+        self.converted |= transform_module_items_to_fixpoint(items, &self.pin_exports);
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
-        transform_stmts_to_fixpoint(stmts, &[]);
+        self.converted |= transform_stmts_to_fixpoint(stmts, &[]);
     }
 
     fn visit_mut_function(&mut self, function: &mut Function) {
@@ -68,14 +70,22 @@ impl VisitMut for UnPrototypeClass {
 
 impl UnPrototypeClass {
     pub(crate) fn with_pins(pin_exports: HashSet<Atom>) -> Self {
-        Self { pin_exports }
+        Self {
+            pin_exports,
+            converted: false,
+        }
+    }
+
+    /// Whether the last run turned any constructor into a class.
+    pub(crate) fn converted(&self) -> bool {
+        self.converted
     }
 
     fn visit_parameter_body(&mut self, body: &mut FunctionBody, parameters: &[BindingKey]) {
         // A function declaration may share a parameter's binding; a class in
         // the same body may not even reuse its emitted name. Visit nested
         // scopes normally, then guard only this body's direct declarations.
-        transform_stmts_to_fixpoint(&mut body.stmts, parameters);
+        self.converted |= transform_stmts_to_fixpoint(&mut body.stmts, parameters);
     }
 }
 
@@ -132,7 +142,11 @@ impl UnPrototypeClassPass<'_> {
     }
 }
 
-fn transform_module_items_to_fixpoint(items: &mut Vec<ModuleItem>, pin_exports: &HashSet<Atom>) {
+fn transform_module_items_to_fixpoint(
+    items: &mut Vec<ModuleItem>,
+    pin_exports: &HashSet<Atom>,
+) -> bool {
+    let mut converted = false;
     loop {
         // Re-seed every pass. Alias propagation then marks the constructor the
         // exported IIFE returns, which is the binding this rule would class-ify.
@@ -147,12 +161,14 @@ fn transform_module_items_to_fixpoint(items: &mut Vec<ModuleItem>, pin_exports: 
         items.visit_mut_children_with(&mut pass);
         pass.converted_any |= transform_module_items(items, &callability, &enumerated);
         if !pass.converted_any {
-            break;
+            return converted;
         }
+        converted = true;
     }
 }
 
-fn transform_stmts_to_fixpoint(stmts: &mut Vec<Stmt>, parameters: &[BindingKey]) {
+fn transform_stmts_to_fixpoint(stmts: &mut Vec<Stmt>, parameters: &[BindingKey]) -> bool {
+    let mut converted = false;
     loop {
         let callability = CallabilityIndex::collect_stmts(stmts);
         let enumerated = EnumeratedConstructors::collect_stmts(stmts);
@@ -164,8 +180,9 @@ fn transform_stmts_to_fixpoint(stmts: &mut Vec<Stmt>, parameters: &[BindingKey])
         stmts.visit_mut_children_with(&mut pass);
         pass.converted_any |= transform_stmts(stmts, parameters, &callability, &enumerated);
         if !pass.converted_any {
-            break;
+            return converted;
         }
+        converted = true;
     }
 }
 

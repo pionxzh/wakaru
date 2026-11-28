@@ -756,7 +756,10 @@ rationale, or level gating appear.
   loop-body `var` as `var` when a read can see the value an earlier iteration
   assigned (no write on every path before it).
 - **UnPrototypeClass** — standard and above; a constructor whose members the
-  scope enumerates stays a function (`prototype_methods_not_enumerated`). Runs
+  scope enumerates stays a function (`prototype_methods_not_enumerated`). When
+  it converts a constructor, its runner runs VarDeclToLetConst again: that
+  rule keeps a `var` a hoisted function declaration before it reads, and a
+  class is not hoisted. Runs
   before ArrowFunction so Closure Compiler's
   single-declarator anonymous function initializers remain available for class
   recovery. It also accepts ordinary function declarations. A constructor sharing

@@ -566,7 +566,18 @@ runner!(run_obj_shorthand, ObjShorthand);
 fn run_un_prototype_class(module: &mut Module, ctx: RuleRunContext<'_>) {
     let pin_exports =
         crate::rules::pinned_export_names(ctx.call_required_plan, ctx.current_filename);
-    module.visit_mut_with(&mut UnPrototypeClass::with_pins(pin_exports));
+    let mut rule = UnPrototypeClass::with_pins(pin_exports);
+    module.visit_mut_with(&mut rule);
+    // VarDeclToLetConst has to run first (nested candidates must already be
+    // `const`), and it keeps a `var` that a hoisted function declaration
+    // before it reads. A class is not hoisted, so a constructor turned into a
+    // class can release such a `var`: decide those bindings again.
+    if rule.converted() {
+        module.visit_mut_with(&mut VarDeclToLetConst::new_with_level(
+            ctx.unresolved_mark,
+            ctx.rewrite_level,
+        ));
+    }
 }
 runner!(run_exponent, |ctx| Exponent::new(ctx.unresolved_mark));
 runner!(run_arg_rest, |ctx| ArgRest::new_with_mark(
