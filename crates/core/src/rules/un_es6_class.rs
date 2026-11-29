@@ -6076,6 +6076,25 @@ fn sole_rest_copy_read(
     (before == 0 && after == 1).then_some(key)
 }
 
+/// `super(...payload)` for the `payload` of `.apply(this, payload)`. An array
+/// literal payload is flattened into the argument list
+/// (`super(...[a, ...rest])` → `super(a, ...rest)`) here, because both
+/// UnSpreadArrayLiteral passes run before this rule.
+fn super_call_spreading(payload: Box<Expr>) -> Expr {
+    let mut args = vec![ExprOrSpread {
+        spread: Some(DUMMY_SP),
+        expr: payload,
+    }];
+    super::un_spread_array_literal::inline_spread_array_args(&mut args);
+    Expr::Call(CallExpr {
+        span: DUMMY_SP,
+        ctxt: Default::default(),
+        callee: Callee::Super(swc_core::ecma::ast::Super { span: DUMMY_SP }),
+        args,
+        type_args: None,
+    })
+}
+
 /// Rewrites `superParam.call(this, args...)` → `super(args...)`
 /// and `superParam.apply(this, arguments)` → `super(...arguments)` in constructor bodies.
 struct SuperCallRewriter<'a> {
@@ -6145,18 +6164,7 @@ impl VisitMut for SuperCallRewriter<'_> {
                 if !is_safe {
                     return;
                 }
-                // Second arg becomes a spread argument to super()
-                let spread_arg = ExprOrSpread {
-                    spread: Some(DUMMY_SP),
-                    expr: call.args[1].expr.take(),
-                };
-                *expr = Expr::Call(CallExpr {
-                    span: DUMMY_SP,
-                    ctxt: Default::default(),
-                    callee: Callee::Super(swc_core::ecma::ast::Super { span: DUMMY_SP }),
-                    args: vec![spread_arg],
-                    type_args: None,
-                });
+                *expr = super_call_spreading(call.args[1].expr.take());
             }
             _ => {}
         }
@@ -6294,17 +6302,7 @@ impl VisitMut for ProtoGetPrototypeOfSuperRewriter {
                 if !is_safe {
                     return;
                 }
-                let spread_arg = ExprOrSpread {
-                    spread: Some(DUMMY_SP),
-                    expr: call.args[1].expr.take(),
-                };
-                *expr = Expr::Call(CallExpr {
-                    span: DUMMY_SP,
-                    ctxt: Default::default(),
-                    callee: Callee::Super(swc_core::ecma::ast::Super { span: DUMMY_SP }),
-                    args: vec![spread_arg],
-                    type_args: None,
-                });
+                *expr = super_call_spreading(call.args[1].expr.take());
             }
             "call" => {
                 if call.args.is_empty() {

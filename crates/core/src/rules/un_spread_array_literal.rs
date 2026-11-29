@@ -27,7 +27,10 @@ impl VisitMut for UnSpreadArrayLiteral {
 
 /// Walk the args list. For each `...[]` spread of an array literal,
 /// inline the array's elements directly as individual arguments.
-fn inline_spread_array_args(args: &mut Vec<ExprOrSpread>) {
+///
+/// Rules that build a call after this rule's pipeline passes (UnEs6Class's
+/// `super(...)` from `.apply(this, [...])`) call this directly.
+pub(crate) fn inline_spread_array_args(args: &mut Vec<ExprOrSpread>) {
     let mut needs_inline = false;
     for arg in args.iter() {
         if arg.spread.is_some() && matches!(arg.expr.as_ref(), Expr::Array(_)) {
