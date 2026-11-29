@@ -479,11 +479,15 @@ rationale, or level gating appear.
   a ternary, such as `a && (b ? f() : g())`: UnEs6Class matches the inlined
   `_inherits` tail `t && (Object.setPrototypeOf ? ... : ...)` in that
   expression form, so the first pass must leave it alone. SimplifySequence
-  has already run, so the statements this rule builds are flattened the way
-  it would flatten them: a sequence branch of a return ternary splits
+  and UnAssignmentMerging have already run, so the statements this rule
+  builds are flattened the way they would flatten them: a sequence branch of
+  a return ternary splits
   (`return c ? (a(), 1) : 2` becomes `if (c) { a(); return 1; } return 2;`),
-  a sequence test moves its prefix in front of the `if`, and
-  `(a = e).p = v` in a built block splits (not in a module with `with`).
+  a sequence test moves its prefix in front of the `if`, and in a built
+  block `(a = e).p = v` splits and a chain UnAssignmentMerging accepts
+  (`a = b = 0`) splits through that rule's own check (neither in a module
+  with `with`). The unpack tail's `UnConditionalsAssignmentOnly` splits
+  chains in the blocks it builds the same way.
   UnAsyncAwait's tslib state-machine decoder accepts the split if-body form.
 - **UnParameters** — needs the shapes produced by FlipComparisons,
   RemoveVoid, UnConditionals, and UnCurlyBraces. Pattern A

@@ -490,14 +490,16 @@ runner!(run_extract_inlined_function, |ctx| {
     )
 });
 fn run_un_conditionals(module: &mut Module, ctx: RuleRunContext<'_>) {
-    module.visit_mut_with(&mut UnConditionals::default());
+    module.visit_mut_with(&mut UnConditionals::new(ctx.unresolved_mark));
     // UnConditionals rewrites ternary helper bodies (e.g. _defineProperty with
     // _toPropertyKey) into if/else form. This changes helper shapes, so rebuild
     // the cache so UnClassFields and UnDefineProperty see the expanded bodies.
     ctx.invalidate_local_helpers();
 }
 fn run_un_conditionals_nested(module: &mut Module, ctx: RuleRunContext<'_>) {
-    module.visit_mut_with(&mut UnConditionals::with_nested_actions());
+    module.visit_mut_with(&mut UnConditionals::with_nested_actions(
+        ctx.unresolved_mark,
+    ));
     ctx.invalidate_local_helpers();
 }
 runner!(run_un_parameters, |ctx| UnParameters::new(

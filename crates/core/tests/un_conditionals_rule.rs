@@ -8,15 +8,15 @@ use wakaru_core::rules::{
 };
 
 fn apply(input: &str) -> String {
-    render_rule(input, |_| UnConditionals::default())
+    render_rule(input, UnConditionals::new)
 }
 
 fn apply_nested(input: &str) -> String {
-    render_rule(input, |_| UnConditionals::with_nested_actions())
+    render_rule(input, UnConditionals::with_nested_actions)
 }
 
 fn apply_assignment_only(input: &str) -> String {
-    render_rule(input, |_| UnConditionalsAssignmentOnly)
+    render_rule(input, UnConditionalsAssignmentOnly::new)
 }
 
 fn apply_expr_stmt_only(input: &str) -> String {
@@ -558,21 +558,17 @@ fn if_span_starts(input: &str) -> Vec<Option<String>> {
             node.visit_children_with(self);
         }
     }
-    inspect_rule_output(
-        input,
-        |_| UnConditionals::default(),
-        |module, text| {
-            let mut ifs = Ifs(Vec::new());
-            module.visit_with(&mut ifs);
-            ifs.0
-                .into_iter()
-                .map(|span| {
-                    text.starting_at(span)
-                        .map(|rest| rest.chars().take(8).collect())
-                })
-                .collect()
-        },
-    )
+    inspect_rule_output(input, UnConditionals::new, |module, text| {
+        let mut ifs = Ifs(Vec::new());
+        module.visit_with(&mut ifs);
+        ifs.0
+            .into_iter()
+            .map(|span| {
+                text.starting_at(span)
+                    .map(|rest| rest.chars().take(8).collect())
+            })
+            .collect()
+    })
 }
 
 #[test]
@@ -830,6 +826,105 @@ if (done) {
 }
 "#;
     assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn built_blocks_split_chained_assignments() {
+    // UnAssignmentMerging has already run, so a chain the rule would split
+    // stays chained unless the built block splits it.
+    let input = r#"
+let a;
+let b;
+done ? a = b = 0 : ready && (a = b = undefined, use(a));
+"#;
+    let expected = r#"
+let a;
+let b;
+if (done) {
+  b = 0;
+  a = 0;
+} else if (ready) {
+  b = undefined;
+  a = undefined;
+  use(a);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn built_blocks_keep_chains_the_merging_rule_keeps() {
+    // A member target outside the CommonJS roots keeps its chain, and a
+    // module with `with` keeps every chain, as UnAssignmentMerging does.
+    let input = r#"
+let a;
+done && (obj.x = a = 1, use(a));
+"#;
+    let expected = r#"
+let a;
+if (done) {
+  obj.x = a = 1;
+  use(a);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+
+    let input = r#"
+with (scope) {}
+let a;
+let b;
+done && (a = b = 1, use(a));
+"#;
+    let expected = r#"
+with (scope) {}
+let a;
+let b;
+if (done) {
+  a = b = 1;
+  use(a);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn assignment_only_blocks_split_chained_assignments() {
+    let input = r#"
+let a;
+let b;
+x && (a = b = 0);
+x || (a = b = 1, c = 2);
+"#;
+    let expected = r#"
+let a;
+let b;
+if (x) {
+  b = 0;
+  a = 0;
+}
+if (!x) {
+  b = 1;
+  a = 1;
+  c = 2;
+}
+"#;
+    assert_eq_normalized(&apply_assignment_only(input), expected);
+
+    let input = r#"
+with (scope) {}
+let a;
+let b;
+x && (a = b = 0);
+"#;
+    let expected = r#"
+with (scope) {}
+let a;
+let b;
+if (x) {
+  a = b = 0;
+}
+"#;
+    assert_eq_normalized(&apply_assignment_only(input), expected);
 }
 
 #[test]

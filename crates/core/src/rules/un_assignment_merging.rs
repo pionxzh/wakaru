@@ -73,6 +73,12 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 /// throws first), but a setter reassigning the shared root has no proof and
 /// would need a new named assumption, in exchange for expanding chains that
 /// the source already contained.
+///
+/// Rules that run later and build expression statements out of expressions
+/// (UnConditionals turning `x && (a = b = 0)` into an `if`) split the chains
+/// they build with [`UnAssignmentMerging::split_chained_assignment`], so the
+/// built statements end up as this rule would leave them.
+#[derive(Clone, Copy)]
 pub struct UnAssignmentMerging {
     unresolved_ctxt: SyntaxContext,
 }
@@ -249,7 +255,10 @@ impl UnAssignmentMerging {
     ///
     /// Writes are emitted innermost first, matching the order in which the
     /// chained form commits them.
-    fn split_chained_assignment(&self, stmt: Stmt) -> Vec<Stmt> {
+    ///
+    /// A caller outside this rule must leave a module with a `with`
+    /// statement alone, as `visit_mut_module` does here.
+    pub(crate) fn split_chained_assignment(&self, stmt: Stmt) -> Vec<Stmt> {
         if !self.should_split(&stmt) {
             return vec![stmt];
         }

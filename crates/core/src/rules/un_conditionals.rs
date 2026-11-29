@@ -1,6 +1,6 @@
 use crate::collections::HashSet;
 
-use swc_core::common::{Span, DUMMY_SP};
+use swc_core::common::{Mark, Span, DUMMY_SP};
 use swc_core::ecma::ast::{
     BinExpr, BinaryOp, BlockStmt, BreakStmt, CondExpr, Expr, ExprStmt, Ident, IfStmt, Lit, Module,
     ModuleItem, ReturnStmt, Stmt, SwitchCase, SwitchStmt, UnaryExpr, UnaryOp,
@@ -10,6 +10,7 @@ use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
 use super::decl_utils::same_ident;
 use super::simplify_sequence::{split_return, try_split_assign_member};
+use super::un_assignment_merging::UnAssignmentMerging;
 use crate::utils::paren::strip_parens_owned;
 
 /// Rewrites short-circuit and ternary expression statements into `if`
@@ -21,24 +22,32 @@ use crate::utils::paren::strip_parens_owned;
 /// ternary, such as `a && (b ? f() : g())`. The pipeline enables that only in
 /// the cleanup pass: class and helper recovery match the expression form of
 /// inlined helpers such as `t && (Object.setPrototypeOf ? ... : ...)`.
-#[derive(Default)]
 pub struct UnConditionals {
     nested_actions: bool,
-    split_member_assign: bool,
+    assignment_merging: UnAssignmentMerging,
+    split_rereads: bool,
 }
 
 impl UnConditionals {
-    pub fn with_nested_actions() -> Self {
+    pub fn new(unresolved_mark: Mark) -> Self {
+        Self {
+            nested_actions: false,
+            assignment_merging: UnAssignmentMerging::new(unresolved_mark),
+            split_rereads: false,
+        }
+    }
+
+    pub fn with_nested_actions(unresolved_mark: Mark) -> Self {
         Self {
             nested_actions: true,
-            split_member_assign: false,
+            ..Self::new(unresolved_mark)
         }
     }
 
     fn mode(&self) -> Mode {
         Mode {
             nested: self.nested_actions,
-            split_member_assign: self.split_member_assign,
+            split_rereads: self.split_rereads.then_some(self.assignment_merging),
         }
     }
 }
@@ -49,22 +58,24 @@ struct Mode {
     /// Also convert actions nested under `&&`, `||`, and ternaries.
     nested: bool,
     /// Split `(a = e).p = v` into `a = e; a.p = v;` as SimplifySequence
-    /// does. Splitting re-reads `a`, which an accessor on a `with` object can
-    /// observe, so a module with a `with` statement keeps the pattern.
-    split_member_assign: bool,
+    /// does, and `a = b = v` into `b = v; a = v;` as UnAssignmentMerging
+    /// does. Both splits re-read a binding, which an accessor on a `with`
+    /// object can observe, so a module with a `with` statement keeps both
+    /// patterns (`None`).
+    split_rereads: Option<UnAssignmentMerging>,
 }
 
 impl Mode {
     /// The fixed passes convert only top-level actions and never re-read.
     const PLAIN: Mode = Mode {
         nested: false,
-        split_member_assign: false,
+        split_rereads: None,
     };
 }
 
 impl VisitMut for UnConditionals {
     fn visit_mut_module(&mut self, module: &mut Module) {
-        self.split_member_assign = !super::eval_utils::module_has_with_stmt(module);
+        self.split_rereads = !super::eval_utils::module_has_with_stmt(module);
         module.visit_mut_children_with(self);
     }
 
@@ -93,17 +104,43 @@ impl VisitMut for UnConditionals {
     }
 }
 
-pub struct UnConditionalsAssignmentOnly;
+/// Converts `x && (assignments)` and `x || (assignments)` statements into
+/// `if` statements. The built block splits a chain the way
+/// UnAssignmentMerging does (`x && (a = b = 0)` becomes
+/// `if (x) { b = 0; a = 0; }`), except in a module with a `with` statement.
+pub struct UnConditionalsAssignmentOnly {
+    assignment_merging: UnAssignmentMerging,
+    split_chains: bool,
+}
+
+impl UnConditionalsAssignmentOnly {
+    pub fn new(unresolved_mark: Mark) -> Self {
+        Self {
+            assignment_merging: UnAssignmentMerging::new(unresolved_mark),
+            split_chains: false,
+        }
+    }
+
+    fn chain_splitter(&self) -> Option<UnAssignmentMerging> {
+        self.split_chains.then_some(self.assignment_merging)
+    }
+}
 
 impl VisitMut for UnConditionalsAssignmentOnly {
+    fn visit_mut_module(&mut self, module: &mut Module) {
+        self.split_chains = !super::eval_utils::module_has_with_stmt(module);
+        module.visit_mut_children_with(self);
+    }
+
     fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
         items.visit_mut_children_with(self);
 
+        let splitter = self.chain_splitter();
         let old = std::mem::take(items);
         for item in old {
             match item {
                 ModuleItem::Stmt(stmt) => {
-                    let converted = convert_assignment_only_stmt(stmt);
+                    let converted = convert_assignment_only_stmt(stmt, splitter);
                     items.extend(converted.into_iter().map(ModuleItem::Stmt));
                 }
                 other => items.push(other),
@@ -114,9 +151,10 @@ impl VisitMut for UnConditionalsAssignmentOnly {
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
         stmts.visit_mut_children_with(self);
 
+        let splitter = self.chain_splitter();
         let old = std::mem::take(stmts);
         for stmt in old {
-            stmts.extend(convert_assignment_only_stmt(stmt));
+            stmts.extend(convert_assignment_only_stmt(stmt, splitter));
         }
     }
 }
@@ -193,14 +231,20 @@ fn convert_cond_expr_stmt_only(stmt: Stmt) -> Vec<Stmt> {
     }
 }
 
-fn convert_assignment_only_stmt(stmt: Stmt) -> Vec<Stmt> {
+fn convert_assignment_only_stmt(stmt: Stmt, splitter: Option<UnAssignmentMerging>) -> Vec<Stmt> {
     match stmt {
-        Stmt::Expr(ExprStmt { expr, span }) => try_convert_assignment_only_expr_stmt(span, *expr),
+        Stmt::Expr(ExprStmt { expr, span }) => {
+            try_convert_assignment_only_expr_stmt(span, *expr, splitter)
+        }
         other => vec![other],
     }
 }
 
-fn try_convert_assignment_only_expr_stmt(span: Span, expr: Expr) -> Vec<Stmt> {
+fn try_convert_assignment_only_expr_stmt(
+    span: Span,
+    expr: Expr,
+    splitter: Option<UnAssignmentMerging>,
+) -> Vec<Stmt> {
     match expr {
         Expr::Bin(BinExpr {
             op: BinaryOp::LogicalAnd,
@@ -210,7 +254,7 @@ fn try_convert_assignment_only_expr_stmt(span: Span, expr: Expr) -> Vec<Stmt> {
         }) if is_assignment_only_expr(&right) => vec![Stmt::If(IfStmt {
             span,
             test: left,
-            cons: Box::new(expr_to_assignment_only_block_stmt(*right)),
+            cons: Box::new(expr_to_assignment_only_block_stmt(*right, splitter)),
             alt: None,
         })],
         Expr::Bin(BinExpr {
@@ -221,7 +265,7 @@ fn try_convert_assignment_only_expr_stmt(span: Span, expr: Expr) -> Vec<Stmt> {
         }) if is_assignment_only_expr(&right) => vec![Stmt::If(IfStmt {
             span,
             test: negate_expr(*left),
-            cons: Box::new(expr_to_assignment_only_block_stmt(*right)),
+            cons: Box::new(expr_to_assignment_only_block_stmt(*right, splitter)),
             alt: None,
         })],
         other => vec![Stmt::Expr(ExprStmt {
@@ -240,27 +284,28 @@ fn is_assignment_only_expr(expr: &Expr) -> bool {
     }
 }
 
-fn expr_to_assignment_only_block_stmt(expr: Expr) -> Stmt {
+fn expr_to_assignment_only_block_stmt(expr: Expr, splitter: Option<UnAssignmentMerging>) -> Stmt {
     let inner = match expr {
         Expr::Paren(paren) => *paren.expr,
         other => other,
     };
-    let stmts = match inner {
-        Expr::Seq(seq) => seq
-            .exprs
-            .into_iter()
-            .flat_map(|expr| {
-                convert_assignment_only_stmt(Stmt::Expr(ExprStmt {
-                    span: DUMMY_SP,
-                    expr,
-                }))
-            })
-            .collect(),
-        other => vec![Stmt::Expr(ExprStmt {
-            span: DUMMY_SP,
-            expr: Box::new(other),
-        })],
+    let exprs = match inner {
+        Expr::Seq(seq) => seq.exprs,
+        other => vec![Box::new(other)],
     };
+    let stmts = exprs
+        .into_iter()
+        .flat_map(|expr| {
+            let stmt = Stmt::Expr(ExprStmt {
+                span: DUMMY_SP,
+                expr,
+            });
+            match splitter {
+                Some(assignment_merging) => assignment_merging.split_chained_assignment(stmt),
+                None => vec![stmt],
+            }
+        })
+        .collect();
     Stmt::Block(BlockStmt {
         span: DUMMY_SP,
         ctxt: Default::default(),
@@ -785,10 +830,12 @@ fn return_stmts(span: Span, arg: Box<Expr>, mode: Mode) -> Vec<Stmt> {
 }
 
 /// The statements for evaluating `expr` for its effects, flat in the way
-/// SimplifySequence leaves statements: a sequence becomes one statement per
-/// element, `(a = e).p = v` becomes `a = e; a.p = v;`, and each statement then
-/// gets this pass's conversion. SimplifySequence has already run when this
-/// pass builds a block, so a statement left unflattened here would stay so.
+/// SimplifySequence and UnAssignmentMerging leave statements: a sequence
+/// becomes one statement per element, `(a = e).p = v` becomes
+/// `a = e; a.p = v;`, a chain UnAssignmentMerging accepts (`a = b = 0`)
+/// becomes `b = 0; a = 0;`, and each statement then gets this pass's
+/// conversion. Both rules have already run when this pass builds a block, so
+/// a statement left unflattened here would stay so.
 fn expr_stmts(span: Span, expr: Box<Expr>, mode: Mode) -> Vec<Stmt> {
     match *expr {
         Expr::Paren(paren) => expr_stmts(span, paren.expr, mode),
@@ -798,9 +845,15 @@ fn expr_stmts(span: Span, expr: Box<Expr>, mode: Mode) -> Vec<Stmt> {
             .flat_map(|expr| expr_stmts(span, expr, mode))
             .collect(),
         other => {
-            if mode.split_member_assign {
+            if let Some(assignment_merging) = mode.split_rereads {
                 if let Some(stmts) = try_split_assign_member(&other, span) {
                     return stmts;
+                }
+                if is_chained_assignment(&other) {
+                    return assignment_merging.split_chained_assignment(Stmt::Expr(ExprStmt {
+                        span,
+                        expr: Box::new(other),
+                    }));
                 }
             }
             convert_stmt(
@@ -830,6 +883,10 @@ fn lift_test_prefix(span: Span, test: Box<Expr>, mode: Mode) -> (Vec<Stmt>, Box<
         }
         other => (Vec::new(), Box::new(other)),
     }
+}
+
+fn is_chained_assignment(expr: &Expr) -> bool {
+    matches!(expr, Expr::Assign(assign) if matches!(*assign.right, Expr::Assign(_)))
 }
 
 fn is_seq(expr: &Expr) -> bool {

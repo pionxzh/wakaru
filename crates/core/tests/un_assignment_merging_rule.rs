@@ -12,6 +12,44 @@ fn apply_pipeline(input: &str) -> String {
 }
 
 #[test]
+fn pipeline_splits_chains_in_conditionals_built_after_the_rule() {
+    // UnConditionals turns these statements into `if` blocks after this rule
+    // has run; the chains inside the blocks come out split all the same.
+    let input = r#"
+function step(done, ready, more) {
+  var first, second;
+  done ? first = second = 0 : ready && (first = second = 1);
+  more && (first = second = 2, ready());
+  return [first, second];
+}
+step();
+"#;
+    let expected = r#"
+function step(done, ready, more) {
+  let first;
+  let second;
+  if (done) {
+    second = 0;
+    first = 0;
+  } else if (ready) {
+    second = 1;
+    first = 1;
+  }
+  if (more) {
+    second = 2;
+    first = 2;
+    ready();
+  }
+  return [first, second];
+}
+step();
+"#;
+    let output = apply_pipeline(input);
+    assert_eq_normalized(&output, expected);
+    assert_eq_normalized(&apply_pipeline(&output), &output);
+}
+
+#[test]
 fn splits_two_level_chained_assignment() {
     // Reused from packages/unminify/src/transformations/__tests__/un-assignment-merging.spec.ts
     // UnAssignmentMerging splits into: exports.foo = 1; exports.bar = 1;
