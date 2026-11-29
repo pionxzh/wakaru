@@ -1035,3 +1035,48 @@ export function run(a, b, c, d) {
     assert!(!output.contains("!("), "{output}");
     assert!(output.contains("((e, t)=>{"), "{output}");
 }
+
+#[test]
+fn built_if_drops_double_negation() {
+    let input = r#"
+!!(flags & 4) && run();
+!!!ready || wait();
+mode ? !!(bits & 2) && (start(), stop()) : idle();
+"#;
+    let expected = r#"
+if (flags & 4) {
+  run();
+}
+if (ready) {
+  wait();
+}
+if (mode) {
+  if (bits & 2) {
+    start();
+    stop();
+  }
+} else {
+  idle();
+}
+"#;
+    assert_eq_normalized(&apply_nested(input), expected);
+}
+
+#[test]
+fn assignment_only_if_drops_double_negation() {
+    let input = "!!state.flag && (count = 1);";
+    let expected = "if (state.flag) { count = 1; }";
+    assert_eq_normalized(&apply_assignment_only(input), expected);
+}
+
+#[test]
+fn pipeline_short_circuit_to_if_drops_double_negation() {
+    let input = r#"
+export function step(value, next) {
+  !!(3 & value) && next();
+}
+"#;
+    let output = common::render(input);
+    assert!(output.contains("if (3 & value)"), "{output}");
+    assert!(!output.contains("!!"), "{output}");
+}

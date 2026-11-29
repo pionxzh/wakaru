@@ -11,6 +11,7 @@ use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 use super::decl_utils::same_ident;
 use super::simplify_sequence::{split_return, try_split_assign_member};
 use super::un_assignment_merging::UnAssignmentMerging;
+use super::un_double_negation::strip_double_bang;
 use super::un_iife::drop_discarded_iife_prefix;
 use crate::utils::paren::strip_parens_owned;
 
@@ -254,7 +255,7 @@ fn try_convert_assignment_only_expr_stmt(
             ..
         }) if is_assignment_only_expr(&right) => vec![Stmt::If(IfStmt {
             span,
-            test: left,
+            test: if_test(left),
             cons: Box::new(expr_to_assignment_only_block_stmt(*right, splitter)),
             alt: None,
         })],
@@ -265,7 +266,7 @@ fn try_convert_assignment_only_expr_stmt(
             ..
         }) if is_assignment_only_expr(&right) => vec![Stmt::If(IfStmt {
             span,
-            test: negate_expr(*left),
+            test: if_test(negate_expr(*left)),
             cons: Box::new(expr_to_assignment_only_block_stmt(*right, splitter)),
             alt: None,
         })],
@@ -360,7 +361,7 @@ fn try_convert_expr_stmt_to_if(span: Span, expr: Expr, mode: Mode) -> Vec<Stmt> 
             let (mut stmts, test) = lift_test_prefix(span, left, mode);
             stmts.push(Stmt::If(IfStmt {
                 span,
-                test,
+                test: if_test(test),
                 cons: Box::new(expr_to_block_stmt(*right, mode)),
                 alt: None,
             }));
@@ -382,7 +383,7 @@ fn try_convert_expr_stmt_to_if(span: Span, expr: Expr, mode: Mode) -> Vec<Stmt> 
             let (mut stmts, test) = lift_test_prefix(span, left, mode);
             stmts.push(Stmt::If(IfStmt {
                 span,
-                test: negate_expr(*test),
+                test: if_test(negate_expr(*test)),
                 cons: Box::new(expr_to_block_stmt(*right, mode)),
                 alt: None,
             }));
@@ -627,7 +628,7 @@ fn convert_cond_to_if(span: Span, test: Expr, cons: Box<Expr>, alt: Box<Expr>, m
 
     Stmt::If(IfStmt {
         span,
-        test: Box::new(test),
+        test: if_test(Box::new(test)),
         cons: Box::new(cons_stmt),
         alt: Some(Box::new(alt_stmt)),
     })
@@ -666,7 +667,7 @@ fn convert_alt_branch_to_stmt(expr: Expr, mode: Mode) -> Stmt {
             right,
         }) if is_action_expr(&right, mode.nested) => Stmt::If(IfStmt {
             span,
-            test: left,
+            test: if_test(left),
             cons: Box::new(expr_to_block_stmt(*right, mode)),
             alt: None,
         }),
@@ -678,7 +679,7 @@ fn convert_alt_branch_to_stmt(expr: Expr, mode: Mode) -> Stmt {
             right,
         }) if is_action_expr(&right, mode.nested) => Stmt::If(IfStmt {
             span,
-            test: negate_expr(*left),
+            test: if_test(negate_expr(*left)),
             cons: Box::new(expr_to_block_stmt(*right, mode)),
             alt: None,
         }),
@@ -700,6 +701,14 @@ fn expr_to_block_stmt(expr: Expr, mode: Mode) -> Stmt {
         ctxt: Default::default(),
         stmts,
     })
+}
+
+/// The test of an `if` this pass builds. UnDoubleNegation runs before this
+/// pass, so a `!!x && f()` it turns into an `if` would keep the `!!` that
+/// UnDoubleNegation drops from every `if` test; drop it here instead.
+fn if_test(mut test: Box<Expr>) -> Box<Expr> {
+    strip_double_bang(&mut test);
+    test
 }
 
 /// Negate an expression, removing double negation and flipping equality
@@ -772,7 +781,7 @@ fn build_return_chain(
     // if (test) { return cons; }
     stmts.push(Stmt::If(IfStmt {
         span: cond_span,
-        test: Box::new(test),
+        test: if_test(Box::new(test)),
         cons: Box::new(Stmt::Block(BlockStmt {
             span: DUMMY_SP,
             ctxt: Default::default(),
