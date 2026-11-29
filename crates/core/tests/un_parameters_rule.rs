@@ -3124,6 +3124,41 @@ function tk(Array) {
     assert_eq_normalized(&apply(input), input);
 }
 
+// Folding a leading destructuring into its parameter makes the next
+// statement the first one, and that statement can be a shape an earlier
+// step of the same run looks for: an `arguments` default, an index alias.
+// The run must pick it up instead of leaving it to a second decompile.
+#[test]
+fn statement_exposed_by_destructuring_fold_is_folded_in_same_run() {
+    let input = r#"
+function f(e, t) {
+  let { status: n, headers: r } = t, i = arguments.length > 2 && void 0 !== arguments[2] ? arguments[2] : Date.now();
+  return [e, n, r, i];
+}
+function* g(e, t) {
+  var { sdk: r } = t, n = e[0];
+  yield [r, n];
+}
+"#;
+    let expected = r#"
+function f(e, { status, headers }, i = Date.now()) {
+    return [
+        e,
+        status,
+        headers,
+        i
+    ];
+}
+function* g([n], { sdk }) {
+    yield [
+        sdk,
+        n
+    ];
+}
+"#;
+    assert_eq_normalized(&common::render(input), expected);
+}
+
 // A minifier merges `void 0 === b && (b = 0); if (test) return x; return y`
 // into one return whose conditional test is a sequence. The guard has to
 // reach UnParameters as its own statement in the same run; the output

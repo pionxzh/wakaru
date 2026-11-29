@@ -166,19 +166,29 @@ fn process_function_params_inner(
     unresolved_mark: Mark,
     strict: bool,
 ) {
-    let body_bindings = collect_body_bindings(body);
-
-    process_pattern_a_params(params, body, level, unresolved_mark, strict, &body_bindings);
-    if level >= RewriteLevel::Standard {
-        process_pattern_c_params(params, body, unresolved_mark, &body_bindings);
-        recover_arguments_params(params, body, level, unresolved_mark, strict, &body_bindings);
-        materialize_inline_temp_defaults(body, unresolved_mark);
-        fold_object_property_param_aliases(params, body, unresolved_mark);
-        fold_array_index_param_aliases(params, body, unresolved_mark);
-        fold_destructured_param_aliases(params, body, unresolved_mark);
-        if promote_destructured_binding_defaults(params, body, unresolved_mark) {
+    // A fold removes the statement it moves into the parameter list, and the
+    // statement after it can be a guard, an `arguments` default, or an alias
+    // that an earlier step looks for only at the top of the body. Run the
+    // steps again while the body keeps getting shorter, so that one pass
+    // leaves nothing a later pass would fold.
+    loop {
+        let len = body.stmts.len();
+        let body_bindings = collect_body_bindings(body);
+        process_pattern_a_params(params, body, level, unresolved_mark, strict, &body_bindings);
+        if level >= RewriteLevel::Standard {
+            process_pattern_c_params(params, body, unresolved_mark, &body_bindings);
+            recover_arguments_params(params, body, level, unresolved_mark, strict, &body_bindings);
+            materialize_inline_temp_defaults(body, unresolved_mark);
             fold_object_property_param_aliases(params, body, unresolved_mark);
             fold_array_index_param_aliases(params, body, unresolved_mark);
+            fold_destructured_param_aliases(params, body, unresolved_mark);
+            if promote_destructured_binding_defaults(params, body, unresolved_mark) {
+                fold_object_property_param_aliases(params, body, unresolved_mark);
+                fold_array_index_param_aliases(params, body, unresolved_mark);
+            }
+        }
+        if body.stmts.len() >= len {
+            break;
         }
     }
 }
@@ -220,12 +230,18 @@ fn process_arrow_params_inner(
     level: RewriteLevel,
     unresolved_mark: Mark,
 ) {
-    let body_bindings = collect_body_bindings(body);
-
-    process_pattern_a_arrow_params(params, body, level, unresolved_mark, &body_bindings);
-    if level >= RewriteLevel::Standard {
-        process_pattern_c_arrow_params(params, body, unresolved_mark, &body_bindings);
-        fold_destructured_arrow_param_aliases(params, body, unresolved_mark);
+    // Same rerun as `process_function_params_inner`.
+    loop {
+        let len = body.stmts.len();
+        let body_bindings = collect_body_bindings(body);
+        process_pattern_a_arrow_params(params, body, level, unresolved_mark, &body_bindings);
+        if level >= RewriteLevel::Standard {
+            process_pattern_c_arrow_params(params, body, unresolved_mark, &body_bindings);
+            fold_destructured_arrow_param_aliases(params, body, unresolved_mark);
+        }
+        if body.stmts.len() >= len {
+            break;
+        }
     }
 }
 
