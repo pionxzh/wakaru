@@ -5,9 +5,10 @@ use swc_core::atoms::Atom;
 use swc_core::common::{Mark, SyntaxContext, DUMMY_SP};
 
 use swc_core::ecma::ast::{
-    ArrowExpr, ArrowFunctionBody, BinaryOp, CallExpr, Callee, Decl, Expr, FnDecl, FnExpr, Function,
-    Ident, KeyValueProp, MemberProp, MetaPropExpr, MetaPropKind, Module, ModuleDecl, ModuleItem,
-    NewExpr, Pat, Stmt, ThisExpr, VarDecl, VarDeclKind, VarDeclarator,
+    ArrowExpr, ArrowFunctionBody, BinaryOp, CallExpr, Callee, Constructor, Decl, Expr, FnDecl,
+    FnExpr, Function, GetterProp, Ident, KeyValueProp, MemberProp, MetaPropExpr, MetaPropKind,
+    Module, ModuleDecl, ModuleItem, NewExpr, Pat, ReturnStmt, SetterProp, Stmt, ThisExpr, VarDecl,
+    VarDeclKind, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -95,9 +96,10 @@ struct Evidence {
     uses: BindingUseIndex,
     /// `with` or direct `eval` can reach any binding by name.
     dynamic_scope: bool,
-    /// The module has import/export syntax, so its top-level bindings are
-    /// module-scoped rather than shared script globals.
-    is_es_module: bool,
+    /// The module's top-level bindings are not shared script globals: it has
+    /// import/export syntax, or a `return` at its top level, which only a
+    /// function body allows (a CommonJS or bundler module factory body).
+    top_level_is_local: bool,
     /// Bindings declared by `let`/`const` anywhere but the module's own
     /// statement list.
     block_lexical: HashSet<BindingId>,
@@ -117,10 +119,11 @@ impl Evidence {
             builtin_callbacks: level >= RewriteLevel::Standard,
             uses: BindingUseIndex::collect(module),
             dynamic_scope: has_dynamic_scope_construct(module),
-            is_es_module: module
+            top_level_is_local: module
                 .body
                 .iter()
-                .any(|item| matches!(item, ModuleItem::ModuleDecl(_))),
+                .any(|item| matches!(item, ModuleItem::ModuleDecl(_)))
+                || has_top_level_return(module),
             block_lexical: block_lexical_bindings(module),
             exported_declarations: exported_declarations(module),
             function_params: params.params,
@@ -153,7 +156,7 @@ impl Evidence {
     /// context is still the top-level one: VarDeclToLetConst turns a
     /// block's `var` into `const` without re-resolving it.
     fn is_shared_script_global(&self, binding: &BindingId) -> bool {
-        if self.is_es_module || self.block_lexical.contains(binding) {
+        if self.top_level_is_local || self.block_lexical.contains(binding) {
             return false;
         }
         let mark = binding.1.outer();
@@ -288,6 +291,25 @@ impl Visit for FunctionParamCollector {
         }
         decl.visit_children_with(self);
     }
+}
+
+/// A `return` that belongs to the module's own top level rather than to a
+/// nested function.
+fn has_top_level_return(module: &Module) -> bool {
+    struct Finder(bool);
+    impl Visit for Finder {
+        fn visit_return_stmt(&mut self, _: &ReturnStmt) {
+            self.0 = true;
+        }
+        fn visit_function(&mut self, _: &Function) {}
+        fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+        fn visit_constructor(&mut self, _: &Constructor) {}
+        fn visit_getter_prop(&mut self, _: &GetterProp) {}
+        fn visit_setter_prop(&mut self, _: &SetterProp) {}
+    }
+    let mut finder = Finder(false);
+    module.visit_with(&mut finder);
+    finder.0
 }
 
 /// Bindings a `let` or `const` declares outside the module's top-level

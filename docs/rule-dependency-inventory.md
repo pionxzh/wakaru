@@ -691,7 +691,8 @@ rationale, or level gating appear.
   `eval` anywhere in the module disables the binding and parameter evidence.
   A binding the resolver placed in a script's top-level scope is shared with
   other scripts and never qualifies; the module counts as a script unless it
-  has import/export syntax. A function inside a top-level IIFE keeps its
+  has import/export syntax or a top-level `return` (only a function body,
+  such as a module factory's, allows one). A function inside a top-level IIFE keeps its
   function-scope context after a rule unwraps the IIFE, so it still
   qualifies. A `let`/`const` inside a block also qualifies, although a block
   `var` that VarDeclToLetConst (which runs first) made `const` keeps its

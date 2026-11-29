@@ -1834,6 +1834,38 @@ shared();
 }
 
 #[test]
+fn top_level_return_makes_the_top_level_a_function_scope() {
+    // A script cannot `return` at its top level, so this is a module factory
+    // body and its bindings are not shared with other scripts. A `return` in
+    // a nested function does not count.
+    let output = apply(
+        r#"
+if (done) return;
+var helper = function () { return 1; };
+helper();
+"#,
+    );
+    assert_arrow(&output, "var helper = ()=>");
+    let output = apply_pipeline(
+        r#"
+if (done) return;
+var helper = function (value) { use(value); };
+helper(1);
+"#,
+    );
+    assert_arrow(&output, "const helper = (value)=>");
+    let output = apply(
+        r#"
+var inner = function () { return 1; };
+var helper = function () { return 2; };
+helper();
+inner();
+"#,
+    );
+    assert_function(&output, "var helper = function");
+}
+
+#[test]
 fn module_top_level_binding_converts_unless_exported() {
     let output = apply(
         r#"
