@@ -346,6 +346,49 @@ function read(source) {
 }
 
 #[test]
+fn alias_used_after_another_inlined_alias_is_inlined() {
+    // Once `c` goes, `l` is used in the statement right after it.
+    let input = r#"
+function dist(e, t, a) {
+    const l = a;
+    const c = t;
+    return measure(e, l, c);
+}
+"#;
+    let expected = r#"
+function dist(e, t, a) {
+    return measure(e, a, t);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn alias_kept_apart_by_a_kept_statement_is_preserved() {
+    let input = r#"
+function dist(e, t, a) {
+    const l = a;
+    const c = t;
+    observe();
+    return measure(e, l, c);
+}
+"#;
+    assert_eq_normalized(&apply(input), input);
+}
+
+#[test]
+fn pipeline_inlines_consecutive_split_aliases() {
+    let input = r#"
+export var dist = wrap(function (e, t, a) {
+    var s = a.length, l = a, c = t;
+    return measure(e, s, l, c);
+});
+"#;
+    let output = apply_pipeline(input);
+    assert!(output.contains("measure(e, a_length, a, t)"), "{output}");
+}
+
+#[test]
 fn generated_alias_of_live_import_is_preserved() {
     let input = r#"
 import { value } from "./state.js";

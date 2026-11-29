@@ -783,7 +783,10 @@ impl VisitMut for GlobalIdentInliner<'_> {
 /// position-independent: it does not simulate evaluation order, it proves the
 /// alias source frozen, after which delaying its read is harmless.
 ///
-/// - The alias is used once, in the immediately following statement.
+/// - The alias is used once, in the immediately following statement. That
+///   statement is taken after the aliases between them are inlined:
+///   `const l = a; const c = t; f(l, c)` loses `c` first and then `l`, the
+///   result a second run would reach.
 /// - Its identifier source is definitely initialized in the current
 ///   function/statement-list context: a parameter or catch binding, a local
 ///   function declaration, or a same-list declaration above the capture.
@@ -812,6 +815,31 @@ impl VisitMut for GlobalIdentInliner<'_> {
 /// intent. Existing `let` aliases and long-lived short aliases also stay,
 /// because SmartRename may recover a name from their later use.
 fn inline_temp_vars(
+    mut stmts: Vec<Stmt>,
+    initialized_bindings: &HashSet<BindingKey>,
+    exported_bindings: &HashSet<BindingKey>,
+    module_ref_counts: Option<&HashMap<BindingKey, usize>>,
+    unresolved_mark: Option<Mark>,
+) -> Vec<Stmt> {
+    // Each round removes at least one declaration, so this ends. Inlining
+    // moves a reference without adding one, so `module_ref_counts` stays
+    // exact across rounds.
+    loop {
+        let len = stmts.len();
+        stmts = inline_temp_vars_once(
+            stmts,
+            initialized_bindings,
+            exported_bindings,
+            module_ref_counts,
+            unresolved_mark,
+        );
+        if stmts.len() == len {
+            return stmts;
+        }
+    }
+}
+
+fn inline_temp_vars_once(
     stmts: Vec<Stmt>,
     initialized_bindings: &HashSet<BindingKey>,
     exported_bindings: &HashSet<BindingKey>,
