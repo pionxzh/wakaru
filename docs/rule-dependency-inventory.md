@@ -602,7 +602,13 @@ rationale, or level gating appear.
   of class restoration; static *data field* recovery
   (`Ctor.x = value` → `static x = value`) requires `standard+` and is
   skipped for derived classes — inherited static setters make assignment
-  observably different from field definition.
+  observably different from field definition. It runs before
+  UnRegenerator/UnAsyncAwait, so a Babel `_createClass` descriptor whose
+  `value` is an `asyncToGenerator` wrapper call is not a method yet; when a
+  descriptor value is an async or generator function after UnAsyncAwait, its
+  runner runs UnEs6Class and UnAssertThisInitialized again. Constructor field
+  helpers have already become assignments by then, so such a class keeps them
+  in the constructor.
 - **UnClassFields** — needs UnEs6Class. Babel and esbuild constructor field
   recovery (`_defineProperty(this, "x", value)`, `__publicField(this, "x",
   value)` → `x = value`) is `standard+`, base classes only, and skips

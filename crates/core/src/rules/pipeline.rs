@@ -550,6 +550,18 @@ fn run_un_async_await(module: &mut Module, ctx: RuleRunContext<'_>) {
         ctx.module_facts,
         ctx.current_filename,
     );
+    // UnEs6Class runs before async recovery, so a Babel class whose
+    // `_createClass` descriptors include an async method (an
+    // `asyncToGenerator` wrapper call until UnRegenerator collapses it) stays
+    // a wrapper there. Recover it now that the method is a function.
+    if UnEs6Class::create_class_has_async_method(
+        module,
+        ctx.unresolved_mark,
+        local_helpers.as_ref(),
+    ) {
+        run_un_es6_class(module, ctx.clone());
+        run_un_assert_this_initialized(module, ctx);
+    }
 }
 runner!(run_un_undefined_init, |ctx| UnUndefinedInit::new(
     ctx.unresolved_mark

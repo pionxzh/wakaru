@@ -83,6 +83,82 @@ impl UnEs6Class {
         rule.pin_exports = pin_exports;
         module.visit_mut_with(&mut rule);
     }
+
+    /// Whether a call to a local `_createClass` helper passes a descriptor
+    /// whose `value` is an async or generator function.
+    ///
+    /// Babel lowers an async method to a descriptor `value` that is the
+    /// `asyncToGenerator` wrapper call, which this rule cannot turn into a
+    /// method. UnRegenerator and UnAsyncAwait, which run later, collapse that
+    /// call to an `async function`; such a descriptor marks a class wrapper
+    /// worth recovering again.
+    pub(crate) fn create_class_has_async_method(
+        module: &Module,
+        unresolved_mark: Mark,
+        local_helpers: &LocalHelperContext,
+    ) -> bool {
+        let mut helpers: HashSet<BindingKey> = local_helpers
+            .helpers_of_kind(TranspilerHelperKind::CreateClass)
+            .into_keys()
+            .collect();
+        helpers.extend(collect_create_class_helpers_from_items(
+            &module.body,
+            unresolved_mark,
+        ));
+        if helpers.is_empty() {
+            return false;
+        }
+        struct Finder<'a> {
+            helpers: &'a HashSet<BindingKey>,
+            found: bool,
+        }
+        impl Visit for Finder<'_> {
+            fn visit_call_expr(&mut self, call: &CallExpr) {
+                if self.found {
+                    return;
+                }
+                let is_helper = matches!(
+                    &call.callee,
+                    Callee::Expr(callee)
+                        if matches!(strip_parens(callee), Expr::Ident(id) if self.helpers.contains(&binding_key(id)))
+                );
+                if is_helper {
+                    self.found = call.args.iter().skip(1).any(|arg| {
+                        let Expr::Array(array) = strip_parens(&arg.expr) else {
+                            return false;
+                        };
+                        array.elems.iter().flatten().any(|elem| {
+                            let Expr::Object(obj) = strip_parens(&elem.expr) else {
+                                return false;
+                            };
+                            obj.props.iter().any(|prop| {
+                                matches!(
+                                    prop,
+                                    swc_core::ecma::ast::PropOrSpread::Prop(prop)
+                                        if matches!(
+                                            prop.as_ref(),
+                                            swc_core::ecma::ast::Prop::KeyValue(kv)
+                                                if prop_name_atom(&kv.key).as_deref() == Some("value")
+                                                    && matches!(
+                                                        strip_parens(&kv.value),
+                                                        Expr::Fn(f) if f.function.is_async || f.function.is_generator
+                                                    )
+                                        )
+                                )
+                            })
+                        })
+                    });
+                }
+                call.visit_children_with(self);
+            }
+        }
+        let mut finder = Finder {
+            helpers: &helpers,
+            found: false,
+        };
+        module.visit_with(&mut finder);
+        finder.found
+    }
 }
 
 impl VisitMut for UnEs6Class {
