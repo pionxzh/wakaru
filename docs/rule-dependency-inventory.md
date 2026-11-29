@@ -613,8 +613,11 @@ rationale, or level gating appear.
   puts the awaited `next()` there), and a folded branch only rebuilds loops
   whose back-edge target lies strictly inside the branch, so a loop's own
   exit guard is never folded into an `if` around it. A bare back-edge with
-  no exit guard is a `for (;;)` loop over the statements since its target,
-  including a back-edge to label 0 (a loop at the top of the function). An
+  no exit guard is a `while (true)` loop over the statements since its
+  target, including a back-edge to label 0 (a loop at the top of the
+  function). Both rules run after UnWhileLoop, so a rebuilt loop with no
+  update is built as `while` (the form UnWhileLoop gives `for (; test;)`
+  and `for (;;)`); only a loop with an update stays a `for`. An
   early `return` nested in a branch (`if (c) return [2, value]`) decodes in
   place, since the value-return opcode carries no label semantics. A decode
   that still leaves a jump opcode fails closed and keeps the machine.
@@ -746,7 +749,9 @@ rationale, or level gating appear.
   must have restored `await` in the loop head (the protocol test is
   `!(step = await it.next()).done`), `UnVariableMerging` must have hoisted
   the loop-head declarators into statements, and `UnConditionals` must have
-  turned the Terser `a && b && (await c())` close guard into an `if`. The
+  turned the Terser `a && b && (await c())` close guard into an `if`. A
+  protocol loop with no update arrives as `while` (from UnWhileLoop or the
+  decoders) and is read as the matching `for`. The
   adapter callee gates the rewrite: Babel/SWC `_asyncIterator`
   (`TranspilerHelperKind::AsyncIterator`), tslib `__asyncValues`
   (`TsHelperKind::AsyncValues`), or esbuild's `__forAwait` matched by shape.

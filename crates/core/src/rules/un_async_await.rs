@@ -4,10 +4,10 @@ use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Span, Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignOp, AssignTarget, AssignTargetPat, AutoAccessor, AwaitExpr,
-    CallExpr, Callee, ClassProp, Constructor, Decl, Expr, ExprOrSpread, ExprStmt, Function,
-    FunctionBody, Ident, IfStmt, MemberExpr, Module, ObjectPat, ObjectPatProp, Param, Pat,
-    PrivateProp, Prop, PropName, ReturnStmt, SeqExpr, SimpleAssignTarget, StaticBlock, Stmt,
-    SwitchCase, ThisExpr, UnaryOp, VarDecl, VarDeclKind, VarDeclarator, YieldExpr,
+    CallExpr, Callee, ClassProp, Constructor, Decl, Expr, ExprOrSpread, ExprStmt, ForStmt,
+    Function, FunctionBody, Ident, IfStmt, MemberExpr, Module, ObjectPat, ObjectPatProp, Param,
+    Pat, PrivateProp, Prop, PropName, ReturnStmt, SeqExpr, SimpleAssignTarget, StaticBlock, Stmt,
+    SwitchCase, ThisExpr, UnaryOp, VarDecl, VarDeclKind, VarDeclarator, WhileStmt, YieldExpr,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -1732,8 +1732,8 @@ fn fold_memoized_member_apply_calls(stmts: &mut Vec<Stmt>, isolation: &BodyTempI
 fn fold_memoized_member_apply_calls_in_stmt(stmt: &mut Stmt, isolation: &BodyTempIsolation) {
     match stmt {
         Stmt::Block(block) => fold_memoized_member_apply_calls(&mut block.stmts, isolation),
-        Stmt::For(for_stmt) => {
-            if let Stmt::Block(block) = for_stmt.body.as_mut() {
+        Stmt::For(ForStmt { body, .. }) | Stmt::While(WhileStmt { body, .. }) => {
+            if let Stmt::Block(block) = body.as_mut() {
                 fold_memoized_member_apply_calls(&mut block.stmts, isolation);
             }
         }

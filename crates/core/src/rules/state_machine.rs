@@ -4,9 +4,9 @@ use std::ops::Range;
 use swc_core::atoms::Atom;
 use swc_core::common::{Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
-    ArrowExpr, AssignExpr, AssignOp, AssignTarget, BlockStmt, BreakStmt, CatchClause, CondExpr,
-    ContinueStmt, Expr, ExprOrSpread, ExprStmt, ForStmt, Function, Ident, IfStmt, Lit, Pat,
-    SimpleAssignTarget, Stmt, SwitchCase, TryStmt, UnaryExpr, UnaryOp,
+    ArrowExpr, AssignExpr, AssignOp, AssignTarget, BlockStmt, Bool, BreakStmt, CatchClause,
+    CondExpr, ContinueStmt, Expr, ExprOrSpread, ExprStmt, ForStmt, Function, Ident, IfStmt, Lit,
+    Pat, SimpleAssignTarget, Stmt, SwitchCase, TryStmt, UnaryExpr, UnaryOp, WhileStmt,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
@@ -772,20 +772,43 @@ fn try_recover_unconditional_loop(
     convert_jump_returns(&mut body, label + 1, head)?;
     let loop_label = result[body_start].0;
     result.truncate(body_start);
-    Some((
-        loop_label,
-        Stmt::For(ForStmt {
-            span: DUMMY_SP,
-            init: None,
-            test: None,
-            update: None,
-            body: Box::new(Stmt::Block(BlockStmt {
+    Some((loop_label, recovered_loop_stmt(None, None, body)))
+}
+
+/// Build a recovered loop in its final form. The state-machine rules run
+/// after `UnWhileLoop`, so a loop with no update is built as `while`
+/// (`while (true)` when it has no test), the form `UnWhileLoop` gives
+/// `for (; test;)` and `for (;;)`; only a loop with an update stays a `for`.
+fn recovered_loop_stmt(
+    test: Option<Box<Expr>>,
+    update: Option<Box<Expr>>,
+    stmts: Vec<Stmt>,
+) -> Stmt {
+    let body = Box::new(Stmt::Block(BlockStmt {
+        span: DUMMY_SP,
+        ctxt: Default::default(),
+        stmts,
+    }));
+    if update.is_none() {
+        let test = test.unwrap_or_else(|| {
+            Box::new(Expr::Lit(Lit::Bool(Bool {
                 span: DUMMY_SP,
-                ctxt: Default::default(),
-                stmts: body,
-            })),
-        }),
-    ))
+                value: true,
+            })))
+        });
+        return Stmt::While(WhileStmt {
+            span: DUMMY_SP,
+            test,
+            body,
+        });
+    }
+    Stmt::For(ForStmt {
+        span: DUMMY_SP,
+        init: None,
+        test,
+        update,
+        body,
+    })
 }
 
 struct RecoveredIndexLoop {
@@ -810,17 +833,7 @@ impl RecoveredIndexLoop {
             head_pre.extend(self.body);
             (None, head_pre)
         };
-        Stmt::For(ForStmt {
-            span: DUMMY_SP,
-            init: None,
-            test,
-            update: self.update,
-            body: Box::new(Stmt::Block(BlockStmt {
-                span: DUMMY_SP,
-                ctxt: Default::default(),
-                stmts: body,
-            })),
-        })
+        recovered_loop_stmt(test, self.update, body)
     }
 }
 
@@ -1917,11 +1930,15 @@ mod tests {
         });
 
         assert_eq!(recovered.len(), 3, "{recovered:#?}");
-        let Stmt::For(for_stmt) = &recovered[1] else {
-            panic!("expected `for (;;)`, got {recovered:#?}");
+        // Built in `UnWhileLoop`'s form, which runs before the decoders.
+        let Stmt::While(while_stmt) = &recovered[1] else {
+            panic!("expected `while (true)`, got {recovered:#?}");
         };
-        assert!(for_stmt.test.is_none() && for_stmt.update.is_none());
-        let Stmt::Block(body) = for_stmt.body.as_ref() else {
+        assert!(matches!(
+            while_stmt.test.as_ref(),
+            Expr::Lit(Lit::Bool(Bool { value: true, .. }))
+        ));
+        let Stmt::Block(body) = while_stmt.body.as_ref() else {
             panic!("expected loop body block");
         };
         assert_eq!(body.stmts.len(), 2, "{:#?}", body.stmts);
@@ -2007,11 +2024,12 @@ mod tests {
 
     fn assert_loop_body_continue(recovered: &[Stmt]) {
         assert_eq!(recovered.len(), 1);
-        let Stmt::For(for_stmt) = &recovered[0] else {
-            panic!("expected recovered for statement");
+        // No update expression, so the loop is built as `while`.
+        let Stmt::While(while_stmt) = &recovered[0] else {
+            panic!("expected recovered while statement, got {recovered:#?}");
         };
-        let Stmt::Block(block) = for_stmt.body.as_ref() else {
-            panic!("expected recovered for body block");
+        let Stmt::Block(block) = while_stmt.body.as_ref() else {
+            panic!("expected recovered loop body block");
         };
         let Stmt::If(if_stmt) = &block.stmts[0] else {
             panic!("expected conditional continue guard");

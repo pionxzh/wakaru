@@ -2701,6 +2701,72 @@ async function collect_enabled(items) {
 }
 
 #[test]
+fn async_to_generator_loop_without_update_is_built_as_while() {
+    // A back-edge loop with no update is built as `while`, the form
+    // UnWhileLoop gives `for (; test;)`; UnWhileLoop runs before the decoder,
+    // so a `for` here would only change on the next run. The member-call
+    // temp inside the loop body still folds.
+    let input = r#"
+function _asyncToGenerator(fn) {
+  return function() {
+    var gen = fn.apply(this, arguments);
+    return new Promise(function(resolve, reject) {
+      function step(key, arg) {
+        var info = gen[key](arg);
+        if (info.done) { resolve(info.value); } else { Promise.resolve(info.value).then(_next, _throw); }
+      }
+      function _next(value) { step("next", value); }
+      function _throw(err) { step("throw", err); }
+      _next(undefined);
+    });
+  };
+}
+function drain_queue(_x) {
+  return _drain_queue.apply(this, arguments);
+}
+function _drain_queue() {
+  _drain_queue = _asyncToGenerator(_regenerator().m(function _callee(queue) {
+    var output, _t;
+    return _regenerator().w(function (_context) {
+      while (1) switch (_context.n) {
+        case 0:
+          output = [];
+        case 1:
+          if (!(queue.length > 0)) {
+            _context.n = 4;
+            break;
+          }
+          _t = output;
+          _context.n = 2;
+          return fetch_item(queue.shift());
+        case 2:
+          _t.push.call(_t, _context.v);
+        case 3:
+          _context.n = 1;
+          break;
+        case 4:
+          return _context.a(2, output);
+      }
+    }, _callee);
+  }));
+  return _drain_queue.apply(this, arguments);
+}
+"#;
+    let expected = r#"
+async function drain_queue(queue) {
+  var output, _t;
+  output = [];
+  while (queue.length > 0) {
+    output.push(await fetch_item(queue.shift()));
+  }
+  return output;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn local_temp_member_call_keeps_later_temp_read() {
     let input = r#"
 var _marked = regeneratorRuntime.mark(myGen);
@@ -5555,7 +5621,7 @@ export async function collect(items) {
   _iterator = _createForOfIteratorHelper(items);
   try {
     _iterator.s();
-    for (; !(_step = _iterator.n()).done;) {
+    while (!(_step = _iterator.n()).done) {
       item = _step.value;
       out.push(item, await load(item));
     }
@@ -5585,7 +5651,7 @@ export async function notLast(items, out) {
   _iterator2 = _createForOfIteratorHelper(items);
   try {
     _iterator2.s();
-    for (; !(_step2 = _iterator2.n()).done;) {
+    while (!(_step2 = _iterator2.n()).done) {
       item = _step2.value;
       out.push(item, await load(item));
       log(item);
@@ -5952,7 +6018,7 @@ export async function skipFirst(items, out) {
   _iterator = _createForOfIteratorHelper(items);
   try {
     _iterator.s();
-    for (; !(_step = _iterator.n()).done;) {
+    while (!(_step = _iterator.n()).done) {
       item = _step.value;
       if (!item) continue;
       out.push(item, await load(item));
@@ -5970,7 +6036,7 @@ export async function skipTail(items, out) {
   _iterator2 = _createForOfIteratorHelper(items);
   try {
     _iterator2.s();
-    for (; !(_step2 = _iterator2.n()).done;) {
+    while (!(_step2 = _iterator2.n()).done) {
       item = _step2.value;
       out.push(item, await load(item));
       if (!item) continue;
@@ -5984,7 +6050,7 @@ export async function skipTail(items, out) {
 }
 export async function skipWhile(items) {
   let i = 0;
-  for (; i < items.length;) {
+  while (i < items.length) {
     i++;
     if (!items[i - 1]) continue;
     await load(i);
@@ -6391,7 +6457,7 @@ function spill(items, out) {
 function* spill(items, out) {
   var i, _t, _t2;
   i = 0;
-  for (; i < items.length && _t !== out;) {
+  while (i < items.length && _t !== out) {
     _t = out;
     _t2 = i;
     _t.push.call(_t, _t2, (yield items[i]));

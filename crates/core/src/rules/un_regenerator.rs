@@ -5,7 +5,7 @@ use swc_core::common::{Mark, Span, Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrayLit, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, AwaitExpr,
     BindingIdent, BlockStmt, CallExpr, Callee, Decl, Expr, ExprOrSpread, ExprStmt, FnDecl, FnExpr,
-    Function, FunctionBody, Ident, ImportSpecifier, Lit, MemberExpr, MemberProp, Module,
+    ForStmt, Function, FunctionBody, Ident, ImportSpecifier, Lit, MemberExpr, MemberProp, Module,
     ModuleDecl, ModuleItem, Number, ObjectLit, Param, ParenExpr, Pat, Prop, PropName, PropOrSpread,
     ReturnStmt, SimpleAssignTarget, Stmt, SwitchCase, VarDecl, VarDeclKind, VarDeclarator,
     WhileStmt, YieldExpr,
@@ -3466,8 +3466,8 @@ fn fold_state_temp_member_calls(state_param: &Ident, stmts: &mut Vec<Stmt>) {
 fn fold_state_temp_member_calls_in_stmt(state_param: &Ident, stmt: &mut Stmt) {
     match stmt {
         Stmt::Block(block) => fold_state_temp_member_calls(state_param, &mut block.stmts),
-        Stmt::For(for_stmt) => {
-            if let Stmt::Block(block) = for_stmt.body.as_mut() {
+        Stmt::For(ForStmt { body, .. }) | Stmt::While(WhileStmt { body, .. }) => {
+            if let Stmt::Block(block) = body.as_mut() {
                 fold_state_temp_member_calls(state_param, &mut block.stmts);
             }
         }
@@ -3550,8 +3550,8 @@ fn fold_local_temp_member_calls(stmts: &mut Vec<Stmt>, isolation: &BodyTempIsola
 fn fold_local_temp_member_calls_in_stmt(stmt: &mut Stmt, isolation: &BodyTempIsolation) {
     match stmt {
         Stmt::Block(block) => fold_local_temp_member_calls(&mut block.stmts, isolation),
-        Stmt::For(for_stmt) => {
-            if let Stmt::Block(block) = for_stmt.body.as_mut() {
+        Stmt::For(ForStmt { body, .. }) | Stmt::While(WhileStmt { body, .. }) => {
+            if let Stmt::Block(block) = body.as_mut() {
                 fold_local_temp_member_calls(&mut block.stmts, isolation);
             }
         }

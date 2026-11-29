@@ -1860,6 +1860,51 @@ async function collect_enabled(items) {
 }
 
 #[test]
+fn async_loop_without_update_is_built_as_while() {
+    // A back-edge loop with no update is built as `while`, the form
+    // UnWhileLoop gives `for (; test;)`; UnWhileLoop runs before the decoder,
+    // so a `for` here would only change on the next run. The memoized
+    // `.apply` inside the loop body still folds.
+    let input = r#"
+function drain_queue(queue) {
+  return __awaiter(this, void 0, void 0, function () {
+    var output, _a, _b;
+    return __generator(this, function (_c) {
+      switch (_c.label) {
+        case 0:
+          output = [];
+          _c.label = 1;
+        case 1:
+          if (!(queue.length > 0)) return [3 /*break*/, 4];
+          _b = (_a = output).push;
+          return [4 /*yield*/, fetch_item(queue.shift())];
+        case 2:
+          _b.apply(_a, [_c.sent()]);
+          _c.label = 3;
+        case 3:
+          return [3 /*break*/, 1];
+        case 4:
+          return [2 /*return*/, output];
+      }
+    });
+  });
+}
+"#;
+    let expected = r#"
+async function drain_queue(queue) {
+  var output, _a, _b;
+  output = [];
+  while (queue.length > 0) {
+    output.push(await fetch_item(queue.shift()));
+  }
+  return output;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn async_memoized_method_apply_keeps_side_effecting_direct_receiver() {
     let input = r#"
 function collect() {
@@ -3322,7 +3367,7 @@ function f(it, check) {
     let expected = r#"
 async function f(it, check) {
   let r;
-  for (;;) {
+  while (true) {
     r = await it.next();
     if (await check(r)) {
       return r;
@@ -3404,7 +3449,7 @@ function f(it, check) {
 async function f(it, check) {
   let r;
   try {
-    for (;;) {
+    while (true) {
       r = await it.next();
       if (await check(r)) {
         return r;
