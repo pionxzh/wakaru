@@ -1,6 +1,6 @@
 use crate::collections::{HashMap, HashSet};
 
-use swc_core::common::Span;
+use swc_core::common::{Mark, Span};
 use swc_core::ecma::ast::{
     ArrowExpr, Class, Constructor, Decl, DoWhileStmt, ExportDecl, Expr, FnDecl, ForInStmt,
     ForOfStmt, ForStmt, Function, Id, Ident, Lit, MemberExpr, Module, ModuleDecl, ModuleItem,
@@ -10,9 +10,21 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::eval_utils::has_dynamic_scope_construct;
+use super::expr_utils::is_unresolved_ident;
 use crate::utils::paren::strip_parens;
 
-pub struct UnVariableMerging;
+/// `unresolved_mark` identifies the global `undefined`, which counts as an
+/// inert initializer (`is_inert_primitive`).
+pub struct UnVariableMerging {
+    unresolved_mark: Mark,
+}
+
+impl UnVariableMerging {
+    pub fn new(unresolved_mark: Mark) -> Self {
+        Self { unresolved_mark }
+    }
+}
+
 pub struct UnVariableMergingDeclsOnly;
 
 impl VisitMut for UnVariableMerging {
@@ -22,6 +34,7 @@ impl VisitMut for UnVariableMerging {
         // path no syntactic check sees, so such a module keeps the plain split.
         let mut splitter = ForInitSplitter {
             reorder: !has_dynamic_scope_construct(module),
+            unresolved_mark: Some(self.unresolved_mark),
             frame: None,
         };
         module.visit_mut_children_with(&mut splitter);
@@ -55,10 +68,12 @@ impl VisitMut for UnVariableMergingDeclsOnly {
 /// or a direct `eval`, or when the rule runs on a bare statement list.
 /// `frame` holds the facts about the innermost enclosing function-like scope.
 /// It is `None` at the module top level, where an inert initializer may move
-/// only past other inert initializers.
+/// only past other inert initializers. `unresolved_mark` is `None` when the
+/// rule runs on a bare statement list, where `reorder` is off anyway.
 #[derive(Default)]
 struct ForInitSplitter {
     reorder: bool,
+    unresolved_mark: Option<Mark>,
     frame: Option<FrameFacts>,
 }
 
@@ -72,6 +87,7 @@ impl ForInitSplitter {
     fn context(&self) -> ForInitContext<'_> {
         ForInitContext {
             reorder: self.reorder,
+            unresolved_mark: self.unresolved_mark,
             frame: self.frame.as_ref(),
         }
     }
@@ -112,6 +128,7 @@ impl VisitMut for ForInitSplitter {
 /// What extraction may assume about the for statement being split.
 struct ForInitContext<'a> {
     reorder: bool,
+    unresolved_mark: Option<Mark>,
     frame: Option<&'a FrameFacts>,
 }
 
@@ -387,14 +404,22 @@ fn can_move_past_kept(
     let Pat::Ident(binding) = &decl.name else {
         return false;
     };
-    if !decl.init.as_deref().is_some_and(is_inert_init) {
+    let mark = ctx.unresolved_mark;
+    if !decl
+        .init
+        .as_deref()
+        .is_some_and(|init| is_inert_init(init, mark))
+    {
         return false;
     }
     let names = [binding.id.sym.as_str(), "eval"];
     if kept_before.iter().any(|kept| mentions_any(kept, &names)) {
         return false;
     }
-    if kept_before.iter().all(is_inert_declarator) {
+    if kept_before
+        .iter()
+        .all(|kept| is_inert_declarator(kept, mark))
+    {
         return true;
     }
     let (Some(frame), Some(for_facts)) = (ctx.frame, for_facts) else {
@@ -412,37 +437,47 @@ fn can_move_past_kept(
     })
 }
 
-fn is_inert_declarator(decl: &VarDeclarator) -> bool {
-    matches!(decl.name, Pat::Ident(_)) && decl.init.as_deref().is_none_or(is_inert_init)
+fn is_inert_declarator(decl: &VarDeclarator, mark: Option<Mark>) -> bool {
+    matches!(decl.name, Pat::Ident(_))
+        && decl
+            .init
+            .as_deref()
+            .is_none_or(|init| is_inert_init(init, mark))
 }
 
-/// An initializer whose evaluation runs no code and reads no binding: an
-/// inert primitive (`is_inert_primitive`), or an array or object literal
-/// whose entries are all inert primitives under non-computed keys. An entry
-/// that is anything else (a call, a read, a spread, a nested literal) makes
-/// the whole literal non-inert.
-fn is_inert_init(expr: &Expr) -> bool {
+/// An initializer whose evaluation runs no code and reads no binding other
+/// than the global `undefined`: an inert primitive (`is_inert_primitive`), or
+/// an array or object literal whose entries are all inert primitives under
+/// non-computed keys. An entry that is anything else (a call, a read, a
+/// spread, a nested literal) makes the whole literal non-inert.
+fn is_inert_init(expr: &Expr, mark: Option<Mark>) -> bool {
     match strip_parens(expr) {
         Expr::Array(array) => array.elems.iter().all(|elem| {
             elem.as_ref()
-                .is_none_or(|elem| elem.spread.is_none() && is_inert_primitive(&elem.expr))
+                .is_none_or(|elem| elem.spread.is_none() && is_inert_primitive(&elem.expr, mark))
         }),
         Expr::Object(object) => object.props.iter().all(|prop| {
             matches!(prop, PropOrSpread::Prop(prop) if matches!(
                 &**prop,
                 Prop::KeyValue(kv)
-                    if !matches!(kv.key, PropName::Computed(_)) && is_inert_primitive(&kv.value)
+                    if !matches!(kv.key, PropName::Computed(_))
+                        && is_inert_primitive(&kv.value, mark)
             ))
         }),
-        expr => is_inert_primitive(expr),
+        expr => is_inert_primitive(expr, mark),
     }
 }
 
 /// A primitive literal other than a regular expression, the same under
 /// unary `-`, `~`, `!`, or `void` (none of which can call user code on a
-/// primitive; unary `+` is left out because it throws on a BigInt), or a
-/// template without substitutions.
-fn is_inert_primitive(expr: &Expr) -> bool {
+/// primitive; unary `+` is left out because it throws on a BigInt), a
+/// template without substitutions, or the global `undefined` (`mark` is the
+/// unresolved mark). RemoveVoid has turned `void 0` into `undefined` before
+/// this rule runs. The global is a non-writable, non-configurable property
+/// of the global object, so reading it runs no code and always yields the
+/// same value; a `with` object or a direct `eval` that could shadow it turns
+/// reordering off (`ForInitContext::reorder`).
+fn is_inert_primitive(expr: &Expr, mark: Option<Mark>) -> bool {
     fn is_primitive_lit(expr: &Expr) -> bool {
         matches!(expr, Expr::Lit(lit) if !matches!(lit, Lit::Regex(_) | Lit::JSXText(_)))
     }
@@ -454,6 +489,7 @@ fn is_inert_primitive(expr: &Expr) -> bool {
             ) && is_primitive_lit(strip_parens(&unary.arg))
         }
         Expr::Tpl(tpl) => tpl.exprs.is_empty(),
+        Expr::Ident(id) => mark.is_some_and(|mark| is_unresolved_ident(id, "undefined", mark)),
         expr => is_primitive_lit(expr),
     }
 }

@@ -4,7 +4,7 @@ use common::{assert_eq_normalized, render, render_rule};
 use wakaru_core::rules::UnVariableMerging;
 
 fn apply(input: &str) -> String {
-    render_rule(input, |_| UnVariableMerging)
+    render_rule(input, UnVariableMerging::new)
 }
 
 #[test]
@@ -474,6 +474,62 @@ export function collect(r) {
 "#;
     let output = render(input);
     assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn extracts_global_undefined_initializer_past_kept_read() {
+    let input = r#"
+function walk(node) {
+  for (var cur = node, flag = undefined; cur;) {
+    if (cur.silent) flag = true;
+    cur = cur.parent;
+  }
+  return flag;
+}
+"#;
+    let expected = r#"
+function walk(node) {
+  var flag = undefined;
+  for (var cur = node; cur;) {
+    if (cur.silent) flag = true;
+    cur = cur.parent;
+  }
+  return flag;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn keeps_shadowed_undefined_initializer_behind_kept_read() {
+    // A local `undefined` is an ordinary binding read, not the global.
+    let input = r#"
+function walk(node, undefined) {
+  for (var cur = node, flag = undefined; cur;) {
+    cur = cur.parent;
+  }
+  return flag;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn pipeline_hoists_void_zero_for_init_in_one_run() {
+    // RemoveVoid turns `void 0` into `undefined` before UnVariableMerging;
+    // the hoist must happen on the first run, not after UnUndefinedInit has
+    // dropped the initializer.
+    let input = r#"
+export function hit(e, t, g) {
+  for (var o = e, a = void 0, r = !1; o;) { o.skip && (r = !0); o.silent && (a = !0); o = o.parent; }
+  return !a || g;
+}
+"#;
+    let first = render(input);
+    assert!(first.contains("for(let o = e; o;)"), "{first}");
+    assert_eq_normalized(&render(&first), &first);
 }
 
 #[test]

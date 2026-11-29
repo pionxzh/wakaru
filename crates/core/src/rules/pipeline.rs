@@ -473,7 +473,9 @@ fn run_un_builtin_aliases(module: &mut Module, ctx: RuleRunContext<'_>) {
         ctx.invalidate_local_helpers();
     }
 }
-runner!(run_un_variable_merging, UnVariableMerging);
+runner!(run_un_variable_merging, |ctx| UnVariableMerging::new(
+    ctx.unresolved_mark
+));
 runner!(run_un_nullish_coalescing, |ctx| UnNullishCoalescing::new(
     ctx.unresolved_mark,
     ctx.rewrite_level
