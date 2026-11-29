@@ -202,6 +202,113 @@ function render() {
     assert_eq_normalized(&output, input);
 }
 
+// JSX reads a lowercase tag as an intrinsic element string, so no collector
+// may give a binding used as a JSX tag a lowercase name.
+
+#[test]
+fn member_init_rename_keeps_jsx_tag_binding() {
+    let input = r#"
+const Ab = dep.cd;
+const Ef = dep.gh;
+use(<Ab />, Ef);
+"#;
+    let expected = r#"
+const Ab = dep.cd;
+const dep_gh = dep.gh;
+use(<Ab />, dep_gh);
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn member_init_rename_keeps_jsx_tag_binding_in_function() {
+    let input = r#"
+function View(props) {
+  const Ab = props.item;
+  const Ef = props.label;
+  return <Ab>{Ef}</Ab>;
+}
+"#;
+    let expected = r#"
+function View(props) {
+  const Ab = props.item;
+  const props_label = props.label;
+  return <Ab>{props_label}</Ab>;
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn member_init_rename_allows_uppercase_name_for_jsx_tag() {
+    let input = r#"
+const Ab = Dep.cd;
+use(<Ab />);
+"#;
+    let expected = r#"
+const Dep_cd = Dep.cd;
+use(<Dep_cd />);
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn destructuring_rename_keeps_jsx_tag_param() {
+    let input = r#"
+function View({ item: Ab, label: Ef }) {
+  return <Ab>{Ef}</Ab>;
+}
+"#;
+    let expected = r#"
+function View({ item: Ab, label }) {
+  return <Ab>{label}</Ab>;
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn value_position_rename_keeps_jsx_tag_param() {
+    let input = r#"
+function render(Ab, Ef) {
+  use(<Ab />);
+  return { widget: Ab, label: Ef };
+}
+"#;
+    let expected = r#"
+function render(Ab, label) {
+  use(<Ab />);
+  return { widget: Ab, label };
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn member_init_alias_used_as_jsx_tag_keeps_component_name_in_pipeline() {
+    let input = r#"
+const dep = require("./dep.js");
+const Ab = dep.cd;
+module.exports = function View() { return <Ab>hi</Ab>; };
+"#;
+    let output = render(input);
+    assert!(output.contains("<Ab>hi</Ab>"), "{output}");
+    assert!(!output.contains("dep_cd"), "{output}");
+}
+
+#[test]
+fn member_init_alias_used_as_create_element_type_keeps_component_name_in_pipeline() {
+    let input = r#"
+const React = require("react");
+const dep = require("./dep.js");
+const Ab = dep.cd;
+module.exports = function View() { return React.createElement(Ab, null, "hi"); };
+"#;
+    let output = render(input);
+    assert!(output.contains("<Ab>hi</Ab>"), "{output}");
+    assert!(!output.contains("dep_cd"), "{output}");
+}
+
 #[test]
 fn object_destructuring_rename_shorthand() {
     // { key: alias } where alias ≤2 chars → rename alias→key and convert to shorthand

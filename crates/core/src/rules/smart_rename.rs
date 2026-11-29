@@ -30,7 +30,8 @@ use super::extract_inlined_function::SharedExtractedFunctionNames;
 use super::helper_matcher::static_member_prop_name;
 use super::rename_utils::{
     collect_exported_binding_ids, collect_jsx_tag_bindings, collect_module_names,
-    starts_with_lowercase, BindingId, BindingRename, BindingRenamer, RenameShadowIndex,
+    starts_with_lowercase, BindingId, BindingRename, BindingRenamer, JsxTagCollector,
+    RenameShadowIndex,
 };
 use super::ObjShorthand;
 
@@ -50,6 +51,29 @@ fn without_require_target(renames: &[BindingRename]) -> std::borrow::Cow<'_, [Bi
     } else {
         std::borrow::Cow::Borrowed(renames)
     }
+}
+
+/// Drop every rename that would give a binding used as a JSX element name a
+/// lowercase name: JSX reads a lowercase tag (`<dep_cd>`) as the intrinsic
+/// element string, not the binding. `scope` must hold every reference to the
+/// renamed bindings. The tags are collected only when some new name is
+/// lowercase.
+fn retain_jsx_tag_safe_renames<N>(renames: &mut Vec<BindingRename>, scope: &N)
+where
+    N: VisitWith<JsxTagCollector> + ?Sized,
+{
+    if !renames
+        .iter()
+        .any(|rename| starts_with_lowercase(&rename.new))
+    {
+        return;
+    }
+    let jsx_tags = collect_jsx_tag_bindings(scope);
+    if jsx_tags.is_empty() {
+        return;
+    }
+    renames
+        .retain(|rename| !(starts_with_lowercase(&rename.new) && jsx_tags.contains(&rename.old)));
 }
 
 fn rename_bindings_in_module(module: &mut Module, renames: &[BindingRename]) {
@@ -305,6 +329,7 @@ fn react_rename_module_with(
         pending_value_position_names,
     );
     renames.retain(|rename| !exported_bindings.contains(&rename.old));
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     if renames.is_empty() {
         return;
     }
@@ -323,8 +348,9 @@ fn react_rename_function_body(
         return;
     }
     let all_names = collect_names_in_stmts(&body.stmts);
-    let renames =
+    let mut renames =
         collect_react_renames_from_stmts(&body.stmts, &all_names, pending_value_position_names);
+    retain_jsx_tag_safe_renames(&mut renames, &body.stmts);
     if renames.is_empty() {
         return;
     }
@@ -342,8 +368,9 @@ fn react_rename_arrow_body(
         return;
     }
     let all_names = collect_names_in_stmts(&body.stmts);
-    let renames =
+    let mut renames =
         collect_react_renames_from_stmts(&body.stmts, &all_names, pending_value_position_names);
+    retain_jsx_tag_safe_renames(&mut renames, &body.stmts);
     if renames.is_empty() {
         return;
     }
@@ -964,8 +991,9 @@ impl Visit for NestedObjPatRenameCollector<'_> {
 fn destructuring_rename_function(func: &mut Function) {
     let Some(body) = &func.body else { return };
     let param_pats: Vec<&Pat> = func.params.iter().map(|p| &p.pat).collect();
-    let renames =
+    let mut renames =
         collect_function_destructuring_renames(&param_pats, names_in(&func.params), &body.stmts);
+    retain_jsx_tag_safe_renames(&mut renames, &*func);
     if renames.is_empty() {
         return;
     }
@@ -995,8 +1023,9 @@ fn destructuring_rename_constructor(ctor: &mut Constructor) {
             ParamOrTsParamProp::TsParamProp(_) => None,
         })
         .collect();
-    let renames =
+    let mut renames =
         collect_function_destructuring_renames(&param_pats, names_in(&ctor.params), &body.stmts);
+    retain_jsx_tag_safe_renames(&mut renames, &*ctor);
     if renames.is_empty() {
         return;
     }
@@ -1060,6 +1089,7 @@ fn destructuring_rename_module_with(
             all_names,
             &mut renames,
         ));
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     if renames.is_empty() {
         return;
     }
@@ -1100,6 +1130,7 @@ fn destructuring_rename_arrow(arrow: &mut ArrowExpr) {
             &mut renames,
         ));
     }
+    retain_jsx_tag_safe_renames(&mut renames, &*arrow);
     if renames.is_empty() {
         return;
     }
@@ -1729,13 +1760,15 @@ fn member_init_renames_for_body(
         uses: BindingUseIndex::collect_stmts(stmts),
         param_names,
     });
-    collect_member_init_renames_from_stmts(
+    let mut renames = collect_member_init_renames_from_stmts(
         stmts,
         &all_names,
         scope,
         stability.as_ref(),
         this_aliases,
-    )
+    );
+    retain_jsx_tag_safe_renames(&mut renames, stmts);
+    renames
 }
 
 fn member_init_rename_function(
@@ -1824,6 +1857,7 @@ fn member_init_rename_module_with(
         this_aliases,
     );
     renames.retain(|rename| !exported_bindings.contains(&rename.old));
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     if renames.is_empty() {
         return;
     }
@@ -2391,7 +2425,8 @@ fn symbol_key_to_const_name(key: &str) -> String {
 
 /// Returns the renamed bindings under their new names.
 fn value_position_rename_module(module: &mut Module) -> HashSet<BindingId> {
-    let renames = collect_value_position_renames_module(module);
+    let mut renames = collect_value_position_renames_module(module);
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     if renames.is_empty() {
         return HashSet::default();
     }
@@ -3390,6 +3425,7 @@ fn call_site_param_rename_module(module: &mut Module, value_named: &HashSet<Bind
             new: name,
         });
     }
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     rename_bindings_in_module(module, &renames);
 }
 
@@ -3815,6 +3851,7 @@ fn role_rename_module(module: &mut Module, unresolved_mark: Mark) {
             });
         }
     }
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     rename_bindings_in_module(module, &renames);
 }
 
@@ -5413,6 +5450,7 @@ fn type_name_rename_module(
         &ctx,
     );
     renames.retain(|rename| !exported_bindings.contains(&rename.old));
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     if !renames.is_empty() {
         rename_bindings_in_module(module, &renames);
     }
@@ -5486,6 +5524,7 @@ pub(super) fn rename_stale_member_prefixes(
         }
         renames.push(BindingRename { old, new });
     }
+    retain_jsx_tag_safe_renames(&mut renames, &*module);
     if !renames.is_empty() {
         rename_bindings_in_module(module, &renames);
     }
@@ -5520,7 +5559,7 @@ impl TypeNameRenamer<'_> {
         }
         let mut used_names = collect_names_in_stmts(stmts);
         used_names.extend(param_names.iter().cloned());
-        let renames = collect_type_name_renames(
+        let mut renames = collect_type_name_renames(
             stmts.iter().filter_map(|stmt| match stmt {
                 Stmt::Decl(Decl::Var(var)) => Some(&**var),
                 _ => None,
@@ -5529,6 +5568,7 @@ impl TypeNameRenamer<'_> {
             &param_names,
             self.ctx,
         );
+        retain_jsx_tag_safe_renames(&mut renames, &*stmts);
         if !renames.is_empty() {
             rename_bindings(stmts, &renames);
             self.applied.extend(renames);

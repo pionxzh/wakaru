@@ -34,22 +34,28 @@ pub(crate) fn starts_with_lowercase(value: &str) -> bool {
     value.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
-/// Binding ids used as JSX element names (`<Tag/>`).
-pub(crate) fn collect_jsx_tag_bindings(module: &Module) -> HashSet<BindingId> {
-    struct TagCollector {
-        bindings: HashSet<BindingId>,
-    }
-    impl Visit for TagCollector {
-        fn visit_jsx_element_name(&mut self, name: &JSXElementName) {
-            if let JSXElementName::Ident(ident) = name {
-                self.bindings.insert((ident.sym.clone(), ident.ctxt));
-            }
+#[derive(Default)]
+pub(crate) struct JsxTagCollector {
+    bindings: HashSet<BindingId>,
+}
+
+impl Visit for JsxTagCollector {
+    fn visit_jsx_element_name(&mut self, name: &JSXElementName) {
+        if let JSXElementName::Ident(ident) = name {
+            self.bindings.insert((ident.sym.clone(), ident.ctxt));
         }
     }
-    let mut collector = TagCollector {
-        bindings: HashSet::default(),
-    };
-    module.visit_with(&mut collector);
+}
+
+/// Binding ids used as JSX element names (`<Tag/>`) inside `node`. A caller
+/// that renames bindings of one scope passes the whole scope node, so every
+/// tag that can reference those bindings is seen.
+pub(crate) fn collect_jsx_tag_bindings<N>(node: &N) -> HashSet<BindingId>
+where
+    N: VisitWith<JsxTagCollector> + ?Sized,
+{
+    let mut collector = JsxTagCollector::default();
+    node.visit_with(&mut collector);
     collector.bindings
 }
 
