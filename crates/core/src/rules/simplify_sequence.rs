@@ -145,10 +145,12 @@ fn split_stmt(stmt: Stmt, level: RewriteLevel, with_present: bool) -> Vec<Stmt> 
                         })]
                     }),
                 Expr::Paren(paren) => split_expr_stmt_paren(paren, span),
-                other => vec![Stmt::Expr(ExprStmt {
-                    span,
-                    expr: Box::new(other),
-                })],
+                other => {
+                    let (prefix, last) = split_leading_seq(Box::new(other));
+                    let mut stmts = expr_stmts(span, prefix);
+                    stmts.push(Stmt::Expr(ExprStmt { span, expr: last }));
+                    stmts
+                }
             }
         }
         Stmt::Return(ReturnStmt {
@@ -866,7 +868,7 @@ fn for_head_has_lexical_decl(head: &ForHead) -> bool {
 // ---------------------------------------------------------------------------
 
 pub(super) fn split_return(span: swc_core::common::Span, arg: Box<Expr>) -> Vec<Stmt> {
-    let (prefix, last) = split_expr_seq(arg);
+    let (prefix, last) = split_leading_seq(arg);
     if prefix.is_empty() {
         return vec![Stmt::Return(ReturnStmt {
             span,
@@ -882,7 +884,7 @@ pub(super) fn split_return(span: swc_core::common::Span, arg: Box<Expr>) -> Vec<
 }
 
 fn split_throw(span: swc_core::common::Span, arg: Box<Expr>) -> Vec<Stmt> {
-    let (prefix, last) = split_expr_seq(arg);
+    let (prefix, last) = split_leading_seq(arg);
     if prefix.is_empty() {
         return vec![Stmt::Throw(ThrowStmt { span, arg: last })];
     }
@@ -897,7 +899,7 @@ fn split_if(mut if_stmt: IfStmt, level: RewriteLevel, with_present: bool) -> Vec
         if_stmt.alt = Some(normalize_branch_stmt(*alt, level, with_present));
     }
 
-    let (prefix, last_test) = split_expr_seq(if_stmt.test.clone());
+    let (prefix, last_test) = split_leading_seq(if_stmt.test.clone());
     if prefix.is_empty() {
         return vec![Stmt::If(if_stmt)];
     }
@@ -910,7 +912,7 @@ fn split_if(mut if_stmt: IfStmt, level: RewriteLevel, with_present: bool) -> Vec
 }
 
 fn split_switch(mut switch_stmt: SwitchStmt) -> Vec<Stmt> {
-    let (prefix, last_discriminant) = split_expr_seq(switch_stmt.discriminant.clone());
+    let (prefix, last_discriminant) = split_leading_seq(switch_stmt.discriminant.clone());
     if prefix.is_empty() {
         return vec![Stmt::Switch(switch_stmt)];
     }
@@ -951,6 +953,42 @@ fn split_expr_seq(expr: Box<Expr>) -> (Vec<Box<Expr>>, Box<Expr>) {
         }
         other => (Vec::new(), Box::new(other)),
     }
+}
+
+/// [`split_expr_seq`], and then the comma prefix of a sequence in the operand
+/// that the rest evaluates first: the test of a conditional or the left side
+/// of a binary expression, at any depth of those. `(a, b) ? x : y` runs `a`
+/// before anything else in it, so `a; b ? x : y` keeps the order. Minifiers
+/// make this shape when they merge `a; if (b) return x; return y` into one
+/// return. A prefix holding a string literal stays, so that no split puts a
+/// string statement where it would read as a directive.
+fn split_leading_seq(expr: Box<Expr>) -> (Vec<Box<Expr>>, Box<Expr>) {
+    let (mut prefix, mut last) = split_expr_seq(expr);
+    while let Some(more) = take_first_operand_seq_prefix(&mut last) {
+        prefix.extend(more);
+    }
+    (prefix, last)
+}
+
+fn take_first_operand_seq_prefix(expr: &mut Expr) -> Option<Vec<Box<Expr>>> {
+    let slot = match expr {
+        Expr::Cond(cond) => &mut cond.test,
+        Expr::Bin(bin) => &mut bin.left,
+        Expr::Paren(paren) => return take_first_operand_seq_prefix(&mut paren.expr),
+        _ => return None,
+    };
+    match strip_parens(slot) {
+        Expr::Seq(seq) => {
+            let (_, head) = seq.exprs.split_last()?;
+            if head.is_empty() || seq_prefix_has_string_lit(head) {
+                return None;
+            }
+        }
+        _ => return take_first_operand_seq_prefix(slot),
+    }
+    let (prefix, last) = split_expr_seq(std::mem::replace(slot, Expr::undefined(DUMMY_SP)));
+    *slot = last;
+    Some(prefix)
 }
 
 fn expr_stmts(span: swc_core::common::Span, exprs: Vec<Box<Expr>>) -> Vec<Stmt> {

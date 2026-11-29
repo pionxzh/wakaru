@@ -99,6 +99,73 @@ if (a) {
 }
 
 #[test]
+fn splits_sequence_in_first_evaluated_operand() {
+    let input = r#"
+function f(a, b) {
+  return (a(), b()) ? c() : d();
+}
+function g(a) {
+  if (((a(), b()) || c()) && d()) e();
+  (a(), b()) && c();
+  throw (a(), b()) + c();
+}
+"#;
+    let expected = r#"
+function f(a, b) {
+  a();
+  return b() ? c() : d();
+}
+function g(a) {
+  a();
+  if ((b() || c()) && d()) e();
+  a();
+  b() && c();
+  a();
+  throw b() + c();
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn keeps_sequence_outside_first_evaluated_operand() {
+    // Only the first-evaluated operand moves out: a sequence in a branch,
+    // a right operand, or a callee (where `(0, a.b)()` drops the receiver)
+    // stays, and so does a prefix with a string that could become a directive.
+    let input = r#"
+function f() {
+  return a() ? (b(), c()) : d();
+}
+function g() {
+  return a() && (b(), c());
+}
+function h() {
+  return (0, a.b)() ? 1 : 2;
+}
+function k() {
+  return ("x", a()) ? 1 : 2;
+}
+"#;
+    let expected = r#"
+function f() {
+  return a() ? (b(), c()) : d();
+}
+function g() {
+  return a() && (b(), c());
+}
+function h() {
+  return (0, a.b)() ? 1 : 2;
+}
+function k() {
+  return ("x", a()) ? 1 : 2;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn splits_switch_discriminant_sequence_expression() {
     let input = r#"
 switch (a(), b(), c()) {

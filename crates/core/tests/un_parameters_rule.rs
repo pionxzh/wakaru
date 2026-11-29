@@ -3080,3 +3080,36 @@ function tk(Array) {
 "#;
     assert_eq_normalized(&apply(input), input);
 }
+
+// A minifier merges `void 0 === b && (b = 0); if (test) return x; return y`
+// into one return whose conditional test is a sequence. The guard has to
+// reach UnParameters as its own statement in the same run; the output
+// must not keep a guard that a second decompile would fold.
+#[test]
+fn guard_in_merged_return_ternary_test_becomes_default_param() {
+    let input = r#"
+function f(a, b) {
+  return (void 0 === b && (b = 0), "string" != typeof a || 0 === b) ? a : a.slice(b);
+}
+f.prototype.g = function(a, b, c) {
+  var d;
+  return (void 0 === c && (c = {}), !(d = a)) ? b : d.run(c);
+};
+"#;
+    let expected = r#"
+function f(a, b = 0) {
+    if (typeof a !== "string" || b === 0) {
+        return a;
+    }
+    return a.slice(b);
+}
+f.prototype.g = function(a, b, c = {}) {
+    let d;
+    if (!(d = a)) {
+        return b;
+    }
+    return d.run(c);
+};
+"#;
+    assert_eq_normalized(&common::render(input), expected);
+}
