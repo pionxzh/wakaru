@@ -823,16 +823,20 @@ define_rule_registry! {
     ("UnObjectRest3", Complex, run_un_object_rest_after_async, always_enabled, requires: [
         "UnAsyncAwait"
     ]),
-    // Async recovery can expose memoized `.apply(...)` argument-spread shapes.
-    ("UnArgumentSpread2", Complex, run_un_argument_spread, always_enabled, requires: [
-        "UnAsyncAwait"
-    ]),
     // Second pass: UnAsyncAwait can expose additional interop getter shapes.
     ("UnWebpackInterop2", Complex, run_un_webpack_interop, always_enabled, requires: [
         "UnObjectRest3"
     ]),
     ("UnUndefinedInit", Modernization, run_un_undefined_init, always_enabled),
     ("VarDeclToLetConst", Modernization, run_var_decl_to_let_const, always_enabled),
+    // Async recovery can expose memoized `.apply(...)` argument-spread shapes.
+    // After VarDeclToLetConst: a `const` Array is proven wherever it is read,
+    // while a `var` one only in later statements of its own body, outside
+    // hoisted function declarations.
+    ("UnArgumentSpread2", Modernization, run_un_argument_spread, always_enabled, requires: [
+        "UnAsyncAwait",
+        "VarDeclToLetConst"
+    ]),
     ("ClassExpressionToDeclaration", Modernization, run_class_expression_to_declaration, always_enabled, requires: [
         "VarDeclToLetConst"
     ]),

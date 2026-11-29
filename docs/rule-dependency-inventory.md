@@ -334,6 +334,11 @@ rationale, or level gating appear.
   (and UnArrayConcatSpreadRest for a rest parameter), so these constructs
   convert in the second pass, UnArgumentSpread2, and an unproven
   `[null].concat(xs)` follows `concat_arguments_are_arrays`.
+  UnArgumentSpread2 runs after VarDeclToLetConst, not right after
+  UnAsyncAwait: a `var` Array is proven only in later statements of its own
+  body and outside hoisted function declarations, while the `const` that
+  VarDeclToLetConst makes of it is proven wherever it is read (a read in a
+  nested block or in a function declaration).
   Babel 7's and swc's `_construct(C, list)` with two arguments becomes
   `new C(...list)` under the same list proof (`Reflect.construct` and its
   fallback read the list as an array-like); the three-argument

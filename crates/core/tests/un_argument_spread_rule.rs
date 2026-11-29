@@ -1038,6 +1038,35 @@ target(...xs);
 }
 
 #[test]
+fn pipeline_spreads_var_array_that_becomes_const() {
+    // A `var` Array read in a hoisted function declaration or in a nested
+    // block is not positionally proven, but VarDeclToLetConst makes both
+    // `const`, which the second pass proves wherever they are read.
+    let input = r#"
+export function track(report) {
+    var times = [];
+    function flush() {
+        if (times.length > 0) report(Math.max.apply(Math, times));
+    }
+    return { add: function (t) { times.push(t); }, flush: flush };
+}
+export function format(useFn, fn, first, rest, extra) {
+    var out;
+    if (useFn) {
+        var list = [first].concat(rest);
+        if (extra !== undefined) list.push(extra);
+        out = String(fn.apply(undefined, list));
+    } else out = first;
+    return out;
+}
+"#;
+    let output = common::render(input);
+    assert!(output.contains("Math.max(...times)"), "{output}");
+    assert!(output.contains("fn(...list)"), "{output}");
+    assert!(!output.contains(".apply("), "{output}");
+}
+
+#[test]
 fn pipeline_keeps_apply_semantics_for_unproven_argument_lists() {
     // `null` receiver for a strict callee, an `undefined` argument list, and a
     // non-iterable array-like: each behaves differently as a spread call.
