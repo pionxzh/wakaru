@@ -27,6 +27,16 @@ pub(super) fn strip_redundant_module_use_strict(
     module.body.retain(|item| !is_use_strict_item(item));
 }
 
+/// Whether [`strip_redundant_module_use_strict`], called with untrusted bare
+/// imports, kept a top-level `"use strict"` only because a bare import was the
+/// sole Module proof. Once the bare imports are final, a module that still has
+/// one gets the same strip as the single-file output.
+pub(super) fn use_strict_waits_for_bare_imports(module: &Module, filename: &str) -> bool {
+    module.body.iter().any(is_use_strict_item)
+        && !is_definitely_module(module, filename, false)
+        && is_definitely_module(module, filename, true)
+}
+
 /// Also matches `("use strict");`: the rule pipeline parenthesizes a
 /// `"use strict"` that was not a directive in the input once it reaches the
 /// prologue, and it is just as redundant in a module.

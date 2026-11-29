@@ -30,6 +30,7 @@ use swc_core::ecma::ast::{CallExpr, Callee, Expr, Lit, Module, ModuleDecl, Modul
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use super::super::io::{parse_js, print_js};
+use super::super::output_finalize::strip_redundant_module_use_strict;
 use super::super::types::UnpackWarning;
 use crate::analysis::purity::{is_pure_decl, is_pure_default_decl, is_pure_init};
 use crate::module_path::resolve_relative_specifier;
@@ -56,6 +57,10 @@ pub(super) struct ImportReport {
     /// chunk). Local importer analysis cannot prove such a module dead, so it
     /// is never a drop candidate.
     external_consumers: bool,
+    /// Output finalization kept a top-level `"use strict"` because a bare
+    /// import, which this barrier may still strip, was the only Module
+    /// proof. The barrier strips the directive once a bare import survives.
+    pub(super) use_strict_waits_for_imports: bool,
 }
 
 /// Collect the elimination report from a module's final AST.
@@ -84,6 +89,7 @@ pub(super) fn collect_import_report(
         is_entry,
         is_helper,
         external_consumers,
+        use_strict_waits_for_imports: false,
     }
 }
 
@@ -100,25 +106,21 @@ pub(super) fn eliminate_dead_helper_modules(
     triples: Vec<(String, String, Vec<UnpackWarning>, Option<ImportReport>)>,
 ) -> (Vec<(String, String)>, Vec<UnpackWarning>) {
     // A module that failed to decompile has no report, so we cannot see its
-    // references and cannot prove another module is unused. Bail conservatively.
-    if triples.iter().any(|(_, _, _, report)| report.is_none()) {
-        let mut modules = Vec::with_capacity(triples.len());
-        let mut warnings = Vec::new();
-        for (filename, code, module_warnings, _) in triples {
-            modules.push((filename, code));
-            warnings.extend(module_warnings);
+    // references and cannot prove another module is unused. Drop nothing.
+    let dropped = if triples.iter().any(|(_, _, _, report)| report.is_none()) {
+        HashSet::default()
+    } else {
+        let mut dropped = compute_dropped(&triples);
+        // Defense in depth behind the `external_consumers` provenance flag: a
+        // drop set covering the complete output has no surviving graph root
+        // that proves these modules are unreachable. If a container without
+        // chunk provenance ever produces that shape, fail closed instead of
+        // emitting an empty tree.
+        if dropped.len() == triples.len() {
+            dropped.clear();
         }
-        return (modules, warnings);
-    }
-
-    let mut dropped = compute_dropped(&triples);
-    // Defense in depth behind the `external_consumers` provenance flag: a drop
-    // set covering the complete output has no surviving graph root that proves
-    // these modules are unreachable. If a container without chunk provenance
-    // ever produces that shape, fail closed instead of emitting an empty tree.
-    if dropped.len() == triples.len() {
-        dropped.clear();
-    }
+        dropped
+    };
 
     let mut modules = Vec::with_capacity(triples.len());
     let mut warnings = Vec::new();
@@ -136,8 +138,12 @@ pub(super) fn eliminate_dead_helper_modules(
             })
         });
 
-        if imports_dropped {
-            match strip_side_effect_imports(&code, &filename, &dropped) {
+        let use_strict_waits = report
+            .as_ref()
+            .is_some_and(|report| report.use_strict_waits_for_imports);
+
+        if imports_dropped || use_strict_waits {
+            match strip_side_effect_imports(&code, &filename, &dropped, use_strict_waits) {
                 Ok(stripped) => modules.push((filename, stripped)),
                 // Re-parse should not fail (we just printed this code), but fall
                 // back to the unstripped code rather than losing the module.
@@ -269,10 +275,15 @@ fn compute_dropped(
 
 /// Re-parse `code` and remove side-effect imports whose source resolves to a
 /// dropped module, then reprint.
+/// Strip the side-effect imports of dropped modules. With `use_strict_waits`,
+/// also finish the top-level `"use strict"` strip that output finalization
+/// deferred: the remaining bare imports are final now, so they prove the
+/// Module goal as they do for single-file output.
 fn strip_side_effect_imports(
     code: &str,
     from_filename: &str,
     dropped: &HashSet<String>,
+    use_strict_waits: bool,
 ) -> Result<String> {
     GLOBALS.set(&Default::default(), || {
         let cm: Lrc<SourceMap> = Default::default();
@@ -290,6 +301,9 @@ fn strip_side_effect_imports(
             !resolve_relative_specifier(from_filename, src)
                 .is_some_and(|target| dropped.contains(&target))
         });
+        if use_strict_waits {
+            strip_redundant_module_use_strict(&mut module, from_filename, true);
+        }
         print_js(&module, cm)
     })
 }
@@ -400,11 +414,105 @@ mod tests {
             is_entry,
             is_helper,
             external_consumers: true,
+            use_strict_waits_for_imports: false,
         })
     }
 
     fn names(modules: &[(String, String)]) -> Vec<&str> {
         modules.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    fn waiting(mut report: Option<ImportReport>) -> Option<ImportReport> {
+        report.as_mut().unwrap().use_strict_waits_for_imports = true;
+        report
+    }
+
+    #[test]
+    fn strips_deferred_use_strict_once_a_bare_import_survives() {
+        let triples = vec![
+            (
+                "dep.js".to_string(),
+                "console.log(1);".to_string(),
+                vec![],
+                report(vec![], vec![], false, false, false),
+            ),
+            (
+                "user.js".to_string(),
+                "import \"./dep.js\";\n\"use strict\";\nrun();".to_string(),
+                vec![],
+                waiting(report(
+                    vec![("./dep.js", false)],
+                    vec![],
+                    false,
+                    true,
+                    false,
+                )),
+            ),
+        ];
+        let (modules, _) = eliminate_dead_helper_modules(triples);
+        let user = &modules[1].1;
+        assert!(user.contains("./dep.js"), "{user}");
+        assert!(!user.contains("use strict"), "{user}");
+    }
+
+    #[test]
+    fn keeps_deferred_use_strict_when_its_bare_imports_are_dropped() {
+        // With the only bare import stripped, nothing proves the Module goal.
+        let triples = vec![
+            (
+                "helper.js".to_string(),
+                "export default function _x() {}".to_string(),
+                vec![],
+                report(vec![], vec![], true, false, true),
+            ),
+            (
+                "user.js".to_string(),
+                "import \"./helper.js\";\n\"use strict\";\nrun();".to_string(),
+                vec![],
+                waiting(report(
+                    vec![("./helper.js", false)],
+                    vec![],
+                    false,
+                    true,
+                    false,
+                )),
+            ),
+        ];
+        let (modules, _) = eliminate_dead_helper_modules(triples);
+        assert_eq!(names(&modules), vec!["user.js"]);
+        let user = &modules[0].1;
+        assert!(!user.contains("helper.js"), "{user}");
+        assert!(user.contains("use strict"), "{user}");
+    }
+
+    #[test]
+    fn strips_deferred_use_strict_when_a_module_has_no_report() {
+        // A missing report drops nothing, so every bare import survives.
+        let triples = vec![
+            ("broken.js".to_string(), "oops(".to_string(), vec![], None),
+            (
+                "user.js".to_string(),
+                "import \"./broken.js\";\n\"use strict\";\nrun();".to_string(),
+                vec![],
+                waiting(report(
+                    vec![("./broken.js", false)],
+                    vec![],
+                    false,
+                    true,
+                    false,
+                )),
+            ),
+            (
+                "plain.js".to_string(),
+                "\"use strict\";\nrun();".to_string(),
+                vec![],
+                report(vec![], vec![], false, true, false),
+            ),
+        ];
+        let (modules, _) = eliminate_dead_helper_modules(triples);
+        assert_eq!(modules[0].1, "oops(");
+        assert!(!modules[1].1.contains("use strict"), "{}", modules[1].1);
+        assert_eq!(modules[2].1, "\"use strict\";\nrun();");
     }
 
     #[test]

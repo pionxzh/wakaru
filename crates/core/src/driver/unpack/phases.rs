@@ -23,7 +23,9 @@ use super::super::io::{
     apply_fixer, build_output_sourcemap, parse_js, parse_js_with_recovery, print_js,
     print_js_with_srcmap, ParseDiagnostic,
 };
-use super::super::output_finalize::strip_redundant_module_use_strict;
+use super::super::output_finalize::{
+    strip_redundant_module_use_strict, use_strict_waits_for_bare_imports,
+};
 use super::super::types::{
     DecompileOptions, PreparedInputId, PreparedModuleOutput, PreparedModuleProvenance,
     PreparedUnpackOutput, UnpackWarning, UnpackWarningKind,
@@ -1630,12 +1632,17 @@ pub(super) fn unpack_multi_module_with_plan(
                 let is_helper = facts_ref
                     .get(&unpacked.module.filename)
                     .is_some_and(|facts| facts.is_helper_module);
-                Some(collect_import_report(
+                let mut report = collect_import_report(
                     &module,
                     unpacked.module.is_entry,
                     is_helper,
                     unpacked.external_consumers,
-                ))
+                );
+                // The barrier reprints the module to finish the strip, which
+                // would leave an emitted source map behind.
+                report.use_strict_waits_for_imports = !options.emit_source_map
+                    && use_strict_waits_for_bare_imports(&module, final_filename);
+                Some(report)
             } else {
                 None
             };
