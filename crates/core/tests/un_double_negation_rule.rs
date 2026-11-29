@@ -67,6 +67,38 @@ fn does_not_strip_single_bang() {
 }
 
 #[test]
+fn strips_double_bang_inside_parenthesized_test() {
+    let input = "const x = (!!flag) ? 'yes' : 'no'; if (!(!ready)) { go(); }";
+    let expected = "const x = flag ? 'yes' : 'no'; if (ready) { go(); }";
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn strips_double_bang_from_last_sequence_expression() {
+    let input = "if (item = list[i], !!item.length) { use(item); }";
+    let expected = "if (item = list[i], item.length) { use(item); }";
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn keeps_double_bang_in_earlier_sequence_expression() {
+    let input = "if (!!a, b) { go(); }";
+    assert_eq_normalized(&apply(input), input);
+}
+
+#[test]
+fn pipeline_drops_double_negation_left_by_sequence_split() {
+    let input = r#"
+export function count(list, use) {
+  for (var i = 0, item; i < list.length; i++) if (item = list[i], !!item.length) use(item);
+}
+"#;
+    let output = common::render(input);
+    assert!(output.contains("if (item.length)"), "{output}");
+    assert!(!output.contains("!!"), "{output}");
+}
+
+#[test]
 fn strips_nested_double_bang_in_if() {
     let input = "if (!!a.includes(b)) { ok(); }";
     let expected = "if (a.includes(b)) { ok(); }";
