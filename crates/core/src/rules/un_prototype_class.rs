@@ -20,6 +20,7 @@ use super::decl_utils::{
 };
 use super::helper_matcher::{binding_key, BindingKey};
 use super::prototype_enumeration::EnumeratedConstructors;
+use super::un_class_call_check::class_call_check_target;
 use super::un_es6_class::constructor_calls_super;
 
 #[derive(Default)]
@@ -28,15 +29,23 @@ pub struct UnPrototypeClass {
     pin_exports: HashSet<Atom>,
     /// Whether any constructor became a class.
     converted: bool,
+    /// Babel `_classCallCheck` bindings. UnClassCallCheck2 strips such a
+    /// guard once the constructor is class syntax, so it does not count as a
+    /// `this` read before the parent call.
+    class_call_check_helpers: HashSet<BindingKey>,
 }
 
 impl VisitMut for UnPrototypeClass {
     fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
-        self.converted |= transform_module_items_to_fixpoint(items, &self.pin_exports);
+        self.converted |= transform_module_items_to_fixpoint(
+            items,
+            &self.pin_exports,
+            &self.class_call_check_helpers,
+        );
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
-        self.converted |= transform_stmts_to_fixpoint(stmts, &[]);
+        self.converted |= transform_stmts_to_fixpoint(stmts, &[], &self.class_call_check_helpers);
     }
 
     fn visit_mut_function(&mut self, function: &mut Function) {
@@ -73,7 +82,13 @@ impl UnPrototypeClass {
         Self {
             pin_exports,
             converted: false,
+            class_call_check_helpers: HashSet::default(),
         }
+    }
+
+    pub(crate) fn with_class_call_check_helpers(mut self, helpers: HashSet<BindingKey>) -> Self {
+        self.class_call_check_helpers = helpers;
+        self
     }
 
     /// Whether the last run turned any constructor into a class.
@@ -85,20 +100,26 @@ impl UnPrototypeClass {
         // A function declaration may share a parameter's binding; a class in
         // the same body may not even reuse its emitted name. Visit nested
         // scopes normally, then guard only this body's direct declarations.
-        self.converted |= transform_stmts_to_fixpoint(&mut body.stmts, parameters);
+        self.converted |= transform_stmts_to_fixpoint(
+            &mut body.stmts,
+            parameters,
+            &self.class_call_check_helpers,
+        );
     }
 }
 
 struct UnPrototypeClassPass<'a> {
     callability: &'a CallabilityIndex,
     enumerated: &'a EnumeratedConstructors,
+    guards: &'a HashSet<BindingKey>,
     converted_any: bool,
 }
 
 impl VisitMut for UnPrototypeClassPass<'_> {
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
         stmts.visit_mut_children_with(self);
-        self.converted_any |= transform_stmts(stmts, &[], self.callability, self.enumerated);
+        self.converted_any |=
+            transform_stmts(stmts, &[], self.callability, self.enumerated, self.guards);
     }
 
     fn visit_mut_function(&mut self, function: &mut Function) {
@@ -138,6 +159,7 @@ impl UnPrototypeClassPass<'_> {
             parameters,
             self.callability,
             self.enumerated,
+            self.guards,
         );
     }
 }
@@ -145,6 +167,7 @@ impl UnPrototypeClassPass<'_> {
 fn transform_module_items_to_fixpoint(
     items: &mut Vec<ModuleItem>,
     pin_exports: &HashSet<Atom>,
+    guards: &HashSet<BindingKey>,
 ) -> bool {
     let mut converted = false;
     loop {
@@ -156,10 +179,11 @@ fn transform_module_items_to_fixpoint(
         let mut pass = UnPrototypeClassPass {
             callability: &callability,
             enumerated: &enumerated,
+            guards,
             converted_any: false,
         };
         items.visit_mut_children_with(&mut pass);
-        pass.converted_any |= transform_module_items(items, &callability, &enumerated);
+        pass.converted_any |= transform_module_items(items, &callability, &enumerated, guards);
         if !pass.converted_any {
             return converted;
         }
@@ -167,7 +191,11 @@ fn transform_module_items_to_fixpoint(
     }
 }
 
-fn transform_stmts_to_fixpoint(stmts: &mut Vec<Stmt>, parameters: &[BindingKey]) -> bool {
+fn transform_stmts_to_fixpoint(
+    stmts: &mut Vec<Stmt>,
+    parameters: &[BindingKey],
+    guards: &HashSet<BindingKey>,
+) -> bool {
     let mut converted = false;
     loop {
         let callability = CallabilityIndex::collect_stmts(stmts);
@@ -175,10 +203,11 @@ fn transform_stmts_to_fixpoint(stmts: &mut Vec<Stmt>, parameters: &[BindingKey])
         let mut pass = UnPrototypeClassPass {
             callability: &callability,
             enumerated: &enumerated,
+            guards,
             converted_any: false,
         };
         stmts.visit_mut_children_with(&mut pass);
-        pass.converted_any |= transform_stmts(stmts, parameters, &callability, &enumerated);
+        pass.converted_any |= transform_stmts(stmts, parameters, &callability, &enumerated, guards);
         if !pass.converted_any {
             return converted;
         }
@@ -224,6 +253,7 @@ fn transform_module_items(
     items: &mut Vec<ModuleItem>,
     callability: &CallabilityIndex,
     enumerated: &EnumeratedConstructors,
+    guards: &HashSet<BindingKey>,
 ) -> bool {
     // Extract statements for analysis
     let stmts: Vec<Option<&Stmt>> = items
@@ -244,7 +274,7 @@ fn transform_module_items(
                     .any(|item| module_decl_references_binding(item, &candidate.binding))
         })
         .collect();
-    let mut built = build_class_decls(&candidates, |idx| stmts[idx]);
+    let mut built = build_class_decls(&candidates, guards, |idx| stmts[idx]);
     if built.is_empty() {
         return false;
     }
@@ -278,13 +308,14 @@ fn transform_module_items(
 /// may consume its prototype statements; the rest keep them in place.
 fn build_class_decls<'a, 's>(
     candidates: &'a [ClassCandidate],
+    guards: &HashSet<BindingKey>,
     stmt_at: impl Fn(usize) -> Option<&'s Stmt>,
 ) -> HashMap<usize, (&'a ClassCandidate, ClassDecl)> {
     candidates
         .iter()
         .filter_map(|candidate| {
             let stmt = stmt_at(candidate.fn_decl_idx)?;
-            let class_decl = build_class_decl(candidate, stmt)?;
+            let class_decl = build_class_decl(candidate, stmt, guards)?;
             Some((candidate.fn_decl_idx, (candidate, class_decl)))
         })
         .collect()
@@ -304,6 +335,7 @@ fn transform_stmts(
     parameters: &[BindingKey],
     callability: &CallabilityIndex,
     enumerated: &EnumeratedConstructors,
+    guards: &HashSet<BindingKey>,
 ) -> bool {
     let stmt_opts: Vec<Option<&Stmt>> = stmts.iter().map(Some).collect();
     let candidates: Vec<_> = find_candidates(&stmt_opts, false, callability, enumerated)
@@ -314,7 +346,7 @@ fn transform_stmts(
                 .any(|(name, _)| *name == candidate.binding.0)
         })
         .collect();
-    let mut built = build_class_decls(&candidates, |idx| stmt_opts[idx]);
+    let mut built = build_class_decls(&candidates, guards, |idx| stmt_opts[idx]);
     if built.is_empty() {
         return false;
     }
@@ -1006,7 +1038,11 @@ fn make_class_name_stmt(binding: &BindingKey, class_name_value: &Atom) -> Stmt {
 }
 
 /// Build a ClassDecl from a candidate and the original FnDecl statement.
-fn build_class_decl(candidate: &ClassCandidate, original_stmt: &Stmt) -> Option<ClassDecl> {
+fn build_class_decl(
+    candidate: &ClassCandidate,
+    original_stmt: &Stmt,
+    guards: &HashSet<BindingKey>,
+) -> Option<ClassDecl> {
     let (ident, function, kind) = extract_constructor(original_stmt, true)?;
     if kind != candidate.constructor_kind {
         return None;
@@ -1018,7 +1054,8 @@ fn build_class_decl(candidate: &ClassCandidate, original_stmt: &Stmt) -> Option<
     let ctor = build_constructor_from_fn(function, candidate.super_class_binding.as_ref());
     if candidate.super_class.is_some()
         && !ctor.body.as_ref().is_some_and(|body| {
-            constructor_calls_super(body) && derived_constructor_calls_super_first(body)
+            constructor_calls_super(body)
+                && derived_constructor_calls_super_first(body, &candidate.binding, guards)
         })
     {
         return None;
@@ -1634,7 +1671,18 @@ fn build_constructor_from_fn(
 /// top-level expression statement whose arguments do not read `this`, and
 /// every statement before it neither reads `this` (arrows included) nor
 /// returns.
-fn derived_constructor_calls_super_first(body: &FunctionBody) -> bool {
+///
+/// A Babel class-call-check guard for this constructor
+/// (`_classCallCheck(this, C)` through a `guards` helper, or its inlined
+/// `if (!(this instanceof C)) throw new TypeError("Cannot call a class as a
+/// function")` form) is the exception: UnClassCallCheck2 recognizes it with
+/// the same matcher and strips it once the constructor is class syntax, so it
+/// never runs before `super()`.
+fn derived_constructor_calls_super_first(
+    body: &FunctionBody,
+    ctor: &BindingKey,
+    guards: &HashSet<BindingKey>,
+) -> bool {
     #[derive(Default)]
     struct Scan {
         this_seen: bool,
@@ -1682,6 +1730,10 @@ fn derived_constructor_calls_super_first(body: &FunctionBody) -> bool {
                     return !args.this_seen;
                 }
             }
+        }
+        let guard_target = class_call_check_target(stmt, |id| guards.contains(&binding_key(id)));
+        if guard_target.is_some_and(|target| binding_key(target) == *ctor) {
+            continue;
         }
         let mut before = Scan::default();
         stmt.visit_with(&mut before);
@@ -1848,6 +1900,6 @@ mod tests {
         };
         let stmt = Stmt::Empty(swc_core::ecma::ast::EmptyStmt { span: DUMMY_SP });
 
-        assert!(build_class_decl(&candidate, &stmt).is_none());
+        assert!(build_class_decl(&candidate, &stmt, &HashSet::default()).is_none());
     }
 }

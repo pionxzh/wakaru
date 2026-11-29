@@ -394,6 +394,63 @@ SelfArg.prototype.run = function() { return 5; };
 }
 
 #[test]
+fn inlined_class_call_check_before_parent_call_recovers() {
+    // UnClassCallCheck2 strips this guard once the constructor is class
+    // syntax, so it is not a `this` read before `super()`.
+    let input = r#"
+function Child(size) {
+    if (!(this instanceof Child)) {
+        throw new TypeError("Cannot call a class as a function");
+    }
+    Parent.call(this, size);
+    this.size = size;
+}
+util.inherits(Child, Parent);
+Child.prototype.get = function() { return this.size; };
+"#;
+    let output = apply(input);
+    assert!(output.contains("class Child extends Parent"), "{output}");
+    assert!(output.contains("super(size)"), "{output}");
+}
+
+#[test]
+fn class_call_check_for_another_constructor_still_blocks() {
+    let input = r#"
+function Child() {
+    if (!(this instanceof Other)) {
+        throw new TypeError("Cannot call a class as a function");
+    }
+    Parent.call(this);
+}
+util.inherits(Child, Parent);
+Child.prototype.get = function() { return 1; };
+"#;
+    let output = apply(input);
+    assert!(!output.contains("class Child"), "{output}");
+}
+
+#[test]
+fn pipeline_named_class_call_check_before_parent_call_recovers() {
+    let input = r#"
+function _classCallCheck(instance, Constructor) { if (!(instance instanceof Constructor)) throw new TypeError("Cannot call a class as a function"); }
+function Base() {}
+Base.prototype.base = function() { return 0; };
+function Sub(size) {
+    _classCallCheck(this, Sub);
+    Base.call(this);
+    this.size = size;
+}
+Sub.prototype = Object.create(Base.prototype);
+Sub.prototype.constructor = Sub;
+Sub.prototype.get = function() { return this.size; };
+export { Sub };
+"#;
+    let output = render(input);
+    assert!(output.contains("class Sub extends Base"), "{output}");
+    assert!(!output.contains("_classCallCheck(this"), "{output}");
+}
+
+#[test]
 fn parent_call_after_this_free_statements_recovers() {
     let input = r#"
 function Child(options) {

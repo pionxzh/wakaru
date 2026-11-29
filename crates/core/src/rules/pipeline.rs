@@ -584,7 +584,13 @@ runner!(run_obj_shorthand, ObjShorthand);
 fn run_un_prototype_class(module: &mut Module, ctx: RuleRunContext<'_>) {
     let pin_exports =
         crate::rules::pinned_export_names(ctx.call_required_plan, ctx.current_filename);
-    let mut rule = UnPrototypeClass::with_pins(pin_exports);
+    let class_call_check_helpers = ctx
+        .local_helpers(module)
+        .helpers_of_kind(TranspilerHelperKind::ClassCallCheck)
+        .into_keys()
+        .collect();
+    let mut rule = UnPrototypeClass::with_pins(pin_exports)
+        .with_class_call_check_helpers(class_call_check_helpers);
     module.visit_mut_with(&mut rule);
     // VarDeclToLetConst has to run first (nested candidates must already be
     // `const`), and it keeps a `var` that a hoisted function declaration
