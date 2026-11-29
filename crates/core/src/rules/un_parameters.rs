@@ -235,7 +235,10 @@ fn process_arrow_params_inner(
 
 //
 // A default parameter is evaluated before the first body statement, in
-// parameter order, and a non-simple parameter list unmaps `arguments`. The
+// parameter order, and a non-simple parameter list unmaps `arguments`. A
+// default with side effects therefore cannot go to a parameter that an
+// existing default or destructuring pattern follows: that code ran before
+// the guard and would run after the default. The
 // function must not observe the `arguments` slots that a mapped parameter list
 // keeps in sync. A guard may follow other statements only when hoisting its
 // default past them is unobservable: none of them (and no hoisted function
@@ -277,6 +280,14 @@ fn process_pattern_a_params(
             |(param_ident, default_val)| {
                 let param_idx = find_plain_param_idx(params, &param_ident)?;
                 if last_param_idx.is_some_and(|last| param_idx <= last) {
+                    return None;
+                }
+                if default_would_run_before_later_param_code(
+                    params[param_idx + 1..].iter().map(|param| &param.pat),
+                    &default_val,
+                    level,
+                    unresolved_mark,
+                ) {
                     return None;
                 }
                 if default_references_blocked_param_binding(
@@ -380,6 +391,24 @@ fn can_hoist_default_past_skipped(
         || skipped
             .iter()
             .all(|&idx| stmt_is_inert(&stmts[idx], level, unresolved_mark))
+}
+
+/// Whether hoisting a guard's default into its parameter would run it ahead
+/// of code a later parameter already runs at entry: its own default or the
+/// reads of its destructuring pattern. In the body the guard runs after all
+/// of that; as a default it runs before. A default with no side effects can
+/// run at either point.
+fn default_would_run_before_later_param_code<'a>(
+    mut later_params: impl Iterator<Item = &'a Pat>,
+    default_val: &Expr,
+    level: RewriteLevel,
+    unresolved_mark: Mark,
+) -> bool {
+    later_params.any(|pat| match pat {
+        Pat::Ident(_) => false,
+        Pat::Rest(rest) => !matches!(rest.arg.as_ref(), Pat::Ident(_)),
+        _ => true,
+    }) && !is_pure_default_expr(default_val, level, unresolved_mark)
 }
 
 /// What a hoisted default reads: bindings referenced directly (closures are
@@ -806,6 +835,14 @@ fn process_pattern_a_arrow_params(
             |(param_ident, default_val)| {
                 let param_idx = find_plain_pat_idx(params, &param_ident)?;
                 if last_param_idx.is_some_and(|last| param_idx <= last) {
+                    return None;
+                }
+                if default_would_run_before_later_param_code(
+                    params[param_idx + 1..].iter(),
+                    &default_val,
+                    level,
+                    unresolved_mark,
+                ) {
                     return None;
                 }
                 if default_references_blocked_arrow_binding(

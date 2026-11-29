@@ -1924,6 +1924,49 @@ function f(a, b = g()) {
 }
 
 #[test]
+fn guard_before_later_parameter_code_keeps_its_order() {
+    // `b`'s default and `c`'s pattern run at entry, before the body's guard;
+    // `a = h()` as a default would run ahead of both. A side-effect-free
+    // default has no order to keep.
+    let input = r#"
+function f(a, b = g()) {
+  if (a === void 0) { a = h(); }
+  return a + b;
+}
+function k(a, { c }) {
+  if (a === void 0) { a = h(); }
+  return a + c;
+}
+const m = (a, b = g()) => {
+  if (a === void 0) { a = h(); }
+  return a + b;
+};
+function n(a, b = g()) {
+  if (a === void 0) { a = 0; }
+  return a + b;
+}
+"#;
+    let expected = r#"
+function f(a, b = g()) {
+  if (a === void 0) { a = h(); }
+  return a + b;
+}
+function k(a, { c }) {
+  if (a === void 0) { a = h(); }
+  return a + c;
+}
+const m = (a, b = g()) => {
+  if (a === void 0) { a = h(); }
+  return a + b;
+};
+function n(a = 0, b = g()) {
+  return a + b;
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
 fn arrow_guard_after_observable_statement_stays() {
     let input = r#"
 const f = (a) => {
