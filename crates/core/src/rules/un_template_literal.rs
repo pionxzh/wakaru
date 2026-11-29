@@ -148,9 +148,112 @@ impl VisitMut for UnTemplateLiteral<'_> {
                 *expr = next;
             }
         }
+        // `a + (" " + b)` leaves `` a + (` ${b}`) `` behind. A template is a
+        // primary expression, so the parentheses are redundant, and dropping
+        // them lets the enclosing chain see the template operand.
+        if let Expr::Paren(paren) = expr {
+            if matches!(*paren.expr, Expr::Tpl(_)) {
+                let inner = std::mem::replace(&mut *paren.expr, Expr::Invalid(Default::default()));
+                *expr = inner;
+            }
+        }
         if let Expr::Tpl(tpl) = expr {
+            splice_nested_templates(tpl);
             normalize_escaped_newline_template_raw(tpl, self.level);
         }
+    }
+}
+
+/// Splice an untagged template substitution into the template around it:
+/// `` `${`a${b}`}c` `` → `` `a${b}c` ``. The inner template's string is the
+/// substitution's string, and its substitutions are evaluated and converted
+/// in the same order either way, so the rewrite is exact at every level.
+///
+/// This removes the nesting a merged chain leaves inside a substitution
+/// (`` `${a + `x${b}`}c` `` once `a + …` becomes a template). The segments
+/// keep their raw spelling. A segment ending in `$` before one starting
+/// with `{` would join into `${`, so that splice is skipped.
+fn splice_nested_templates(tpl: &mut Tpl) {
+    if !tpl.exprs.iter().any(|expr| matches!(**expr, Expr::Tpl(_))) {
+        return;
+    }
+    let mut quasis: Vec<TplElement> = Vec::new();
+    let mut exprs: Vec<Box<Expr>> = Vec::new();
+    let mut current = tpl.quasis[0].clone();
+    for (index, expr) in tpl.exprs.iter().enumerate() {
+        let next = &tpl.quasis[index + 1];
+        let spliced = match &**expr {
+            Expr::Tpl(inner) => {
+                let mut pieces = Vec::with_capacity(inner.quasis.len() + 1);
+                pieces.push(&current);
+                pieces.extend(inner.quasis.iter());
+                pieces.push(next);
+                let joinable = pieces.iter().all(|quasi| cooked_text(quasi).is_some())
+                    && inner
+                        .quasis
+                        .first()
+                        .is_some_and(|first| can_join(&current, first))
+                    && inner.quasis.last().is_some_and(|last| can_join(last, next));
+                joinable.then_some(inner)
+            }
+            _ => None,
+        };
+        match spliced {
+            Some(inner) => {
+                let last = inner.quasis.len() - 1;
+                for (inner_index, quasi) in inner.quasis.iter().enumerate() {
+                    join_quasi(&mut current, quasi);
+                    if inner_index < last {
+                        quasis.push(std::mem::replace(&mut current, empty_quasi()));
+                        exprs.push(inner.exprs[inner_index].clone());
+                    }
+                }
+                join_quasi(&mut current, next);
+            }
+            None => {
+                quasis.push(std::mem::replace(&mut current, next.clone()));
+                exprs.push(expr.clone());
+            }
+        }
+    }
+    quasis.push(current);
+    let last = quasis.len() - 1;
+    for (index, quasi) in quasis.iter_mut().enumerate() {
+        quasi.tail = index == last;
+    }
+    tpl.quasis = quasis;
+    tpl.exprs = exprs;
+}
+
+fn can_join(left: &TplElement, right: &TplElement) -> bool {
+    !(left.raw.ends_with('$') && right.raw.starts_with('{'))
+}
+
+fn join_quasi(target: &mut TplElement, quasi: &TplElement) {
+    let raw = format!("{}{}", target.raw, quasi.raw);
+    let cooked = match (cooked_text(target), cooked_text(quasi)) {
+        (Some(a), Some(b)) => Some(format!("{a}{b}").into()),
+        _ => None,
+    };
+    if target.span.is_dummy() {
+        target.span = quasi.span;
+    }
+    target.raw = raw.into();
+    target.cooked = cooked;
+}
+
+/// The cooked text of a segment, or `None` when it has none (an invalid
+/// escape) or no UTF-8 form (a lone surrogate).
+fn cooked_text(quasi: &TplElement) -> Option<&str> {
+    quasi.cooked.as_ref()?.as_str()
+}
+
+fn empty_quasi() -> TplElement {
+    TplElement {
+        span: DUMMY_SP,
+        tail: false,
+        cooked: Some("".into()),
+        raw: "".into(),
     }
 }
 

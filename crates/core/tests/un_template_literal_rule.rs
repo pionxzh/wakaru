@@ -885,3 +885,38 @@ var css = `${n.pre}(${f(n.body)})${g(n.post)}`;
 "#;
     assert_eq_normalized(&apply(input), expected);
 }
+
+#[test]
+fn splices_an_untagged_template_substitution() {
+    // A chain merged inside a substitution leaves a nested template; its
+    // segments keep their raw spelling. A `$` before `{` must not join into
+    // a substitution, and a tagged template is never spliced into.
+    let input = r#"
+var row = `${acc + `<li id="${id}">${body}`}</li>`;
+var nested = `a${`b\x41${c}`}d`;
+var dollar = `$${`{${x}`}`;
+var tagged = tag`a${`b${c}`}d`;
+"#;
+    let expected = r#"
+var row = `${acc}<li id="${id}">${body}</li>`;
+var nested = `ab\x41${c}d`;
+var dollar = `$${`{${x}`}`;
+var tagged = tag`a${`b${c}`}d`;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn chain_with_a_parenthesized_operand_that_became_a_template_merges_in_one_pass() {
+    // The parenthesized `" " + b` becomes a template while the outer chain's
+    // children are visited; the parentheses must not hide it from the chain.
+    let input = r#"
+var label = a + (" " + b.close);
+var wrap = (open ? "[" : "{") + ("" + body) + (open ? "]" : "}");
+"#;
+    let expected = r#"
+var label = `${a} ${b.close}`;
+var wrap = `${open ? "[" : "{"}${body}${open ? "]" : "}"}`;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
