@@ -1815,6 +1815,25 @@ helper();
 }
 
 #[test]
+fn script_block_var_made_const_converts_in_one_run() {
+    // VarDeclToLetConst turns the block's `var` into a block-scoped `const`
+    // that keeps its top-level context. No other script can reach it, and a
+    // second run, which re-resolves it, already converts it.
+    let input = r#"
+if (ready) {
+    var helper = function (value) { use(value); };
+    helper(1);
+}
+var shared = function () { return 1; };
+shared();
+"#;
+    let output = apply_pipeline(input);
+    assert_arrow(&output, "const helper = (value)=>");
+    assert_function(&output, "const shared = function");
+    assert_eq_normalized(&apply_pipeline(&output), &output);
+}
+
+#[test]
 fn module_top_level_binding_converts_unless_exported() {
     let output = apply(
         r#"

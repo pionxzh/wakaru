@@ -693,7 +693,9 @@ rationale, or level gating appear.
   other scripts and never qualifies; the module counts as a script unless it
   has import/export syntax. A function inside a top-level IIFE keeps its
   function-scope context after a rule unwraps the IIFE, so it still
-  qualifies. Value wrappers that pass a value along unchanged — parentheses,
+  qualifies. A `let`/`const` inside a block also qualifies, although a block
+  `var` that VarDeclToLetConst (which runs first) made `const` keeps its
+  top-level context. Value wrappers that pass a value along unchanged — parentheses,
   a sequence's last expression, conditional and logical branches — are
   followed, and `function () {}.bind(this)` converts in the same positions.
   Everything else, including object property values, returned functions,

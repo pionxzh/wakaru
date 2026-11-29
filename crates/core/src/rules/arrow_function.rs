@@ -7,7 +7,7 @@ use swc_core::common::{Mark, SyntaxContext, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, BinaryOp, CallExpr, Callee, Decl, Expr, FnDecl, FnExpr, Function,
     Ident, KeyValueProp, MemberProp, MetaPropExpr, MetaPropKind, Module, ModuleDecl, ModuleItem,
-    NewExpr, Pat, Stmt, ThisExpr, VarDeclarator,
+    NewExpr, Pat, Stmt, ThisExpr, VarDecl, VarDeclKind, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -98,6 +98,9 @@ struct Evidence {
     /// The module has import/export syntax, so its top-level bindings are
     /// module-scoped rather than shared script globals.
     is_es_module: bool,
+    /// Bindings declared by `let`/`const` anywhere but the module's own
+    /// statement list.
+    block_lexical: HashSet<BindingId>,
     exported_declarations: HashSet<BindingId>,
     /// Simple parameters of same-module functions, by the function's binding;
     /// `None` for a parameter that is not a plain identifier. Functions that
@@ -118,6 +121,7 @@ impl Evidence {
                 .body
                 .iter()
                 .any(|item| matches!(item, ModuleItem::ModuleDecl(_))),
+            block_lexical: block_lexical_bindings(module),
             exported_declarations: exported_declarations(module),
             function_params: params.params,
         }
@@ -145,8 +149,11 @@ impl Evidence {
     /// script that scope is shared with every other script on the page.
     /// Functions in a top-level IIFE that a rule unwrapped keep their
     /// function-scope context, whose mark descends from the top-level mark.
+    /// A `let`/`const` inside a block is local to that block even when its
+    /// context is still the top-level one: VarDeclToLetConst turns a
+    /// block's `var` into `const` without re-resolving it.
     fn is_shared_script_global(&self, binding: &BindingId) -> bool {
-        if self.is_es_module {
+        if self.is_es_module || self.block_lexical.contains(binding) {
             return false;
         }
         let mark = binding.1.outer();
@@ -281,6 +288,35 @@ impl Visit for FunctionParamCollector {
         }
         decl.visit_children_with(self);
     }
+}
+
+/// Bindings a `let` or `const` declares outside the module's top-level
+/// statement list. One that a top-level declaration also declares is left
+/// out.
+fn block_lexical_bindings(module: &Module) -> HashSet<BindingId> {
+    struct Collector(HashSet<BindingId>);
+    impl Visit for Collector {
+        fn visit_var_decl(&mut self, decl: &VarDecl) {
+            if decl.kind != VarDeclKind::Var {
+                self.0
+                    .extend(decl.decls.iter().filter_map(|d| pat_binding(&d.name)));
+            }
+            decl.visit_children_with(self);
+        }
+    }
+    let mut collector = Collector(HashSet::default());
+    module.visit_with(&mut collector);
+    let mut bindings = collector.0;
+    for item in &module.body {
+        if let ModuleItem::Stmt(Stmt::Decl(Decl::Var(decl))) = item {
+            for declarator in &decl.decls {
+                if let Some(binding) = pat_binding(&declarator.name) {
+                    bindings.remove(&binding);
+                }
+            }
+        }
+    }
+    bindings
 }
 
 /// Bindings exported by their declaration (`export const f = ...`,
