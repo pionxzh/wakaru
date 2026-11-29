@@ -1,10 +1,35 @@
 mod common;
 
-use common::{assert_eq_normalized, render_rule};
+use common::{assert_eq_normalized, render, render_rule};
 use wakaru_core::rules::ClassExpressionToDeclaration;
 
 fn apply(input: &str) -> String {
     render_rule(input, |_| ClassExpressionToDeclaration)
+}
+
+#[test]
+fn pipeline_promotes_class_merged_after_its_assignment() {
+    // esbuild keepNames: the class is assigned inside a sequence, so its
+    // declaration only merges with the assignment in MergeDeclarationInit,
+    // long after this rule's own pipeline slot.
+    let input = r#"
+var setName = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });
+var Holder, Report = (Holder = class {
+    constructor() {
+        this.items = [];
+    }
+    add(item) {
+        this.items.push(item);
+        return this;
+    }
+}, setName(Holder, "Report"), Holder);
+export function make() {
+    return new Report();
+}
+"#;
+    let output = render(input);
+    assert!(output.contains("class Holder {"), "{output}");
+    assert!(!output.contains("= class"), "{output}");
 }
 
 #[test]

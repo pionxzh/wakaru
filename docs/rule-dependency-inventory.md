@@ -851,7 +851,9 @@ rationale, or level gating appear.
   promotes only the merged `let` bindings with no remaining direct write or
   relevant direct-eval source. The batched pass closes the ordering gap after
   `VarDeclToLetConst` without rerunning that broader rule or scanning once per
-  binding; modules with no merged `let` skip the recheck.
+  binding; modules with no merged `let` skip the recheck. Its runner then runs
+  ClassExpressionToDeclaration again, since a merged `const C = class { … }`
+  appears only after that rule's own slot.
 - **SmartRename** — after SmartInline (aliases removed, names stabilized).
   Candidate consumer of source-map-recovered names. Unpack's late ESM
   recovery runs it at `standard` and above, like the registry.

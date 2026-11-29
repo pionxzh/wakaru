@@ -81,6 +81,8 @@ const snippets = [
     source: "const Foo = class { #x = 1; getX() { return this.#x; } setX(value) { this.#x = value; } }; export { Foo };",
     // Inert adjacent class initialization must recover the direct const export.
     // Split declaration/assignment and export-snapshot forms are regressions.
+    // The class declaration is what decompiling this source itself gives.
+    acceptForms: ["export class Foo { #x = 1; getX() { return this.#x; } setX(value) { this.#x = value; } }"],
     targets: ["ES2015"],
   },
   {

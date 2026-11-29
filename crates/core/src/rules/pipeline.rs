@@ -566,9 +566,13 @@ fn run_un_async_await(module: &mut Module, ctx: RuleRunContext<'_>) {
 runner!(run_un_undefined_init, |ctx| UnUndefinedInit::new(
     ctx.unresolved_mark
 ));
-runner!(run_merge_declaration_init, |ctx| MergeDeclarationInit::new(
-    ctx.rewrite_level
-));
+fn run_merge_declaration_init(module: &mut Module, ctx: RuleRunContext<'_>) {
+    module.visit_mut_with(&mut MergeDeclarationInit::new(ctx.rewrite_level));
+    // ClassExpressionToDeclaration runs long before this rule, which merges
+    // `let C; C = class { ... };` into `const C = class { ... }`. Promote those
+    // now; the rule returns at once when no `const C = class` remains.
+    module.visit_mut_with(&mut ClassExpressionToDeclaration);
+}
 runner!(run_var_decl_to_let_const, |ctx| {
     VarDeclToLetConst::new_with_level(ctx.unresolved_mark, ctx.rewrite_level)
 });
