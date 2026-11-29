@@ -71,7 +71,9 @@ impl VisitMut for UnIife {
 /// `!function () {}();` and `void function () {}();` → `(function () {})();`.
 /// The statement discards the result, and neither operator has an effect of
 /// its own. `+`, `-`, and `~` run ToNumber, which can call `valueOf`.
-fn drop_discarded_iife_prefix(stmt: &mut ExprStmt) {
+/// `UnConditionals` applies it to the statements it builds from branches and
+/// sequences.
+pub(crate) fn drop_discarded_iife_prefix(stmt: &mut ExprStmt) {
     let Expr::Unary(unary) = stmt.expr.as_mut() else {
         return;
     };

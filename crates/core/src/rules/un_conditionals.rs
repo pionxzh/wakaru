@@ -11,6 +11,7 @@ use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 use super::decl_utils::same_ident;
 use super::simplify_sequence::{split_return, try_split_assign_member};
 use super::un_assignment_merging::UnAssignmentMerging;
+use super::un_iife::drop_discarded_iife_prefix;
 use crate::utils::paren::strip_parens_owned;
 
 /// Rewrites short-circuit and ternary expression statements into `if`
@@ -856,13 +857,15 @@ fn expr_stmts(span: Span, expr: Box<Expr>, mode: Mode) -> Vec<Stmt> {
                     }));
                 }
             }
-            convert_stmt(
-                Stmt::Expr(ExprStmt {
-                    span,
-                    expr: Box::new(other),
-                }),
-                mode,
-            )
+            // The value is discarded from here on: `!function () {}()` gets
+            // the shape UnIife gives such a statement, since both passes of
+            // this rule run after it.
+            let mut stmt = ExprStmt {
+                span,
+                expr: Box::new(other),
+            };
+            drop_discarded_iife_prefix(&mut stmt);
+            convert_stmt(Stmt::Expr(stmt), mode)
         }
     }
 }

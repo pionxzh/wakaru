@@ -490,7 +490,9 @@ rationale, or level gating appear.
   block `(a = e).p = v` splits and a chain UnAssignmentMerging accepts
   (`a = b = 0`) splits through that rule's own check (neither in a module
   with `with`). The unpack tail's `UnConditionalsAssignmentOnly` splits
-  chains in the blocks it builds the same way.
+  chains in the blocks it builds the same way. Both passes run after UnIife,
+  so a built statement also drops the discarded `!`/`void` prefix of an IIFE
+  the way UnIife does (`c && (!function () {}(), d())`).
   UnAsyncAwait's tslib state-machine decoder accepts the split if-body form.
 - **UnParameters** — needs the shapes produced by FlipComparisons,
   RemoveVoid, UnConditionals, and UnCurlyBraces. Pattern A

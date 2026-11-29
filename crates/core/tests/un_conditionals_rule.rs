@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_eq_normalized, inspect_rule_output, render_rule};
+use common::{assert_eq_normalized, inspect_rule_output, render, render_rule};
 use swc_core::ecma::ast::IfStmt;
 use swc_core::ecma::visit::{Visit, VisitWith};
 use wakaru_core::rules::{
@@ -995,4 +995,43 @@ if (!ready) {
 plain, value;
 "#;
     assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn built_statement_drops_discarded_iife_prefix() {
+    // A branch or sequence element becomes a statement whose value is
+    // discarded, so `!` and `void` on an IIFE do nothing. `+` runs ToNumber
+    // and stays; a `!` on a plain call is not an IIFE prefix.
+    let input = r#"
+x ? (!function() { a(); }(), b()) : void function() { c(); }();
+y && (+function() { d(); }(), !e(), f());
+"#;
+    let expected = r#"
+if (x) {
+  (function() { a(); })();
+  b();
+} else {
+  (function() { c(); })();
+}
+if (y) {
+  +function() { d(); }();
+  !e();
+  f();
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn pipeline_nested_branch_iife_statement_loses_bang_prefix() {
+    // The late nested-action pass builds this statement after both UnIife
+    // passes, so it has to drop the discarded `!` itself.
+    let input = r#"
+export function run(a, b, c, d) {
+  a == b && (c ? (!function(e, t) { t.x = e.y; }(d, b), check(b) && done()) : fail());
+}
+"#;
+    let output = render(input);
+    assert!(!output.contains("!("), "{output}");
+    assert!(output.contains("((e, t)=>{"), "{output}");
 }
