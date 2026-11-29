@@ -1565,6 +1565,62 @@ const x = (()=>{
 }
 
 #[test]
+fn standard_inlines_builtin_alias_exposed_by_inlining_another() {
+    // Inlining `a` turns `u` into an alias of `Object.prototype`.
+    let input = r#"
+function getProto(value) {
+    const a = Object;
+    const u = a.prototype;
+    return value instanceof a ? u : a.create(u);
+}
+const b = Math;
+const floor = b.floor;
+export const half = (n) => floor(n / 2);
+"#;
+    let expected = r#"
+function getProto(value) {
+    return value instanceof Object ? Object.prototype : Object.create(Object.prototype);
+}
+export const half = (n) => Math.floor(n / 2);
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn standard_keeps_exposed_builtin_alias_with_blocked_use() {
+    let input = r#"
+function getProto() {
+    const a = Object;
+    const u = a.prototype;
+    return { u };
+}
+"#;
+    let expected = r#"
+function getProto() {
+    const u = Object.prototype;
+    return { u };
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn pipeline_inlines_builtin_alias_chain_in_function_scope() {
+    let input = r#"
+export function make(r) {
+    var o = Object, c = o.create;
+    return c.call(o, r, {});
+}
+"#;
+    let output = apply_pipeline_with_level(input, RewriteLevel::Standard);
+    assert!(
+        output.contains("Object.create.call(Object, r, {})"),
+        "{output}"
+    );
+    assert!(!output.contains("Object_create"), "{output}");
+}
+
+#[test]
 fn standard_keeps_function_scope_alias_of_builtin_the_module_restores() {
     // Save/restore of a builtin property: inlining `c` would turn the
     // restore into `Error.prepareStackTrace = Error.prepareStackTrace`.

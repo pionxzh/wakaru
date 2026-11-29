@@ -311,7 +311,24 @@ impl Visit for PatchedPathCollector<'_> {
 
 /// `pinned` bindings keep their declaration, in addition to aliases named by
 /// an `export { alias }` specifier.
+///
+/// Inlining one alias can turn another into one: `var a = Object; var u =
+/// a.prototype` leaves `var u = Object.prototype`. So this repeats until a
+/// round inlines nothing, and each round checks its candidates afresh.
 pub(crate) fn inline_module_builtin_aliases(
+    module: &mut Module,
+    unresolved_mark: Option<Mark>,
+    options: BuiltinAliasInlineOptions,
+    pinned: &HashSet<BindingKey>,
+) -> bool {
+    let mut changed = false;
+    while inline_module_builtin_aliases_once(module, unresolved_mark, options, pinned) {
+        changed = true;
+    }
+    changed
+}
+
+fn inline_module_builtin_aliases_once(
     module: &mut Module,
     unresolved_mark: Option<Mark>,
     options: BuiltinAliasInlineOptions,
@@ -375,7 +392,8 @@ pub(crate) fn inline_module_builtin_aliases(
 /// `pinned` bindings keep their declaration: module-scope aliases named by an
 /// `export { alias }` specifier (see `collect_local_export_specifier_keys`).
 /// `patched` holds the builtin paths the enclosing module writes; a statement
-/// list cannot see writes outside itself.
+/// list cannot see writes outside itself. Repeats like
+/// [`inline_module_builtin_aliases`] until a round inlines nothing.
 pub(crate) fn inline_builtin_aliases_stmts(
     mut stmts: Vec<Stmt>,
     unresolved_mark: Option<Mark>,
@@ -383,28 +401,39 @@ pub(crate) fn inline_builtin_aliases_stmts(
     pinned: &HashSet<BindingKey>,
     patched: &PatchedBuiltinPaths,
 ) -> Vec<Stmt> {
-    let mut candidates = collect_stmt_candidates(&stmts, unresolved_mark, options);
-    candidates.retain(|key, candidate| !pinned.contains(key) && !patched.blocks(&candidate.init));
-    if candidates.is_empty() {
-        return stmts;
-    }
-
     if node_has_dynamic_scope_construct(stmts.as_slice()) {
         return stmts;
+    }
+    while inline_builtin_aliases_stmts_once(&mut stmts, unresolved_mark, options, pinned, patched) {
+    }
+    stmts
+}
+
+fn inline_builtin_aliases_stmts_once(
+    stmts: &mut Vec<Stmt>,
+    unresolved_mark: Option<Mark>,
+    options: BuiltinAliasInlineOptions,
+    pinned: &HashSet<BindingKey>,
+    patched: &PatchedBuiltinPaths,
+) -> bool {
+    let mut candidates = collect_stmt_candidates(stmts, unresolved_mark, options);
+    candidates.retain(|key, candidate| !pinned.contains(key) && !patched.blocks(&candidate.init));
+    if candidates.is_empty() {
+        return false;
     }
 
     if options.require_no_var_use_before_decl {
         candidates.retain(|key, candidate| {
             candidate.decl_kind != VarDeclKind::Var
-                || !stmts_have_ref_before_index(&stmts, key, candidate.def_index)
+                || !stmts_have_ref_before_index(stmts, key, candidate.def_index)
         });
     }
 
     if candidates.is_empty() {
-        return stmts;
+        return false;
     }
 
-    let usage_stats = collect_builtin_alias_usage_in_stmts(&stmts, &candidates);
+    let usage_stats = collect_builtin_alias_usage_in_stmts(stmts, &candidates);
     let to_inline: HashMap<BindingKey, Box<Expr>> = candidates
         .into_iter()
         .filter(|(key, _)| {
@@ -416,14 +445,14 @@ pub(crate) fn inline_builtin_aliases_stmts(
         .collect();
 
     if to_inline.is_empty() {
-        return stmts;
+        return false;
     }
 
     stmts.retain(|stmt| !is_builtin_alias_definition_stmt(stmt, &to_inline));
 
     let mut inliner = BuiltinAliasInliner { map: &to_inline };
     stmts.visit_mut_with(&mut inliner);
-    stmts
+    true
 }
 
 /// The local bindings named by `export { local }` / `export { local as x }`
