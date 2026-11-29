@@ -1102,6 +1102,19 @@ fn recovers_minified_private_field_helpers_with_inlined_checks() {
     }
 }
 
+#[test]
+fn recovers_minified_private_field_whose_map_is_a_bare_underscore() {
+    // `_` strips to no name. It keeps its whole name, and the maps after it
+    // are still promoted on the first run.
+    let input = r#"function d(t,e,i){(function(t,e){if(e.has(t))throw new TypeError("Cannot initialize the same private elements twice on an object")})(t,e),e.set(t,i)}function p(t,e){return t.get(g(t,e))}function m(t,e,i){return t.set(g(t,e),i),i}function g(t,e,i){if("function"==typeof t?t===e:t.has(e))return arguments.length<3?e:i;throw new TypeError("Private element is not present on this object")}var f=new WeakMap,_=new WeakMap,h=new WeakMap;export class Box{constructor(t){d(this,f,void 0),d(this,_,void 0),d(this,h,1),m(f,this,t)}get value(){return p(f,this)+p(h,this)}set extra(v){m(_,this,v)}}"#;
+    let output = render(input);
+    assert!(output.contains("#_ = undefined;"), "{output}");
+    assert!(output.contains("#h = 1;"), "{output}");
+    assert!(output.contains("this.#_ = v;"), "{output}");
+    assert!(!output.contains("WeakMap"), "{output}");
+    assert_eq_normalized(&render(&output), &output);
+}
+
 fn esbuild_counter(constructor: &str, method: &str) -> String {
     format!(
         r#"{ESBUILD_PRIVATE_HELPERS}

@@ -997,11 +997,16 @@ fn private_name_from_tsc_backing_ident(sym: &Atom) -> Option<Atom> {
 }
 
 /// Babel, swc, and esbuild name the map `_x` for `#x` (`_x2` when the
-/// name is taken).
+/// name is taken). A backing name whose rest is no identifier (`_` or `_2`,
+/// as a minifier names it) keeps its whole name: `#_`, `#_2`.
 fn private_name_from_underscore_backing_ident(sym: &Atom) -> Option<Atom> {
     let name = sym.as_ref();
-    let name = name.strip_prefix('_').unwrap_or(name);
-    (!name.is_empty() && is_identifier_name(name)).then(|| name.into())
+    let stripped = name.strip_prefix('_').unwrap_or(name);
+    if !stripped.is_empty() && is_identifier_name(stripped) {
+        Some(stripped.into())
+    } else {
+        is_identifier_name(name).then(|| sym.clone())
+    }
 }
 
 fn is_new_weak_map_expression(expr: &Expr, unresolved_mark: Mark) -> bool {
