@@ -265,7 +265,10 @@ rationale, or level gating appear.
   so CJS imports classify); the full pass stays later because its for-loop
   initializer extraction interacts with var→let/const conversion and loop
   scoping. The full pass computes the existing test/update `must_keep` set and
-  initializer dependency closure, then partitions in source order: a declarator
+  initializer dependency closure (the name scan reads `a?.b` and `a?.()` like
+  their plain forms: UnOptionalChaining runs later, so a second run sees the
+  chain where the first saw its lowered conditional, and both must keep the
+  same declarators), then partitions in source order: a declarator
   with an initializer is extracted only while no kept declarator with an
   initializer precedes it (crossing one would reorder initializer effects); a
   declarator without an initializer is always extracted, since it evaluates

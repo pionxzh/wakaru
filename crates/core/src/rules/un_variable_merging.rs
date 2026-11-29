@@ -3,9 +3,9 @@ use crate::collections::{HashMap, HashSet};
 use swc_core::common::Span;
 use swc_core::ecma::ast::{
     ArrowExpr, Class, Constructor, Decl, DoWhileStmt, ExportDecl, Expr, FnDecl, ForInStmt,
-    ForOfStmt, ForStmt, Function, Id, Ident, Lit, MemberExpr, Module, ModuleDecl, ModuleItem, Pat,
-    Prop, PropName, PropOrSpread, StaticBlock, Stmt, TryStmt, UnaryOp, VarDecl, VarDeclKind,
-    VarDeclOrExpr, VarDeclarator, WhileStmt,
+    ForOfStmt, ForStmt, Function, Id, Ident, Lit, MemberExpr, Module, ModuleDecl, ModuleItem,
+    OptChainBase, Pat, Prop, PropName, PropOrSpread, StaticBlock, Stmt, TryStmt, UnaryOp, VarDecl,
+    VarDeclKind, VarDeclOrExpr, VarDeclarator, WhileStmt,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -740,6 +740,23 @@ fn collect_ident_names_expr(expr: &Expr, out: &mut HashSet<String>) {
             }
         }
         Expr::Paren(p) => collect_ident_names_expr(&p.expr, out),
+        // `a?.b` / `a?.()` read like their plain forms. UnOptionalChaining
+        // runs after this rule, so a second run sees `t?.x` where the first
+        // saw `t == null ? void 0 : t.x`; both must keep the same declarators.
+        Expr::OptChain(chain) => match chain.base.as_ref() {
+            OptChainBase::Member(MemberExpr { obj, prop, .. }) => {
+                collect_ident_names_expr(obj, out);
+                if let swc_core::ecma::ast::MemberProp::Computed(c) = prop {
+                    collect_ident_names_expr(&c.expr, out);
+                }
+            }
+            OptChainBase::Call(call) => {
+                collect_ident_names_expr(&call.callee, out);
+                for arg in &call.args {
+                    collect_ident_names_expr(&arg.expr, out);
+                }
+            }
+        },
         _ => {}
     }
 }

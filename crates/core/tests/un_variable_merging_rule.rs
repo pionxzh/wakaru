@@ -93,6 +93,54 @@ for (var j = 0, k = 0; j < 10; k++) {
 }
 
 #[test]
+fn keeps_for_init_var_read_through_optional_chain_in_test() {
+    let input = r#"
+for (var node = root.first, count = 0; node?.next; count++) {
+  node = node.next.first;
+}
+"#;
+    let expected = r#"
+for (var node = root.first, count = 0; node?.next; count++) {
+  node = node.next.first;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn keeps_for_init_var_read_through_optional_call_in_test() {
+    let input = r#"
+for (var node = root.first, count = 0; check?.(node); count++) {
+  node = node.next;
+}
+"#;
+    let expected = r#"
+for (var node = root.first, count = 0; check?.(node); count++) {
+  node = node.next;
+}
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn for_init_read_by_lowered_optional_chain_is_stable_on_a_second_run() {
+    // UnOptionalChaining runs after UnVariableMerging: the first run sees the
+    // lowered `null == t ? void 0 : t.next` test and the second sees
+    // `t?.next`. Both runs must keep the declarator in the loop head.
+    let input = r#"
+export function deepest(root) {
+  for (var t = root.first; null == t ? void 0 : t.next;) t = t.next.first;
+  return t;
+}
+"#;
+    let first = render(input);
+    assert!(first.contains("?.next"), "{first}");
+    assert_eq_normalized(&render(&first), &first);
+}
+
+#[test]
 fn preserves_initializer_evaluation_order_with_kept_suffix() {
     let input = r#"
 for (var a = A(), n = N(), b = B(); n < limit; n++) {}
