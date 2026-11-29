@@ -342,6 +342,102 @@ Empty.prototype.get = function() { return 1; };
 }
 
 #[test]
+fn parent_call_after_this_keeps_prototype_shape() {
+    // In a derived class `this` is uninitialized until `super()` returns, so
+    // each of these constructors would throw on `new` as a class: `this`
+    // read before the parent call, a `this` guard, a conditional parent
+    // call, an early return, a second parent call, and `this` in the
+    // parent call's own arguments.
+    let input = r#"
+function Late() {
+    this.init();
+    Parent.call(this, 1);
+}
+util.inherits(Late, Parent);
+Late.prototype.init = function() { this.n = 0; };
+function Guarded() {
+    if (!(this instanceof Guarded)) {
+        return new Guarded();
+    }
+    Parent.call(this);
+}
+util.inherits(Guarded, Parent);
+Guarded.prototype.run = function() { return 1; };
+function Maybe(flag) {
+    if (flag) {
+        Parent.call(this);
+    }
+}
+util.inherits(Maybe, Parent);
+Maybe.prototype.run = function() { return 2; };
+function Early(flag) {
+    if (flag) return;
+    Parent.call(this);
+}
+util.inherits(Early, Parent);
+Early.prototype.run = function() { return 3; };
+function Twice() {
+    Parent.call(this);
+    Parent.call(this);
+}
+util.inherits(Twice, Parent);
+Twice.prototype.run = function() { return 4; };
+function SelfArg() {
+    Parent.call(this, this.seed);
+}
+util.inherits(SelfArg, Parent);
+SelfArg.prototype.run = function() { return 5; };
+"#;
+    let output = apply(input);
+    assert!(!output.contains("class "), "{output}");
+    assert!(!output.contains("super("), "{output}");
+}
+
+#[test]
+fn parent_call_after_this_free_statements_recovers() {
+    let input = r#"
+function Child(options) {
+    options = options || {};
+    var size = options.size;
+    Parent.call(this, size);
+    this.size = size;
+}
+util.inherits(Child, Parent);
+Child.prototype.get = function() { return this.size; };
+"#;
+    let expected = r#"
+class Child extends Parent {
+    constructor(options) {
+        options = options || {};
+        var size = options.size;
+        super(size);
+        this.size = size;
+    }
+    get() { return this.size; }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn pipeline_keeps_constructor_that_uses_this_before_parent_call() {
+    let input = r#"
+import inherits from "./inherits.js";
+import Base from "./base.js";
+function Child() {
+    this.reset();
+    Base.call(this, 64);
+}
+inherits(Child, Base);
+Child.prototype.reset = function() { this.n = 0; };
+export default Child;
+"#;
+    let output = render(input);
+    assert!(!output.contains("class Child"), "{output}");
+    assert!(output.contains("Base.call(this, 64)"), "{output}");
+}
+
+#[test]
 fn object_create_subclass_without_parent_call_keeps_prototype_shape() {
     // Buble emits a constructor that never calls the parent when the source
     // class has no `super()` call.

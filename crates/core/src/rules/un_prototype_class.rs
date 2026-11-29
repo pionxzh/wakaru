@@ -1016,7 +1016,11 @@ fn build_class_decl(candidate: &ClassCandidate, original_stmt: &Stmt) -> Option<
 
     // Build constructor from the function
     let ctor = build_constructor_from_fn(function, candidate.super_class_binding.as_ref());
-    if candidate.super_class.is_some() && !ctor.body.as_ref().is_some_and(constructor_calls_super) {
+    if candidate.super_class.is_some()
+        && !ctor.body.as_ref().is_some_and(|body| {
+            constructor_calls_super(body) && derived_constructor_calls_super_first(body)
+        })
+    {
         return None;
     }
     if !is_empty_body(function) {
@@ -1615,6 +1619,77 @@ fn build_constructor_from_fn(
         accessibility: None,
         is_optional: false,
     }
+}
+
+/// Whether a derived constructor rebuilt from `Parent.call(this, ...)` runs
+/// its one `super(...)` before anything can see `this` or leave the
+/// constructor.
+///
+/// An ES5 constructor may touch `this` before it calls the parent
+/// (`this.init(); Parent.call(this)`, or an `instanceof` guard), may call the
+/// parent only on some paths, or may return before it. In a derived class each
+/// of these throws: `this` is uninitialized until `super()` returns, a second
+/// `super()` throws, and a constructor that ends without `super()` throws. So
+/// the constructor is accepted only when its single `super(...)` is a
+/// top-level expression statement whose arguments do not read `this`, and
+/// every statement before it neither reads `this` (arrows included) nor
+/// returns.
+fn derived_constructor_calls_super_first(body: &FunctionBody) -> bool {
+    #[derive(Default)]
+    struct Scan {
+        this_seen: bool,
+        return_seen: bool,
+        super_calls: usize,
+        arrow_depth: usize,
+    }
+    impl Visit for Scan {
+        fn visit_this_expr(&mut self, _: &swc_core::ecma::ast::ThisExpr) {
+            self.this_seen = true;
+        }
+        fn visit_return_stmt(&mut self, ret: &swc_core::ecma::ast::ReturnStmt) {
+            if self.arrow_depth == 0 {
+                self.return_seen = true;
+            }
+            ret.visit_children_with(self);
+        }
+        fn visit_call_expr(&mut self, call: &CallExpr) {
+            if matches!(call.callee, Callee::Super(..)) {
+                self.super_calls += 1;
+            }
+            call.visit_children_with(self);
+        }
+        fn visit_arrow_expr(&mut self, arrow: &ArrowExpr) {
+            self.arrow_depth += 1;
+            arrow.visit_children_with(self);
+            self.arrow_depth -= 1;
+        }
+        fn visit_function(&mut self, _: &Function) {}
+        // A nested class's own `super()`; its heritage and keys stay visible.
+        fn visit_constructor(&mut self, _: &Constructor) {}
+    }
+
+    let mut whole = Scan::default();
+    body.visit_with(&mut whole);
+    if whole.super_calls != 1 {
+        return false;
+    }
+    for stmt in &body.stmts {
+        if let Stmt::Expr(ExprStmt { expr, .. }) = stmt {
+            if let Expr::Call(call) = strip_parens(expr) {
+                if matches!(call.callee, Callee::Super(..)) {
+                    let mut args = Scan::default();
+                    call.args.visit_with(&mut args);
+                    return !args.this_seen;
+                }
+            }
+        }
+        let mut before = Scan::default();
+        stmt.visit_with(&mut before);
+        if before.this_seen || before.return_seen || before.super_calls != 0 {
+            return false;
+        }
+    }
+    false
 }
 
 /// A class method has no name binding of its own, so converting a named
