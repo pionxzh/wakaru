@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_eq_normalized, render_rule};
+use common::{assert_eq_normalized, render_pipeline_until, render_rule};
 use wakaru_core::rules::Exponent;
 
 fn apply(input: &str) -> String {
@@ -108,4 +108,22 @@ var crypto = eval("require('crypto')");
 x = a ** b;
 "#;
     assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn math_pow_alias_inlined_by_smart_inline_is_converted_in_the_same_run() {
+    // The first Exponent pass sees only calls through the `pow` alias;
+    // SmartInline substitutes `Math.pow` into them afterwards.
+    let input = r#"
+export function fill(out) {
+    for (var pow = Math.pow, scale = pow(2, 32), i = 2; i < 64; i++) out[i] = pow(i, 0.5) * scale | 0;
+}
+"#;
+    let after_inline = render_pipeline_until(input, "SmartInline");
+    assert!(after_inline.contains("Math.pow(2, 32)"), "{after_inline}");
+
+    let output = render_pipeline_until(input, "Exponent2");
+    assert!(!output.contains("Math.pow"), "{output}");
+    assert!(output.contains("2 ** 32"), "{output}");
+    assert!(output.contains("i ** 0.5"), "{output}");
 }

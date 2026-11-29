@@ -922,6 +922,11 @@ define_rule_registry! {
     ("SmartInline", Cleanup, run_smart_inline, always_enabled, requires: [
         "UnDestructuring"
     ]),
+    // SmartInline can substitute a `pow = Math.pow` alias into its calls,
+    // exposing `Math.pow(a, b)` after the first Exponent pass.
+    ("Exponent2", Cleanup, run_exponent, always_enabled, requires: [
+        "SmartInline"
+    ]),
     // Fold hoisted `let x; … x = e` (from async/regenerator lowering) back into
     // a declaration initializer, then batch-recheck merged `let` bindings for
     // safe `const` promotion. Runs after UnDestructuring/SmartInline so it does
