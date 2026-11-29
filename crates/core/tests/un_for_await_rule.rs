@@ -640,6 +640,54 @@ use(total_size, total_size);
 }
 
 #[test]
+fn for_await_from_decoded_loop_with_the_test_in_the_body() {
+    // A decoded machine whose loop has neither test nor update: the step
+    // and its done guard lead the body. UnWhileLoop (and the decoders) give
+    // this loop as `while (true)`, so the protocol matcher must read it there.
+    let input = with_helper(
+        TS_ASYNC_VALUES,
+        r#"
+async function consume(stream) {
+  let item;
+  let stream_1;
+  let stream_1_1;
+  let e_1;
+  let _a;
+  try {
+    stream_1 = __asyncValues(stream);
+    for (;;) {
+      stream_1_1 = await stream_1.next();
+      if (stream_1_1.done) break;
+      item = stream_1_1.value;
+      await handle(item);
+    }
+  } catch (error) {
+    e_1 = { error };
+  } finally {
+    try {
+      if (stream_1_1 && !stream_1_1.done && (_a = stream_1.return)) {
+        await _a.call(stream_1);
+      }
+    } finally {
+      if (e_1) {
+        throw e_1.error;
+      }
+    }
+  }
+}
+"#,
+    );
+    let expected = r#"
+async function consume(stream) {
+  for await (const item of stream) {
+    await handle(item);
+  }
+}
+"#;
+    assert_eq_normalized(&render(&input), expected);
+}
+
+#[test]
 fn for_await_from_decoded_ts_machine_with_hoisted_temporaries() {
     // The shape a `__generator` decode hands to UnForOf: every temporary,
     // including the element, is hoisted to the function scope, the protocol

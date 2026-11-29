@@ -36,8 +36,8 @@ use crate::collections::HashSet;
 use swc_core::atoms::Atom;
 use swc_core::common::{Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
-    AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp, BlockStmt, CallExpr, Callee, Decl, Expr,
-    ExprOrSpread, ExprStmt, ForHead, ForOfStmt, ForStmt, Ident, IdentName, Lit, MemberExpr,
+    AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp, BlockStmt, Bool, CallExpr, Callee, Decl,
+    Expr, ExprOrSpread, ExprStmt, ForHead, ForOfStmt, ForStmt, Ident, IdentName, Lit, MemberExpr,
     MemberProp, Module, ModuleItem, NewExpr, Pat, Prop, PropName, PropOrSpread, SimpleAssignTarget,
     Stmt, TryStmt, UnaryOp, VarDeclKind, VarDeclOrExpr,
 };
@@ -660,9 +660,27 @@ pub(super) fn remove_orphaned_temp_declarations(stmts: &mut Vec<Stmt>, ctx: &For
 // ---------------------------------------------------------------------------
 
 fn parse_try_block(block: &BlockStmt, ctx: &ForOfHelperContext) -> Option<LoopShape> {
-    let (for_stmt, preamble) = block.stmts.split_last()?;
-    let Stmt::For(for_stmt) = for_stmt else {
-        return None;
+    let (loop_stmt, preamble) = block.stmts.split_last()?;
+    // A state-machine decode builds a loop with no update as `while`, the
+    // form `UnWhileLoop` gives `for (; test;)`. Read it as that `for`.
+    let while_as_for;
+    let for_stmt = match loop_stmt {
+        Stmt::For(for_stmt) => for_stmt,
+        Stmt::While(while_stmt) => {
+            let test = match strip_parens(&while_stmt.test) {
+                Expr::Lit(Lit::Bool(Bool { value: true, .. })) => None,
+                _ => Some(while_stmt.test.clone()),
+            };
+            while_as_for = ForStmt {
+                span: while_stmt.span,
+                init: None,
+                test,
+                update: None,
+                body: while_stmt.body.clone(),
+            };
+            &while_as_for
+        }
+        _ => return None,
     };
 
     let mut iterator_init: Option<(Ident, Box<Expr>)> = None;
