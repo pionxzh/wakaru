@@ -121,3 +121,19 @@ fn skips_module_with_non_variable_infinity_bindings() {
         assert!(output.contains("1 / 0"), "{source}\n{output}");
     }
 }
+
+#[test]
+fn decoded_infinity_is_flipped_to_the_right_in_the_same_run() {
+    // FlipComparisons moves an `Infinity` operand to the right-hand side but
+    // not the `1 / 0` it is minified to, so the division has to be decoded
+    // before FlipComparisons runs; otherwise the flip waits for a second run.
+    let input = r#"
+function isInf(n) { return 1 / 0 === n || -1 / 0 === n; }
+function negZero(n) { return 0 === n && -1 / 0 == 1 / n; }
+"#;
+    let expected = r#"
+function isInf(n) { return n === Infinity || n === -Infinity; }
+function negZero(n) { return n === 0 && 1 / n == -Infinity; }
+"#;
+    assert_eq_normalized(&render_pipeline_until(input, "FlipComparisons"), expected);
+}

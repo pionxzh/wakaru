@@ -461,6 +461,7 @@ fn trace_can_include_unchanged_rules() {
         vec![
             "UnComputedProperties",
             "SimplifySequence",
+            "UnInfinity",
             "FlipComparisons"
         ]
     );
@@ -483,6 +484,7 @@ fn trace_includes_unchanged_remove_void_when_requested() {
         vec![
             "UnComputedProperties",
             "SimplifySequence",
+            "UnInfinity",
             "FlipComparisons",
             "UnTypeofStrict",
             "RemoveVoid"

@@ -152,7 +152,9 @@ rationale, or level gating appear.
   `undefined` identifier, not `void 0`, so a skipped module keeps `void 0` and
   those rules see nothing to recover.
 - **UnInfinity** — conditional execution: `should_run()` bails on the same
-  conditions as RemoveVoid, for a local `Infinity` binding.
+  conditions as RemoveVoid, for a local `Infinity` binding. Runs before
+  FlipComparisons, which moves `Infinity` to the right-hand side but not the
+  `1 / 0` it is minified to.
 - **UnIndirectCall** — level-gated by shape: `minimal` removes only
   indirect-call wrappers around direct identifier callees (`(0, fn)()` →
   `fn()`), excluding `eval` and calls inside `with`. Member callees and

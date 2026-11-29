@@ -724,14 +724,18 @@ define_rule_registry! {
     // object-building shape this rule folds back into a literal.
     ("UnComputedProperties", Syntax, run_un_computed_properties, standard_or_above),
     ("SimplifySequence", Syntax, run_simplify_sequence, always_enabled),
-    ("FlipComparisons", Syntax, run_flip_comparisons, always_enabled),
+    // FlipComparisons moves `Infinity` to the right-hand side but not the
+    // `1 / 0` it is minified to, so the division must be decoded first.
+    ("UnInfinity", Syntax, run_un_infinity, always_enabled),
+    ("FlipComparisons", Syntax, run_flip_comparisons, always_enabled, requires: [
+        "UnInfinity"
+    ]),
     ("UnTypeofStrict", Syntax, run_un_typeof_strict, always_enabled),
     ("RemoveVoid", Syntax, run_remove_void, always_enabled, requires: [
         "SimplifySequence"
     ]),
     ("UnminifyBooleans", Syntax, run_unminify_booleans, always_enabled),
     ("UnDoubleNegation", Syntax, run_un_double_negation, always_enabled),
-    ("UnInfinity", Syntax, run_un_infinity, always_enabled),
     ("UnIndirectCall", Syntax, run_un_indirect_call, always_enabled),
     ("UnTypeof", Syntax, run_un_typeof, always_enabled),
     ("UnNumericLiteral", Syntax, run_un_numeric_literal, always_enabled),
