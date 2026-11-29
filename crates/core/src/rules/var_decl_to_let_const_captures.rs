@@ -25,7 +25,9 @@
 //!   creation. A reference before the class completes cannot run its captures
 //!   (the class TDZ prevents it), so the ordered scan queues such references,
 //!   transitive ones from hoisted functions or classes included, and expands
-//!   the summary when the declaration completes.
+//!   the summary when the declaration completes. A declarator that binds a
+//!   name declared once to such a class (`var C = class { ... }`) defers the
+//!   same way: before it runs, the name holds no class.
 //! - A captured `var` becomes lexical only when its declaration completes
 //!   before the exposure in a containing statement-list block, nested plain
 //!   blocks included. Initialization is not inferred across branches,
@@ -138,37 +140,89 @@ fn is_deferred_class(class: &Class) -> bool {
         })
 }
 
+/// The class expression a declarator binds to a plain identifier, when its
+/// creation cannot run its members.
+fn deferred_class_initializer(decl: &VarDeclarator) -> Option<(&Ident, &Class)> {
+    let Pat::Ident(name) = &decl.name else {
+        return None;
+    };
+    let Expr::Class(class) = strip_parens(decl.init.as_deref()?) else {
+        return None;
+    };
+    is_deferred_class(&class.class).then_some((&name.id, &*class.class))
+}
+
 #[derive(Default)]
-struct DeferredDeclarations(HashMap<BindingId, usize>);
+struct DeferredDeclarations {
+    map: HashMap<BindingId, usize>,
+    /// How many declarations (functions, classes, declarators) bind each name.
+    declared: HashMap<BindingId, usize>,
+    class_initializers: Vec<Ident>,
+}
 
 impl DeferredDeclarations {
     fn insert(&mut self, id: &Ident) {
-        let index = self.0.len();
-        self.0.entry(id.to_id()).or_insert(index);
+        let index = self.map.len();
+        self.map.entry(id.to_id()).or_insert(index);
+    }
+
+    fn count(&mut self, id: BindingId) {
+        *self.declared.entry(id).or_default() += 1;
+    }
+
+    /// A declarator `x = class { ... }` defers like a class declaration: the
+    /// value does not exist before the declarator runs, so no reference can
+    /// run its members earlier. Only a name declared once qualifies, so its
+    /// summary is this class alone.
+    fn finish(mut self) -> HashMap<BindingId, usize> {
+        for id in std::mem::take(&mut self.class_initializers) {
+            if self.declared.get(&id.to_id()) == Some(&1) {
+                self.insert(&id);
+            }
+        }
+        self.map
     }
 }
 
 impl Visit for DeferredDeclarations {
     fn visit_fn_decl(&mut self, node: &FnDecl) {
+        self.count(node.ident.to_id());
         self.insert(&node.ident);
     }
 
     fn visit_class_decl(&mut self, node: &ClassDecl) {
+        self.count(node.ident.to_id());
         if is_deferred_class(&node.class) {
             self.insert(&node.ident);
         }
+    }
+
+    fn visit_var_declarator(&mut self, node: &VarDeclarator) {
+        let mut ids = HashSet::default();
+        collect_binding_ids_from_pat(&node.name, &mut ids);
+        for id in ids {
+            self.count(id);
+        }
+        if let Some((id, _)) = deferred_class_initializer(node) {
+            self.class_initializers.push(id.clone());
+        }
+        node.visit_children_with(self);
     }
 
     fn visit_export_default_decl(&mut self, node: &ExportDefaultDecl) {
         match &node.decl {
             DefaultDecl::Fn(function) => {
                 if let Some(id) = &function.ident {
+                    self.count(id.to_id());
                     self.insert(id);
                 }
             }
-            DefaultDecl::Class(class) if is_deferred_class(&class.class) => {
+            DefaultDecl::Class(class) => {
                 if let Some(id) = &class.ident {
-                    self.insert(id);
+                    self.count(id.to_id());
+                    if is_deferred_class(&class.class) {
+                        self.insert(id);
+                    }
                 }
             }
             _ => {}
@@ -183,7 +237,8 @@ impl Visit for DeferredDeclarations {
 pub(super) fn module(items: &[ModuleItem], vars: &HashSet<BindingId>) -> HashSet<BindingId> {
     let mut deferred = DeferredDeclarations::default();
     items.visit_with(&mut deferred);
-    let mut analysis = Analysis::new(vars, &deferred.0);
+    let deferred = deferred.finish();
+    let mut analysis = Analysis::new(vars, &deferred);
     for item in items {
         analysis.direct_stmt = true;
         item.visit_with(&mut analysis);
@@ -194,7 +249,8 @@ pub(super) fn module(items: &[ModuleItem], vars: &HashSet<BindingId>) -> HashSet
 pub(super) fn stmts(stmts: &[Stmt], vars: &HashSet<BindingId>) -> HashSet<BindingId> {
     let mut deferred = DeferredDeclarations::default();
     stmts.visit_with(&mut deferred);
-    let mut analysis = Analysis::new(vars, &deferred.0);
+    let deferred = deferred.finish();
+    let mut analysis = Analysis::new(vars, &deferred);
     analysis.statements(stmts);
     analysis.finish()
 }
@@ -286,7 +342,13 @@ impl<'a> Analysis<'a> {
 
     fn declaration(&mut self, node: &VarDecl, direct: bool) {
         for decl in &node.decls {
-            if let Some(init) = &decl.init {
+            let class_initializer = deferred_class_initializer(decl)
+                .filter(|(id, _)| self.deferred.contains_key(&id.to_id()));
+            if let Some((id, class)) = class_initializer {
+                // The binding itself is not a reference: visiting the name
+                // would expose the class's members at its own declaration.
+                self.class_declaration(id, class);
+            } else if let Some(init) = &decl.init {
                 let mut uses = self.references(&**init);
                 // A plain callable cannot execute before its own binding is
                 // initialized. This exception does not apply to calls/classes.
@@ -297,7 +359,9 @@ impl<'a> Analysis<'a> {
                 }
                 self.expose(uses);
             }
-            decl.name.visit_with(self);
+            if class_initializer.is_none() {
+                decl.name.visit_with(self);
+            }
             self.point += 1;
             if direct && node.kind == VarDeclKind::Var {
                 let mut ids = HashSet::default();

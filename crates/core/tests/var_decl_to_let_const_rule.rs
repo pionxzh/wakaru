@@ -2126,6 +2126,50 @@ fn class_eager_parts_keep_declaration_exposure() {
 }
 
 #[test]
+fn class_bound_by_declarator_waits_for_a_value_reference() {
+    let input = "var Reader = class { read() { return value; } }; var value = 42; consume(Reader);";
+    let output = apply_rule(input);
+    assert!(output.contains("const value"), "{output}");
+    assert!(output.contains("const Reader"), "{output}");
+
+    for input in [
+        // Referenced before `value` completes.
+        "var Reader = class { read() { return value; } }; consume(Reader); var value = 42;",
+        // Creation runs a static initializer.
+        "var Reader = class { static field = value; }; var value = 42;",
+        // A second declaration gives the name another value.
+        "var Reader = class { read() { return value; } }; var Reader = make(); var value = 42; consume(Reader);",
+        // Passed to a call at creation, not bound by the declarator.
+        "var Reader = wrap(class { read() { return value; } }); var value = 42;",
+    ] {
+        let output = apply_rule(input);
+        assert!(output.contains("var value"), "{input}\n{output}");
+    }
+}
+
+#[test]
+fn pipeline_declares_class_whose_earlier_sibling_reads_it() {
+    let input = r#"
+var Queue = class {
+    timers = new Map;
+    add(key, delay) {
+        this.timers.set(key, new Timer(() => key, delay));
+    }
+}, Timer = class {
+    constructor(callback, delay) {
+        this.callback = callback;
+        this.delay = delay;
+    }
+};
+export { Queue };
+"#;
+    let output = render_pipeline(input);
+    assert!(output.contains("class Queue {"), "{output}");
+    assert!(output.contains("class Timer {"), "{output}");
+    assert!(!output.contains("= class"), "{output}");
+}
+
+#[test]
 fn class_expressions_still_expose_captures_at_creation() {
     let input = "consume(class Reader { read() { return value; } }); var value = 42;";
     assert_eq_normalized(&apply_rule(input), input);
