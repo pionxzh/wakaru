@@ -572,8 +572,21 @@ fn process_stmts_in_module_run(
     let stmts = fold_use_state_tuple_reads(stmts, use_state_bindings);
     let stmts = fold_use_state_assignment_tuple_reads(stmts, use_state_bindings);
     // Pass 2: group consecutive property / array accesses into destructuring
-
-    group_destructuring(stmts, level)
+    let len = stmts.len();
+    let stmts = group_destructuring(stmts, level);
+    if stmts.len() >= len {
+        return stmts;
+    }
+    // Grouping turns many reads of a temp (`const t = e; const a = t.x;
+    // const b = t.y`) into one (`const { x: a, y: b } = t`), which makes the
+    // temp single-use: inline it now rather than leave it to another run.
+    inline_temp_vars(
+        stmts,
+        initialized_bindings,
+        exported_bindings,
+        module_ref_counts,
+        unresolved_mark,
+    )
 }
 
 // ============================================================

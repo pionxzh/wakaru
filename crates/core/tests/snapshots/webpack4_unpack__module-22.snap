@@ -1,6 +1,5 @@
 ---
 source: crates/core/tests/webpack4_unpack.rs
-assertion_line: 210
 expression: code
 ---
 import * as module0 from "./module-0.js";
@@ -680,8 +679,7 @@ export function runSaga(e, saga, ...args) {
         a = saga(...args);
         module0.h(a, is.iterator, b);
     }
-    const u = e;
-    const { subscribe, dispatch, getState, context, sagaMonitor, logger, onError } = u;
+    const { subscribe, dispatch, getState, context, sagaMonitor, logger, onError } = e;
     const m = module0.y();
     if (sagaMonitor) {
         sagaMonitor.effectTriggered = sagaMonitor.effectTriggered || module0.u;

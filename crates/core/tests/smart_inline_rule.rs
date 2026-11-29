@@ -1867,3 +1867,41 @@ function run() {
 "#;
     assert_eq_normalized(&apply(input), input);
 }
+
+// Grouping the reads of a temp into one destructuring leaves the temp with a
+// single use; the same run inlines it, and the destructuring then reaches the
+// parameter it reads.
+#[test]
+fn temp_made_single_use_by_grouping_is_inlined() {
+    let input = r#"
+function f(e) {
+  const t = e;
+  const r = t.first;
+  const s = t.second;
+  return r(s);
+}
+"#;
+    let expected = r#"
+function f(e) {
+  const { first: r, second: s } = e;
+  return r(s);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn defaulted_param_read_through_temp_folds_in_one_pipeline_run() {
+    let input = r#"
+export function f(e) {
+  var t = void 0 === e ? {} : e, r = t.first, s = t.second;
+  return r(s);
+}
+"#;
+    let expected = r#"
+export function f({ first, second } = {}) {
+    return first(second);
+}
+"#;
+    assert_eq_normalized(&common::render(input), expected);
+}
