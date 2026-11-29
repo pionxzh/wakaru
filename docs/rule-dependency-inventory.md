@@ -574,6 +574,12 @@ rationale, or level gating appear.
 - **UnJsx** — detects pragma imports via `unresolved_mark`. Dynamic-tag alias
   synthesis (creating `const Component = expr` for non-identifier tags)
   requires `aggressive`, or `standard` with strong JSX shape evidence.
+  UnJsx2 runs after VarDeclToLetConst and before SmartRename2, so it
+  capitalizes a lowercase `let x = <function, arrow or class>` component
+  binding itself, taking `{Base}Component` on a name collision (the name
+  SmartRename2 would give it); otherwise SmartRename2 names a component whose
+  body only gained JSX in UnJsx2, after the last pass that would convert its
+  call sites. Destructured `let` bindings stay with SmartRename.
 - **UnEs6Class** — needs UnPossibleConstructorReturn and
   UnIife (class IIFE wrappers). It clones constructor bodies, so a
   classCallCheck statement inside the constructor survives recovery and is

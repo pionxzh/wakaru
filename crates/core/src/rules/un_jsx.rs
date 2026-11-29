@@ -1333,7 +1333,11 @@ impl Visit for LowercaseComponentRenameCollector<'_> {
                                     .hint
                                     .clone()
                                     .unwrap_or_else(|| pascalize(ident.sym.as_ref()));
-                                let new_name = generate_unique_name(self.used_names, target_name);
+                                let new_name = if eligibility.component_suffix_on_collision {
+                                    generate_component_name(self.used_names, target_name)
+                                } else {
+                                    generate_unique_name(self.used_names, target_name)
+                                };
                                 self.renames.push(BindingRename {
                                     old: binding_id,
                                     new: new_name.into(),
@@ -1359,6 +1363,7 @@ struct EligibleComponentBindingCollector {
 struct ComponentBindingEligibility {
     hint: Option<String>,
     allow_classic_create_element: bool,
+    component_suffix_on_collision: bool,
 }
 
 impl Visit for EligibleComponentBindingCollector {
@@ -1387,6 +1392,10 @@ impl Visit for EligibleComponentBindingCollector {
     }
 
     fn visit_var_decl(&mut self, decl: &VarDecl) {
+        if decl.kind == VarDeclKind::Let {
+            self.visit_let_decl(decl);
+            return;
+        }
         if !matches!(decl.kind, VarDeclKind::Const | VarDeclKind::Var) {
             return;
         }
@@ -1434,8 +1443,46 @@ impl EligibleComponentBindingCollector {
             ComponentBindingEligibility {
                 hint,
                 allow_classic_create_element,
+                component_suffix_on_collision: false,
             },
         );
+    }
+
+    /// A `let` binding is eligible only as `let x = <function, arrow or
+    /// class>`. VarDeclToLetConst runs between UnJsx and UnJsx2, so a `var`
+    /// component whose body only gains JSX in UnJsx2 is a `let` there; if
+    /// UnJsx2 skipped it, SmartRename2 would capitalize it afterwards and its
+    /// call sites would convert only on a rerun.
+    ///
+    /// The binding takes the name SmartRename2 would have given it, which is
+    /// what it got before UnJsx2 renamed it: on a collision `{Base}Component`
+    /// rather than a numbered `{Base}1`, which SmartRename2 would turn into
+    /// `{Base}1Component` and which would leave `{Base}Component` free for an
+    /// unrelated binding. A destructured `let` is left to SmartRename, which
+    /// names it from the property key.
+    fn visit_let_decl(&mut self, decl: &VarDecl) {
+        for declarator in &decl.decls {
+            let Pat::Ident(binding) = &declarator.name else {
+                continue;
+            };
+            let Some(init) = declarator.init.as_deref() else {
+                continue;
+            };
+            if !is_function_valued_initializer(init) {
+                continue;
+            }
+            // A function or class value is never a DOM tag name, so a classic
+            // `createElement` call on it is a component call, as it is for a
+            // function declaration.
+            self.bindings.insert(
+                (binding.id.sym.clone(), binding.id.ctxt),
+                ComponentBindingEligibility {
+                    hint: None,
+                    allow_classic_create_element: true,
+                    component_suffix_on_collision: true,
+                },
+            );
+        }
     }
 
     fn add_param(&mut self, param: &Param) {
@@ -1509,6 +1556,14 @@ fn is_likely_var_component_initializer(expr: &Expr) -> bool {
             .exprs
             .last()
             .is_some_and(|expr| is_likely_var_component_initializer(expr)),
+        _ => false,
+    }
+}
+
+fn is_function_valued_initializer(expr: &Expr) -> bool {
+    match expr {
+        Expr::Arrow(_) | Expr::Class(_) | Expr::Fn(_) => true,
+        Expr::Paren(paren) => is_function_valued_initializer(&paren.expr),
         _ => false,
     }
 }
@@ -1877,6 +1932,20 @@ fn pascalize(input: &str) -> String {
     } else {
         output
     }
+}
+
+/// Like `generate_unique_name`, but on a collision try `{base}Component`
+/// before a numeric suffix.
+fn generate_component_name(used_names: &mut HashSet<Atom>, base: String) -> String {
+    if used_names.contains(&Atom::from(base.as_str())) && !base.ends_with("Component") {
+        let suffixed = format!("{base}Component");
+        let suffixed_atom = Atom::from(suffixed.as_str());
+        if !used_names.contains(&suffixed_atom) {
+            used_names.insert(suffixed_atom);
+            return suffixed;
+        }
+    }
+    generate_unique_name(used_names, base)
 }
 
 fn generate_unique_name(used_names: &mut HashSet<Atom>, base: String) -> String {

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_eq_normalized, render_rule};
+use common::{assert_eq_normalized, render, render_rule};
 use wakaru_core::{rules::UnJsx, RewriteLevel};
 
 fn render_with_level(input: &str, level: RewriteLevel) -> String {
@@ -477,6 +477,158 @@ function render(doc, t) {
 "#;
 
     assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), input);
+}
+
+#[test]
+fn renames_lowercase_let_component_bindings() {
+    let input = r#"
+let ea = function(props) {
+  return X.jsx("div", props);
+};
+function Content(children) {
+  return X.jsx(ea, {
+    children
+  });
+}
+"#;
+    let expected = r#"
+let Ea = function(props) {
+  return <div {...props}/>;
+};
+function Content(children) {
+  return <Ea>{children}</Ea>;
+}
+"#;
+
+    assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), expected);
+}
+
+#[test]
+fn renames_function_valued_let_for_classic_create_element() {
+    let input = r#"
+let ea = ({ value }) => value;
+function Content(props) {
+  return React.createElement(ea, {
+    value: props.value
+  });
+}
+"#;
+    let expected = r#"
+let Ea = ({ value }) => value;
+function Content(props) {
+  return <Ea value={props.value}/>;
+}
+"#;
+
+    assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), expected);
+}
+
+#[test]
+fn lowercase_let_tag_stays_for_dom_create_element() {
+    // A `let` whose value is not a function may hold a tag string, so a
+    // classic `createElement` on it stays a call.
+    let input = r#"
+function render(doc, t) {
+  let i = makeTag(t);
+  return doc.createElement(i, {
+    is: t.is
+  });
+}
+"#;
+
+    assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), input);
+}
+
+#[test]
+fn nested_let_components_settle_in_one_pipeline_run() {
+    // The outer component only gains JSX once its inner call converts in
+    // UnJsx2. If UnJsx2 skips the `let` binding, SmartRename2 capitalizes it
+    // afterwards and a second run converts the remaining call sites.
+    let input = r#"
+import { jsx } from "react/jsx-runtime";
+import * as React from "react";
+let ib = (p) => jsx("div", { className: p.c });
+let oc = function (p) {
+  return jsx(ib, { ...p, extra: 1 });
+};
+export function App(p) {
+  return jsx(oc, { c: p.c });
+}
+let lf = ({ value }) => React.createElement("span", null, value);
+let ld = ({ value }) => React.createElement(lf, { value });
+export function Classic(p) {
+  return React.createElement(ld, { value: p.v });
+}
+"#;
+
+    let once = render(input);
+    assert!(
+        !once.contains("jsx(") && !once.contains("createElement("),
+        "pragma calls left after one run:\n{once}"
+    );
+    assert_eq_normalized(&render(&once), &once);
+}
+
+#[test]
+fn colliding_let_component_takes_component_suffix_before_a_number() {
+    // `tB` pascalizes to `TB`, which is taken. A numbered `TB1` reads as a
+    // generated alias and would become `TB1Component` in SmartRename2.
+    let input = r#"
+import { jsx } from "react/jsx-runtime";
+export const TB = 1;
+let tB = function (p) {
+  return jsx("div", p);
+};
+export function App(p) {
+  return jsx(tB, { a: p.a });
+}
+"#;
+
+    let output = render(input);
+    assert!(
+        output.contains("TBComponent = function") && output.contains("<TBComponent a={p.a}/>"),
+        "unexpected component name:\n{output}"
+    );
+    assert_eq_normalized(&render(&output), &output);
+}
+
+#[test]
+fn colliding_let_component_keeps_the_capital_binding_name() {
+    // `f` collides with an existing `F`. Taking `F1` would leave `FComponent`
+    // free, and SmartRename2 would then rename the unrelated `F` into it.
+    let input = r#"
+import { jsx } from "react/jsx-runtime";
+let f = function (p) {
+  return jsx("div", p);
+};
+let F = (p) => jsx(f, { a: p.a });
+export default F;
+"#;
+
+    let output = render(input);
+    assert!(
+        output.contains("FComponent = function") && output.contains(" F = "),
+        "unexpected component names:\n{output}"
+    );
+}
+
+#[test]
+fn destructured_let_component_keeps_its_property_name() {
+    // A destructured `let` is left to SmartRename, which names it after the
+    // property key; UnJsx must not claim it first with a pascalized alias.
+    let input = r#"
+import { jsx } from "react/jsx-runtime";
+let { Panel: pB } = lib.components;
+export function App(p) {
+  return jsx(pB, { a: p.a });
+}
+"#;
+
+    let output = render(input);
+    assert!(
+        output.contains("<Panel a={p.a}/>") && !output.contains("PBComponent"),
+        "unexpected component name:\n{output}"
+    );
 }
 
 #[test]
