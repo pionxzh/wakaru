@@ -345,6 +345,10 @@ Unpack stops the registry at `UnReturn`. The registry's later Cleanup rules
 `driver/unpack/phases.rs` runs hand-picked counterparts instead. A change to
 one of those Cleanup rules that should reach unpack output needs the matching
 change in that cleanup, or it shows in single-file output only.
+The three unpack ranges (before `UnEsm`, `UnEsm` alone, after `UnEsm` through
+`UnReturn`) name only those two rules, so a rule inserted anywhere before
+`UnReturn` runs in unpack; a unit test in `phases.rs` checks that together they
+cover the registry through `UnReturn`.
 
 No step after the late range may change a module's exports or imports
 without a diagnostic. When a rule emits a duplicate or undeclared export, fix

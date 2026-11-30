@@ -1142,6 +1142,24 @@ impl<'a> RulePipelineOptions<'a> {
         }
     }
 
+    /// The rules after `start_after`, which does not run, through
+    /// `stop_after`. The start is read off the registry, so a rule later
+    /// inserted right after `start_after` is in the range.
+    ///
+    /// # Panics
+    ///
+    /// When `start_after` is not a registry rule or is the last one.
+    pub fn after_through(start_after: &str, stop_after: &'a str) -> Self {
+        let position = RULE_DESCRIPTORS
+            .iter()
+            .position(|descriptor| descriptor.id == start_after)
+            .unwrap_or_else(|| panic!("unknown rule {start_after}"));
+        let next = RULE_DESCRIPTORS
+            .get(position + 1)
+            .unwrap_or_else(|| panic!("no rule after {start_after}"));
+        Self::between(next.id, stop_after)
+    }
+
     pub fn between(start_from: &'a str, stop_after: &'a str) -> Self {
         Self {
             start_from: Some(start_from),
@@ -1288,25 +1306,11 @@ fn run_rules(
         interface_plan: options.interface_plan,
         keep_commonjs: options.keep_commonjs,
     };
-    let mut started = options.start_from.is_none();
-
-    for descriptor in RULE_DESCRIPTORS {
-        // `start_from` / `stop_after` name pipeline positions, so they take
-        // effect whether or not the named rule is enabled at this level:
-        // stopping at a disabled rule stops there instead of running to the end.
-        if !started && options.start_from == Some(descriptor.id) {
-            started = true;
-        }
-        if started && options.stop_before == Some(descriptor.id) {
-            return;
-        }
+    // The range names pipeline positions, so it holds whether or not the
+    // named rules are enabled at this level: stopping at a disabled rule
+    // stops there instead of running to the end.
+    for descriptor in &RULE_DESCRIPTORS[selected_range(&options)] {
         if !descriptor.is_enabled(ctx.clone()) {
-            if started && options.stop_after == Some(descriptor.id) {
-                return;
-            }
-            continue;
-        }
-        if !started {
             continue;
         }
 
@@ -1318,10 +1322,61 @@ fn run_rules(
         if let Some(observer) = observer.as_deref_mut() {
             observer(descriptor.id, module);
         }
-        if options.stop_after == Some(descriptor.id) {
-            return;
-        }
     }
+}
+
+/// The registry positions `options` selects, enabled or not: from
+/// `start_from` (or the first rule) to the first `stop_before` (exclusive)
+/// or `stop_after` (inclusive) at or after it.
+fn selected_range(options: &RulePipelineOptions<'_>) -> std::ops::Range<usize> {
+    let position = |name: &str| {
+        RULE_DESCRIPTORS
+            .iter()
+            .position(|descriptor| descriptor.id == name)
+    };
+    // A misspelled or renamed rule would silently run to the end of the
+    // pipeline, or run nothing; tests and debug builds catch it here.
+    for name in [options.start_from, options.stop_after, options.stop_before]
+        .into_iter()
+        .flatten()
+    {
+        debug_assert!(
+            position(name).is_some(),
+            "rule range names unknown rule {name}"
+        );
+    }
+    let start = match options.start_from {
+        Some(start_from) => match position(start_from) {
+            Some(start) => start,
+            // An unknown start never starts.
+            None => return 0..0,
+        },
+        None => 0,
+    };
+    let end = RULE_DESCRIPTORS[start..]
+        .iter()
+        .enumerate()
+        .find_map(|(offset, descriptor)| {
+            if options.stop_before == Some(descriptor.id) {
+                Some(start + offset)
+            } else if options.stop_after == Some(descriptor.id) {
+                Some(start + offset + 1)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(RULE_DESCRIPTORS.len());
+    start..end
+}
+
+/// The ids of the registry rules `options` selects, in order, enabled or
+/// not.
+#[cfg(test)]
+pub(crate) fn selected_rule_ids(options: &RulePipelineOptions<'_>) -> Vec<&'static str> {
+    RULE_DESCRIPTORS[selected_range(options)]
+        .iter()
+        .map(|descriptor| descriptor.id)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1406,6 +1461,54 @@ mod tests {
             );
             assert_eq!(ran, vec!["UnParameters3"], "{ran:?}");
         });
+    }
+
+    #[test]
+    fn after_through_starts_at_the_registry_rule_after_its_anchor() {
+        let ids = rule_names();
+        let anchor = ids.iter().position(|id| *id == "UnEsm").unwrap();
+        let stop = ids.iter().position(|id| *id == "UnReturn").unwrap();
+        assert_eq!(
+            selected_rule_ids(&RulePipelineOptions::after_through("UnEsm", "UnReturn")),
+            ids[anchor + 1..=stop].to_vec()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown rule")]
+    fn after_through_rejects_an_unknown_anchor() {
+        RulePipelineOptions::after_through("NoSuchRule", "UnReturn");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "rule range names unknown rule")]
+    fn a_range_naming_an_unknown_rule_fails_in_debug_builds() {
+        selected_rule_ids(&RulePipelineOptions::until("NoSuchRule"));
+    }
+
+    #[test]
+    fn range_bounds_select_registry_positions() {
+        let ids = rule_names();
+        let at = |name: &str| ids.iter().position(|id| *id == name).unwrap();
+        assert_eq!(selected_rule_ids(&RulePipelineOptions::default()), ids);
+        assert_eq!(
+            selected_rule_ids(&RulePipelineOptions::before("UnEsm")),
+            ids[..at("UnEsm")].to_vec()
+        );
+        assert_eq!(
+            selected_rule_ids(&RulePipelineOptions::until("UnEsm")),
+            ids[..=at("UnEsm")].to_vec()
+        );
+        assert_eq!(
+            selected_rule_ids(&RulePipelineOptions::between("UnEsm", "UnEsm")),
+            vec!["UnEsm"]
+        );
+        // A stop that sits before the start does not end the range.
+        assert_eq!(
+            selected_rule_ids(&RulePipelineOptions::between("UnReturn", "UnEsm")),
+            ids[at("UnReturn")..].to_vec()
+        );
     }
 
     #[test]

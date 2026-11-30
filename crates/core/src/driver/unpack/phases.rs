@@ -275,6 +275,23 @@ impl RawCommonJsFacts {
     }
 }
 
+/// Phase 1a's registry range: every rule before `UnEsm`.
+fn phase_1a_range() -> RulePipelineOptions<'static> {
+    RulePipelineOptions::before("UnEsm")
+}
+
+/// Phase 1b's registry range: `UnEsm` alone.
+fn phase_1b_range() -> RulePipelineOptions<'static> {
+    RulePipelineOptions::between("UnEsm", "UnEsm")
+}
+
+/// Phase 2's registry range: the rules after `UnEsm` through `UnReturn`.
+/// Its start is read off the registry, so the three ranges cover the
+/// registry through `UnReturn` with no gap.
+fn phase_2_range() -> RulePipelineOptions<'static> {
+    RulePipelineOptions::after_through("UnEsm", "UnReturn")
+}
+
 /// Phase 1a's rule range: every rule before `UnEsm`. Returns the module's
 /// require edges: each call's form and interop, read on the input, and its
 /// uses, read on the AST `UnEsm` will see.
@@ -288,7 +305,7 @@ fn run_rules_before_un_esm(
     apply_rules(
         module,
         unresolved_mark,
-        RulePipelineOptions::before("UnEsm")
+        phase_1a_range()
             .with_mode(PipelineMode::UnpackPhase1)
             .with_rewrite_level(level)
             .with_current_filename(filename),
@@ -313,7 +330,7 @@ fn run_un_esm_range(
     apply_rules(
         module,
         unresolved_mark,
-        RulePipelineOptions::between("UnEsm", "UnEsm")
+        phase_1b_range()
             .with_mode(PipelineMode::UnpackPhase1)
             .with_rewrite_level(level)
             .with_current_filename(filename)
@@ -359,7 +376,7 @@ fn run_rules_before_late_recovery(
     mode: PipelineMode,
     facts: Option<LateRangeFacts<'_>>,
 ) {
-    let mut pipeline_options = RulePipelineOptions::between("UnObjectSpread2", "UnReturn")
+    let mut pipeline_options = phase_2_range()
         .with_mode(mode)
         .with_dce_mode(dce_mode)
         .with_rewrite_level(level)
@@ -1772,7 +1789,7 @@ pub(super) fn unpack_multi_module_with_plan(
                     apply_rules(
                         &mut module,
                         unresolved_mark,
-                        RulePipelineOptions::before("UnEsm")
+                        phase_1a_range()
                             .with_mode(PipelineMode::UnpackPhase1)
                             .with_rewrite_level(options.level)
                             .with_current_filename(&unpacked.module.filename),
@@ -1933,6 +1950,18 @@ mod tests {
     use crate::test_tracing::record_spans;
     use crate::unpacker::UnpackedModule;
     use crate::{validate_output_modules, DceMode, OutputFindingKind};
+
+    #[test]
+    fn unpack_phase_ranges_cover_the_registry_through_un_return() {
+        use crate::rules::selected_rule_ids;
+
+        let mut phases = selected_rule_ids(&phase_1a_range());
+        phases.extend(selected_rule_ids(&phase_1b_range()));
+        phases.extend(selected_rule_ids(&phase_2_range()));
+        let whole = selected_rule_ids(&RulePipelineOptions::until("UnReturn"));
+        assert_eq!(phases, whole);
+        assert_eq!(selected_rule_ids(&phase_1b_range()), vec!["UnEsm"]);
+    }
 
     /// The require edges, with their uses, and the import tags of one module
     /// run through the range as Phase 1 runs it (`second_parse == false`) or

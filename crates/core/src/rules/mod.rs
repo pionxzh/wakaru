@@ -191,6 +191,8 @@ pub use import_source_rename::ImportSourceRename;
 pub use merge_declaration_init::MergeDeclarationInit;
 pub use obj_shorthand::ObjShorthand;
 pub use object_assign_spread::ObjectAssignSpread;
+#[cfg(test)]
+pub(crate) use pipeline::selected_rule_ids;
 pub use pipeline::{
     apply_rules, rule_descriptors, rule_names, PipelineMode, RuleDescriptor, RulePipelineOptions,
     RuleStage,

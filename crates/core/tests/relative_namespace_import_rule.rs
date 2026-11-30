@@ -182,7 +182,7 @@ exports.read = () => dep_1.value;
     let output = render_pipeline_between_with_facts(
         input,
         "UnInteropRequireDefault",
-        "RelativeNamespaceImport",
+        "UnEsm",
         &facts,
         Some("fixture.js"),
     );
