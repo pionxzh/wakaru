@@ -3,8 +3,8 @@ use swc_core::common::util::take::Take;
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Class, ClassDecl, ClassMember, Expr,
-    Ident, Lit, MemberExpr, MemberProp, Module, ObjectLit, Pat, Prop, PropName, PropOrSpread,
-    SeqExpr, SimpleAssignTarget, VarDeclarator, WithStmt,
+    Ident, Lit, MemberExpr, Module, ObjectLit, Pat, Prop, PropOrSpread, SeqExpr,
+    SimpleAssignTarget, VarDeclarator, WithStmt,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -13,6 +13,7 @@ use super::RewriteLevel;
 
 use crate::analysis::{binding_id, BindingId};
 use crate::collections::HashSet;
+use crate::utils::matchers::{static_member_str, static_prop_name, KeyParens};
 use crate::utils::paren::strip_parens;
 
 pub struct UnIndirectCall {
@@ -43,7 +44,7 @@ impl UnIndirectCall {
         let Expr::Ident(object) = strip_parens(obj) else {
             return false;
         };
-        let Some(name) = static_member_name(prop) else {
+        let Some(name) = static_member_str(prop, KeyParens::Strip).map(Atom::from) else {
             return false;
         };
         object.ctxt.outer() != self.unresolved_mark
@@ -181,25 +182,6 @@ fn as_safe_ident(expr: &Expr, with_depth: usize) -> Option<Box<Expr>> {
     Some(Box::new(Expr::Ident(id.clone())))
 }
 
-fn static_member_name(prop: &MemberProp) -> Option<Atom> {
-    match prop {
-        MemberProp::Ident(name) => Some(name.sym.clone()),
-        MemberProp::Computed(computed) => match strip_parens(&computed.expr) {
-            Expr::Lit(Lit::Str(name)) => name.value.as_atom().cloned(),
-            _ => None,
-        },
-        MemberProp::PrivateName(_) => None,
-    }
-}
-
-fn static_prop_name(key: &PropName) -> Option<Atom> {
-    match key {
-        PropName::Ident(name) => Some(name.sym.clone()),
-        PropName::Str(name) => name.value.as_atom().cloned(),
-        _ => None,
-    }
-}
-
 /// Members of same-module bindings that are ordinary functions reading
 /// `this`: object literal methods and function values (`var o = { m() {} }`,
 /// `o = { m: function () {} }`), member assignments (`o.m = function () {}`),
@@ -274,7 +256,7 @@ fn collect_receiver_sensitive_members(module: &Module) -> HashSet<(BindingId, At
                     AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
                         if let (Expr::Ident(object), Some(name), Expr::Fn(function)) = (
                             strip_parens(&member.obj),
-                            static_member_name(&member.prop),
+                            static_member_str(&member.prop, KeyParens::Strip).map(Atom::from),
                             strip_parens(&assign.right),
                         ) {
                             if function_observes_receiver(&function.function) {

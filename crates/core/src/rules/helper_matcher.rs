@@ -1,4 +1,5 @@
 use crate::collections::HashSet;
+use crate::utils::matchers::{static_member_str, KeyParens};
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
@@ -29,15 +30,9 @@ pub(crate) fn expr_binding_key(expr: &Expr) -> Option<BindingKey> {
     Some(binding_key(id))
 }
 
+/// The name of a static member access `.k` or `["k"]`, the key read as written.
 pub(crate) fn static_member_prop_name(prop: &MemberProp) -> Option<&str> {
-    match prop {
-        MemberProp::Ident(id) => Some(id.sym.as_ref()),
-        MemberProp::Computed(c) => match c.expr.as_ref() {
-            Expr::Lit(Lit::Str(s)) => s.value.as_str(),
-            _ => None,
-        },
-        MemberProp::PrivateName(_) => None,
-    }
+    static_member_str(prop, KeyParens::Keep)
 }
 
 pub(crate) fn member_prop_name(prop: &MemberProp, name: &str) -> bool {

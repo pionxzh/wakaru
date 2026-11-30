@@ -10,8 +10,9 @@
 use crate::collections::HashSet;
 
 use swc_core::common::{Mark, Span};
-use swc_core::ecma::ast::{CallExpr, Callee, Expr, Ident, MemberProp, ModuleItem, Stmt};
+use swc_core::ecma::ast::{CallExpr, Callee, Expr, MemberProp, ModuleItem, Stmt};
 
+use crate::utils::matchers::is_unresolved_ident;
 use crate::utils::paren::strip_parens;
 
 enum CcRfMarker {
@@ -141,7 +142,7 @@ pub(crate) fn is_cc_rf_method_callee(callee: &Expr, method: &str, unresolved_mar
     let Expr::Ident(cc) = strip_parens(&rf.obj) else {
         return false;
     };
-    is_unresolved_named(cc, "cc", unresolved_mark)
+    is_unresolved_ident(cc, "cc", unresolved_mark)
 }
 
 pub(crate) fn first_arg_is_unresolved_module(call: &CallExpr, unresolved_mark: Mark) -> bool {
@@ -153,10 +154,6 @@ pub(crate) fn first_arg_is_unresolved_module(call: &CallExpr, unresolved_mark: M
     }
     matches!(
         strip_parens(&first.expr),
-        Expr::Ident(ident) if is_unresolved_named(ident, "module", unresolved_mark)
+        Expr::Ident(ident) if is_unresolved_ident(ident, "module", unresolved_mark)
     )
-}
-
-fn is_unresolved_named(ident: &Ident, name: &str, unresolved_mark: Mark) -> bool {
-    ident.sym == *name && ident.ctxt.outer() == unresolved_mark
 }

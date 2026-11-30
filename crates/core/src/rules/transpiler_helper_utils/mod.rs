@@ -6,8 +6,7 @@ use std::cell::OnceCell;
 use swc_core::atoms::Atom;
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
-    AssignOp, AssignTarget, ComputedPropName, Expr, Ident, Lit, MemberExpr, Module, PropName,
-    SimpleAssignTarget,
+    AssignOp, AssignTarget, Expr, Ident, Lit, MemberExpr, Module, SimpleAssignTarget,
 };
 
 use super::helper_matcher::{
@@ -19,6 +18,7 @@ use super::helper_matcher::{
 };
 use crate::js_names::is_likely_generated_alias;
 use crate::provider_helpers::ProviderHelpers;
+use crate::utils::matchers::is_unresolved_or_unguarded_ident;
 use crate::utils::paren::strip_parens;
 
 pub(crate) use super::helper_matcher::BindingKey;
@@ -486,23 +486,6 @@ fn is_member_call(expr: &Expr, prop: &str) -> bool {
         return false;
     };
     member_prop_name(&member.prop, prop)
-}
-
-fn prop_name_as_str(name: &PropName) -> Option<&str> {
-    match name {
-        PropName::Ident(id) => Some(id.sym.as_ref()),
-        PropName::Str(s) => s.value.as_str(),
-        PropName::Computed(ComputedPropName { expr, .. }) => match expr.as_ref() {
-            Expr::Lit(Lit::Str(s)) => s.value.as_str(),
-            _ => None,
-        },
-        PropName::Num(_) | PropName::BigInt(_) => None,
-    }
-}
-
-fn is_unresolved_or_unguarded_ident(id: &Ident, name: &str, unresolved_mark: Option<Mark>) -> bool {
-    id.sym.as_ref() == name
-        && unresolved_mark.is_none_or(|unresolved_mark| id.ctxt.outer() == unresolved_mark)
 }
 
 /// The source of `require("src")`, with an unresolved `require`.

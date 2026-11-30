@@ -1,6 +1,7 @@
 use swc_core::atoms::Wtf8Atom;
-use swc_core::common::Mark;
-use swc_core::ecma::ast::{Expr, Ident, Lit, MemberProp, Str, UnaryExpr, UnaryOp};
+use swc_core::ecma::ast::{Expr, Lit, MemberProp, Str};
+
+pub(crate) use crate::utils::matchers::{is_unresolved_ident, is_unresolved_undefined};
 
 /// The string value of a string literal, whichever quote it is printed with.
 ///
@@ -73,20 +74,4 @@ fn lits_equal(a: &Lit, b: &Lit) -> bool {
         (Lit::Null(_), Lit::Null(_)) => true,
         _ => false,
     }
-}
-
-pub fn is_unresolved_undefined(expr: &Expr, unresolved_mark: Mark) -> bool {
-    match expr {
-        Expr::Ident(id) if is_unresolved_ident(id, "undefined", unresolved_mark) => true,
-        Expr::Unary(UnaryExpr {
-            op: UnaryOp::Void,
-            arg,
-            ..
-        }) => matches!(&**arg, Expr::Lit(Lit::Num(n)) if n.value == 0.0),
-        _ => false,
-    }
-}
-
-pub fn is_unresolved_ident(id: &Ident, name: &str, unresolved_mark: Mark) -> bool {
-    id.sym.as_ref() == name && id.ctxt.outer() == unresolved_mark
 }

@@ -43,6 +43,7 @@ use super::un_class_call_check::{
     class_call_check_target, constructor_omittable_after_guard_removal,
 };
 use super::RewriteLevel;
+use crate::utils::matchers::{global_member, static_prop_name, MemberForm};
 use crate::utils::paren::strip_parens;
 
 pub struct UnEs6Class {
@@ -138,7 +139,7 @@ impl UnEs6Class {
                                         if matches!(
                                             prop.as_ref(),
                                             swc_core::ecma::ast::Prop::KeyValue(kv)
-                                                if prop_name_atom(&kv.key).as_deref() == Some("value")
+                                                if static_prop_name(&kv.key).as_deref() == Some("value")
                                                     && matches!(
                                                         strip_parens(&kv.value),
                                                         Expr::Fn(f) if f.function.is_async || f.function.is_generator
@@ -2105,7 +2106,7 @@ fn class_has_constructed_method(
         if method.kind != MethodKind::Method {
             return false;
         }
-        let Some(name) = prop_name_atom(&method.key) else {
+        let Some(name) = static_prop_name(&method.key) else {
             return false;
         };
         owners
@@ -3814,7 +3815,7 @@ fn descriptor_value_method_fn(obj: &swc_core::ecma::ast::ObjectLit) -> Option<&F
         let swc_core::ecma::ast::Prop::KeyValue(kv) = prop.as_ref() else {
             return None;
         };
-        let key_name = prop_name_atom(&kv.key)?;
+        let key_name = static_prop_name(&kv.key)?;
         match key_name.as_ref() {
             "value" => match strip_parens(&kv.value) {
                 Expr::Fn(fn_expr) => value_fn = Some(fn_expr),
@@ -3845,14 +3846,6 @@ fn descriptor_value_method_fn(obj: &swc_core::ecma::ast::ObjectLit) -> Option<&F
         value_fn
     } else {
         None
-    }
-}
-
-fn prop_name_atom(prop: &PropName) -> Option<Atom> {
-    match prop {
-        PropName::Ident(ident) => Some(ident.sym.clone()),
-        PropName::Str(str_lit) => Some(str_lit.value.as_str()?.into()),
-        _ => None,
     }
 }
 
@@ -4334,7 +4327,7 @@ fn is_prototype_seal(expr: &Expr, ctor_name: &str, unresolved_mark: Mark) -> boo
     };
     matches!(obj.props.as_slice(), [swc_core::ecma::ast::PropOrSpread::Prop(prop)]
         if matches!(prop.as_ref(), swc_core::ecma::ast::Prop::KeyValue(kv)
-            if prop_name_atom(&kv.key).is_some_and(|name| name.as_ref() == "writable")
+            if static_prop_name(&kv.key).is_some_and(|name| name.as_ref() == "writable")
                 && is_bool_literal(&kv.value, false)))
 }
 
@@ -5469,29 +5462,23 @@ fn is_object_define_property_callee(callee: &Callee, unresolved_mark: Mark) -> b
     let Callee::Expr(expr) = callee else {
         return false;
     };
-    let Expr::Member(m) = strip_parens(expr) else {
-        return false;
-    };
-    let Expr::Ident(obj_id) = m.obj.as_ref() else {
-        return false;
-    };
-    if !is_unresolved_ident(obj_id, "Object", unresolved_mark) {
-        return false;
-    }
-    matches!(&m.prop, MemberProp::Ident(n) if n.sym.as_ref() == "defineProperty")
+    global_member(
+        strip_parens(expr),
+        "Object",
+        "defineProperty",
+        unresolved_mark,
+        MemberForm::DOT,
+    )
 }
 
 fn is_object_create_callee(expr: &Expr, unresolved_mark: Mark) -> bool {
-    let Expr::Member(m) = strip_parens(expr) else {
-        return false;
-    };
-    let Expr::Ident(obj_id) = m.obj.as_ref() else {
-        return false;
-    };
-    if !is_unresolved_ident(obj_id, "Object", unresolved_mark) {
-        return false;
-    }
-    matches!(&m.prop, MemberProp::Ident(n) if n.sym.as_ref() == "create")
+    global_member(
+        strip_parens(expr),
+        "Object",
+        "create",
+        unresolved_mark,
+        MemberForm::DOT,
+    )
 }
 
 /// Check `_super && (Object.setPrototypeOf ? Object.setPrototypeOf(t, _super) : t.__proto__ = _super)`.
@@ -5511,14 +5498,13 @@ fn is_set_prototype_of_chain_expr(expr: &Expr, super_param: &str, unresolved_mar
     let Expr::Cond(cond) = strip_parens(&bin.right) else {
         return false;
     };
-    let Expr::Member(m) = strip_parens(&cond.test) else {
-        return false;
-    };
-    let Expr::Ident(obj_id) = m.obj.as_ref() else {
-        return false;
-    };
-    is_unresolved_ident(obj_id, "Object", unresolved_mark)
-        && matches!(&m.prop, MemberProp::Ident(n) if n.sym.as_ref() == "setPrototypeOf")
+    global_member(
+        strip_parens(&cond.test),
+        "Object",
+        "setPrototypeOf",
+        unresolved_mark,
+        MemberForm::DOT,
+    )
 }
 
 /// Check `if (typeof _super !== "function" && _super !== null) { throw ... }`.

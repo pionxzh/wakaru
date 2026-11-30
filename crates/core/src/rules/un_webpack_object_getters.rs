@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::{static_prop_str, ComputedPropKey};
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
@@ -576,7 +577,7 @@ fn extract_require_d_map_getters(
         };
         let getter = match prop.as_ref() {
             Prop::Method(method) => {
-                let name = prop_name_as_str(&method.key)?;
+                let name = static_prop_str(&method.key, ComputedPropKey::Reject)?;
                 if !seen.insert(name.to_string())
                     || !method.function.params.is_empty()
                     || method.function.is_async
@@ -592,7 +593,7 @@ fn extract_require_d_map_getters(
                 }
             }
             Prop::KeyValue(entry) => {
-                let name = prop_name_as_str(&entry.key)?;
+                let name = static_prop_str(&entry.key, ComputedPropKey::Reject)?;
                 if !seen.insert(name.to_string()) {
                     return None;
                 }
@@ -668,7 +669,7 @@ fn extract_getter_descriptor(key: &PropName, descriptor: &Expr) -> Option<Getter
             return None;
         };
 
-        match prop_name_as_str(&entry.key)? {
+        match static_prop_str(&entry.key, ComputedPropKey::Reject)? {
             "enumerable" => {
                 let Expr::Lit(Lit::Bool(Bool { value: true, .. })) = entry.value.as_ref() else {
                     return None;
@@ -758,12 +759,4 @@ fn is_valid_ident(s: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
-
-fn prop_name_as_str(name: &PropName) -> Option<&str> {
-    match name {
-        PropName::Ident(ident) => Some(ident.sym.as_ref()),
-        PropName::Str(value) => value.value.as_str(),
-        _ => None,
-    }
 }

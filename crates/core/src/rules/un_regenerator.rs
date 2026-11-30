@@ -6,7 +6,7 @@ use swc_core::ecma::ast::{
     ArrayLit, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, AwaitExpr,
     BindingIdent, BlockStmt, CallExpr, Callee, Decl, Expr, ExprOrSpread, ExprStmt, FnDecl, FnExpr,
     ForStmt, Function, FunctionBody, Ident, ImportSpecifier, Lit, MemberExpr, MemberProp, Module,
-    ModuleDecl, ModuleItem, Number, ObjectLit, Param, ParenExpr, Pat, Prop, PropName, PropOrSpread,
+    ModuleDecl, ModuleItem, Number, ObjectLit, Param, ParenExpr, Pat, Prop, PropOrSpread,
     ReturnStmt, SimpleAssignTarget, Stmt, SwitchCase, VarDecl, VarDeclKind, VarDeclarator,
     WhileStmt, YieldExpr,
 };
@@ -38,6 +38,7 @@ use super::un_async_await::{
 };
 
 use crate::js_names::is_likely_generated_alias;
+use crate::utils::matchers::{static_prop_str, ComputedPropKey};
 use crate::utils::paren::strip_parens;
 
 pub struct UnRegenerator<'a> {
@@ -463,10 +464,10 @@ fn object_lit_has_regenerator_runtime_exports(obj: &ObjectLit) -> bool {
             continue;
         };
         let name = match prop.as_ref() {
-            Prop::KeyValue(kv) => prop_name_static(&kv.key),
-            Prop::Method(method) => prop_name_static(&method.key),
-            Prop::Getter(getter) => prop_name_static(&getter.key),
-            Prop::Setter(setter) => prop_name_static(&setter.key),
+            Prop::KeyValue(kv) => static_prop_str(&kv.key, ComputedPropKey::Accept),
+            Prop::Method(method) => static_prop_str(&method.key, ComputedPropKey::Accept),
+            Prop::Getter(getter) => static_prop_str(&getter.key, ComputedPropKey::Accept),
+            Prop::Setter(setter) => static_prop_str(&setter.key, ComputedPropKey::Accept),
             Prop::Shorthand(ident) => Some(ident.sym.as_ref()),
             Prop::Assign(assign) => Some(assign.key.sym.as_ref()),
         };
@@ -477,18 +478,6 @@ fn object_lit_has_regenerator_runtime_exports(obj: &ObjectLit) -> bool {
         }
     }
     has_wrap && has_mark
-}
-
-fn prop_name_static(name: &PropName) -> Option<&str> {
-    match name {
-        PropName::Ident(ident) => Some(ident.sym.as_ref()),
-        PropName::Str(str_lit) => str_lit.value.as_str(),
-        PropName::Computed(computed) => match computed.expr.as_ref() {
-            Expr::Lit(Lit::Str(str_lit)) => str_lit.value.as_str(),
-            _ => None,
-        },
-        PropName::Num(_) | PropName::BigInt(_) => None,
-    }
 }
 
 fn require_source_from_interop_init(expr: &Expr, unresolved_mark: Mark) -> Option<Atom> {

@@ -16,6 +16,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::rules::helper_matcher::{binding_key, var_declarator_binding_key};
+use crate::utils::matchers::{static_prop_str, ComputedPropKey};
 use crate::utils::paren::strip_parens;
 
 use super::ts_spread_array::ts_spread_array_function_matches;
@@ -922,7 +923,7 @@ fn collect_ts_helper_signals(stmts: &[Stmt], descend_into_functions: bool) -> Ts
         }
 
         fn visit_prop_name(&mut self, name: &PropName) {
-            match prop_name_as_str(name) {
+            match static_prop_str(name, ComputedPropKey::Accept) {
                 Some("__esModule") => self.signals.es_module_prop = true,
                 Some("__proto__") => self.signals.proto_prop = true,
                 Some("default") => self.signals.default_prop = true,

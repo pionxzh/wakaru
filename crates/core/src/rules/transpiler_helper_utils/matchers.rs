@@ -11,14 +11,15 @@ use swc_core::common::{Mark, SyntaxContext, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp, BlockStmt, CallExpr,
     Callee, ComputedPropName, Decl, Expr, ForHead, Function, FunctionBody, Ident, IdentName,
-    IfStmt, KeyValueProp, Lit, MemberProp, Module, ModuleItem, Pat, Prop, PropName, PropOrSpread,
-    ReturnStmt, SimpleAssignTarget, Stmt, UnaryOp, VarDeclarator,
+    IfStmt, KeyValueProp, Lit, MemberProp, Module, ModuleItem, Pat, Prop, PropOrSpread, ReturnStmt,
+    SimpleAssignTarget, Stmt, UnaryOp, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::rules::expr_utils::string_lit_value;
 use crate::rules::helper_matcher::{binding_key, member_prop_name, var_declarator_binding_key};
 use crate::rules::match_context::MatchContext;
+use crate::utils::matchers::{static_prop_name, static_prop_str, ComputedPropKey};
 use crate::utils::paren::strip_parens;
 
 use super::*;
@@ -335,7 +336,7 @@ fn is_freeze_define_raw_call(call: &CallExpr, ctx: &MatchContext) -> bool {
         let Prop::KeyValue(raw_prop) = prop.as_ref() else {
             return false;
         };
-        if prop_name_as_str(&raw_prop.key) != Some("raw") {
+        if static_prop_str(&raw_prop.key, ComputedPropKey::Accept) != Some("raw") {
             return false;
         }
         raw_descriptor_freezes_raws(&raw_prop.value, ctx)
@@ -352,7 +353,7 @@ fn raw_descriptor_freezes_raws(expr: &Expr, ctx: &MatchContext) -> bool {
         let Prop::KeyValue(value_prop) = prop.as_ref() else {
             return false;
         };
-        if prop_name_as_str(&value_prop.key) != Some("value") {
+        if static_prop_str(&value_prop.key, ComputedPropKey::Accept) != Some("value") {
             return false;
         }
         let Expr::Call(freeze_call) = strip_parens(&value_prop.value) else {
@@ -497,7 +498,7 @@ fn if_consequent_matches_define_property(stmt: &Stmt, ctx: &MatchContext) -> boo
         let Prop::KeyValue(KeyValueProp { key, value }) = prop.as_ref() else {
             return false;
         };
-        let Some(name) = prop_name_ident(key) else {
+        let Some(name) = static_prop_name(key) else {
             return false;
         };
         match name.as_ref() {
@@ -558,13 +559,6 @@ fn if_alternate_matches_direct_assign(stmt: &Stmt, ctx: &MatchContext) -> bool {
         return false;
     };
     ctx.is_binding(key, "key") && ctx.is_binding(right, "value")
-}
-fn prop_name_ident(key: &PropName) -> Option<Atom> {
-    match key {
-        PropName::Ident(IdentName { sym, .. }) => Some(sym.clone()),
-        PropName::Str(s) => Some(s.value.as_str()?.into()),
-        _ => None,
-    }
 }
 /// Build an equivalent [`Function`] from a single inline callable expression
 /// (`function(...) {...}` or `(...) => {...}`) so the body-shape matchers used

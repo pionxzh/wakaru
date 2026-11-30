@@ -1,4 +1,5 @@
 use crate::collections::HashSet;
+use crate::utils::matchers::{static_member_str, KeyParens};
 use crate::utils::paren::strip_parens;
 use crate::utils::prototype_members::is_prototype_mutating_member_name;
 
@@ -216,7 +217,7 @@ impl UnAssignmentMerging {
         match strip_parens(expr) {
             Expr::Ident(ident) => ident.ctxt == self.unresolved_ctxt && ident.sym == "exports",
             Expr::Member(member) => {
-                static_member_name(&member.prop) == Some("exports")
+                static_member_str(&member.prop, KeyParens::Strip) == Some("exports")
                     && matches!(strip_parens(&member.obj), Expr::Ident(module)
                         if module.ctxt == self.unresolved_ctxt && module.sym == "module")
             }
@@ -297,7 +298,7 @@ fn is_stable_module_export_member(target: &AssignTarget, unresolved_ctxt: Syntax
     if !is_static_member_key(&member.prop) {
         return false;
     }
-    if let Some(name) = static_member_name(&member.prop) {
+    if let Some(name) = static_member_str(&member.prop, KeyParens::Strip) {
         if name == "exports" || is_prototype_mutating_member_name(name) {
             return false;
         }
@@ -305,7 +306,7 @@ fn is_stable_module_export_member(target: &AssignTarget, unresolved_ctxt: Syntax
     let Expr::Member(exports) = strip_parens(&member.obj) else {
         return false;
     };
-    if static_member_name(&exports.prop) != Some("exports") {
+    if static_member_str(&exports.prop, KeyParens::Strip) != Some("exports") {
         return false;
     }
     matches!(strip_parens(&exports.obj), Expr::Ident(module)
@@ -325,17 +326,6 @@ fn is_static_member_key(prop: &MemberProp) -> bool {
             )
         }
         MemberProp::PrivateName(_) => false,
-    }
-}
-
-fn static_member_name(prop: &MemberProp) -> Option<&str> {
-    match prop {
-        MemberProp::Ident(name) => Some(name.sym.as_ref()),
-        MemberProp::Computed(key) => match strip_parens(&key.expr) {
-            Expr::Lit(Lit::Str(name)) => name.value.as_str(),
-            _ => None,
-        },
-        MemberProp::PrivateName(_) => None,
     }
 }
 

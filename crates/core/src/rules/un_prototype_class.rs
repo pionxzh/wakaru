@@ -11,6 +11,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
+use crate::utils::matchers::{static_prop_name, static_prop_str, ComputedPropKey};
 use crate::utils::paren::strip_parens;
 
 use super::callability::CallabilityIndex;
@@ -575,7 +576,7 @@ fn find_candidates(
                 // scope constructs (`new Foo.Inner()`, `Foo.Inner.prototype`)
                 // keeps its assignment in place, after the class
                 // (docs/rewrite-assumptions.md, `class_members_not_constructed`).
-                if prop_name_str(&method_name)
+                if static_prop_str(&method_name, ComputedPropKey::Reject)
                     .is_some_and(|name| callability.member_constructed(binding, is_static, name))
                 {
                     continue;
@@ -923,13 +924,6 @@ fn is_safe_to_relocate(stmt: &Stmt, binding: &BindingKey) -> bool {
     false
 }
 
-fn unwrap_paren(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::Paren(p) => unwrap_paren(&p.expr),
-        _ => expr,
-    }
-}
-
 /// Recognize protobuf.js-style chained inheritance expressions before the fn decl.
 /// This is NOT a standard transpiler pattern — it's specific to protobuf.js codegen:
 ///   `((Foo.prototype = Object.create(Bar.prototype)).constructor = Foo).className = "X"`
@@ -949,7 +943,7 @@ fn extract_chained_inheritance_expr(
     expr: &Expr,
     ctor_binding: &BindingKey,
 ) -> Option<(Box<Expr>, Option<BindingKey>, Option<Atom>)> {
-    let expr = unwrap_paren(expr);
+    let expr = strip_parens(expr);
     let Expr::Assign(assign) = expr else {
         return None;
     };
@@ -969,7 +963,7 @@ fn extract_chained_inheritance_expr(
                 return None;
             };
             let (sc, sn, _) =
-                extract_chained_inheritance_expr(unwrap_paren(lhs.obj.as_ref()), ctor_binding)?;
+                extract_chained_inheritance_expr(strip_parens(lhs.obj.as_ref()), ctor_binding)?;
             Some((sc, sn, Some(Atom::from(s.value.as_str().unwrap_or("")))))
         }
         "constructor" => {
@@ -979,7 +973,7 @@ fn extract_chained_inheritance_expr(
             if binding_key(rhs) != *ctor_binding {
                 return None;
             }
-            extract_chained_inheritance_expr(unwrap_paren(lhs.obj.as_ref()), ctor_binding)
+            extract_chained_inheritance_expr(strip_parens(lhs.obj.as_ref()), ctor_binding)
         }
         "prototype" => {
             let Expr::Ident(obj) = lhs.obj.as_ref() else {
@@ -1164,14 +1158,6 @@ fn get_prototype_method_target(stmt: &Stmt) -> Option<BindingKey> {
     }
 
     Some(binding_key(obj_id))
-}
-
-fn prop_name_str(prop: &PropName) -> Option<&str> {
-    match prop {
-        PropName::Ident(ident) => Some(ident.sym.as_ref()),
-        PropName::Str(str_lit) => str_lit.value.as_str(),
-        _ => None,
-    }
 }
 
 /// Extract a method assignment: `Foo.prototype.method = function() {}` or `Foo.staticMethod = function() {}`.
@@ -1506,7 +1492,7 @@ fn descriptor_value_method_fn(obj: &swc_core::ecma::ast::ObjectLit) -> Option<&F
         let swc_core::ecma::ast::Prop::KeyValue(kv) = prop.as_ref() else {
             return None;
         };
-        let key_name = prop_name_atom(&kv.key)?;
+        let key_name = static_prop_name(&kv.key)?;
         match key_name.as_ref() {
             "value" => match strip_parens(&kv.value) {
                 Expr::Fn(fn_expr) => value_fn = Some(fn_expr),
@@ -1537,14 +1523,6 @@ fn descriptor_value_method_fn(obj: &swc_core::ecma::ast::ObjectLit) -> Option<&F
         value_fn
     } else {
         None
-    }
-}
-
-fn prop_name_atom(prop: &PropName) -> Option<Atom> {
-    match prop {
-        PropName::Ident(ident) => Some(ident.sym.clone()),
-        PropName::Str(str_lit) => Some(str_lit.value.as_str()?.into()),
-        _ => None,
     }
 }
 

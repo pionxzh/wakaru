@@ -41,6 +41,7 @@ use super::decl_utils::fresh_binding_ident;
 use super::eval_utils::module_blocks_global_reference;
 use crate::facts::{ModuleFacts, ModuleFactsMap};
 use crate::provider_interface::{ProviderInterface, RequiredValueImport};
+use crate::utils::matchers::global_ident;
 use crate::utils::paren::strip_parens;
 
 /// What the loader of a lazy load returns.
@@ -161,12 +162,7 @@ fn global_member_call<'a>(
     else {
         return None;
     };
-    is_global(obj, object, unresolved_mark).then(|| prop.sym.as_ref())
-}
-
-fn is_global(expr: &Expr, name: &str, unresolved_mark: Mark) -> bool {
-    matches!(strip_parens(expr), Expr::Ident(ident)
-        if ident.sym == name && ident.ctxt.outer() == unresolved_mark)
+    global_ident(obj, object, unresolved_mark).then(|| prop.sym.as_ref())
 }
 
 /// The specifier and loader kind of a `.then` callback that loads a module.
@@ -210,7 +206,7 @@ fn called_loader(call: &CallExpr, unresolved_mark: Mark) -> Option<(&Str, LazyLo
     let Callee::Expr(callee) = &call.callee else {
         return None;
     };
-    if is_global(callee, "require", unresolved_mark) {
+    if global_ident(callee, "require", unresolved_mark) {
         let [specifier] = call.args.as_slice() else {
             return None;
         };
@@ -244,12 +240,12 @@ fn bound_loader(call: &CallExpr, unresolved_mark: Mark) -> Option<(&Str, LazyLoa
     }
     let this_arg = call.args.first()?;
     if this_arg.spread.is_some()
-        || !(is_global(&this_arg.expr, "require", unresolved_mark)
+        || !(global_ident(&this_arg.expr, "require", unresolved_mark)
             || matches!(strip_parens(&this_arg.expr), Expr::Lit(Lit::Null(_))))
     {
         return None;
     }
-    if is_global(target, "require", unresolved_mark) {
+    if global_ident(target, "require", unresolved_mark) {
         let [_, specifier] = call.args.as_slice() else {
             return None;
         };
@@ -263,7 +259,7 @@ fn bound_loader(call: &CallExpr, unresolved_mark: Mark) -> Option<(&Str, LazyLoa
     else {
         return None;
     };
-    if t.sym != "t" || !is_global(obj, "require", unresolved_mark) {
+    if t.sym != "t" || !global_ident(obj, "require", unresolved_mark) {
         return None;
     }
     let [_, specifier, mode] = call.args.as_slice() else {
@@ -432,7 +428,9 @@ impl Visit for RuntimeMemberFinder {
                             obj,
                             prop: MemberProp::Ident(t),
                             ..
-                        }) if t.sym == "t" && is_global(obj, "require", self.unresolved_mark) => {
+                        }) if t.sym == "t"
+                            && global_ident(obj, "require", self.unresolved_mark) =>
+                        {
                             Some("t")
                         }
                         _ => None,

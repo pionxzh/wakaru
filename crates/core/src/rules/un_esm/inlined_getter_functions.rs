@@ -27,6 +27,7 @@ use swc_core::ecma::ast::{ArrayLit, FnDecl, FnExpr, UpdateExpr};
 
 use super::export_storage::identifier_base;
 use super::*;
+use crate::utils::matchers::global_member_of;
 
 /// Move each function expression returned by an arrow getter of a top-level
 /// `require.d(exports, …)` call into a function declaration before the call,
@@ -120,7 +121,13 @@ fn exports_only_runtime_target(module: &Module, unresolved_mark: Mark) -> bool {
             }
         }
         fn visit_member_expr(&mut self, member: &MemberExpr) {
-            if is_unresolved_member_expr_of(member, "module", "exports", self.unresolved_mark) {
+            if global_member_of(
+                member,
+                "module",
+                "exports",
+                self.unresolved_mark,
+                MemberForm::ANY,
+            ) {
                 self.module_exports = true;
             }
             member.visit_children_with(self);
@@ -155,17 +162,6 @@ fn exports_only_runtime_target(module: &Module, unresolved_mark: Mark) -> bool {
         })
         .count();
     !counter.module_exports && counter.exports == targets
-}
-
-fn is_unresolved_member_expr_of(
-    member: &MemberExpr,
-    object: &str,
-    property: &str,
-    unresolved_mark: Mark,
-) -> bool {
-    matches!(strip_parens(&member.obj), Expr::Ident(id)
-        if is_unresolved_ident(id, object, unresolved_mark))
-        && static_member_name(&member.prop).is_some_and(|name| name == property)
 }
 
 /// Whether an argument after the target holds an inlined function getter, in

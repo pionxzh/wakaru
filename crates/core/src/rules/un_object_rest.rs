@@ -15,6 +15,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::facts::{ModuleFactsMap, TypeScriptHelperKind};
+use crate::utils::matchers::static_prop_name;
 use crate::utils::paren::strip_parens;
 
 use super::cross_module_helper_refs::{
@@ -3066,7 +3067,7 @@ fn try_match_preceding_detailed(
                                         }
                                     }
                                     ObjectPatProp::KeyValue(kv) => {
-                                        let key = prop_name_atom(&kv.key)?;
+                                        let key = static_prop_name(&kv.key)?;
                                         if excluded_keys.contains(&key) {
                                             if let Pat::Ident(bi) = kv.value.as_ref() {
                                                 pairs.push((
@@ -3673,14 +3674,6 @@ fn member_prop_atom(prop: &MemberProp) -> Option<Atom> {
                 None
             }
         }
-        _ => None,
-    }
-}
-
-fn prop_name_atom(key: &PropName) -> Option<Atom> {
-    match key {
-        PropName::Ident(id) => Some(id.sym.clone()),
-        PropName::Str(s) => s.value.as_str().map(Atom::from),
         _ => None,
     }
 }

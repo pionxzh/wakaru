@@ -1,3 +1,4 @@
+use crate::utils::matchers::{global_member, global_method_call, MemberForm};
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Expr, ExprStmt, IdentName, Lit,
@@ -82,20 +83,7 @@ pub(crate) fn is_esmodule_expr(expr: &Expr, unresolved_mark: Mark) -> bool {
 /// Checks for `Object.defineProperty(exports, '__esModule', { value: true })`
 /// or `Object.defineProperty(module.exports, '__esModule', { value: true })`
 fn is_define_property_call(call: &CallExpr, unresolved_mark: Mark) -> bool {
-    // Must be a member call: Object.defineProperty
-    let Callee::Expr(callee_expr) = &call.callee else {
-        return false;
-    };
-    let Expr::Member(MemberExpr { obj, prop, .. }) = &**callee_expr else {
-        return false;
-    };
-    if !matches!(
-        &**obj,
-        Expr::Ident(id) if &*id.sym == "Object" && id.ctxt.outer() == unresolved_mark
-    ) {
-        return false;
-    }
-    if !matches!(prop, MemberProp::Ident(IdentName { sym, .. }) if &**sym == "defineProperty") {
+    if !is_object_method_call(call, "defineProperty", unresolved_mark) {
         return false;
     }
 
@@ -122,21 +110,18 @@ fn is_define_property_call(call: &CallExpr, unresolved_mark: Mark) -> bool {
 
 /// The callee `Object.<method>` with the global `Object`.
 fn is_object_method_call(call: &CallExpr, method: &str, unresolved_mark: Mark) -> bool {
-    let Callee::Expr(callee_expr) = &call.callee else {
-        return false;
-    };
-    let Expr::Member(MemberExpr { obj, prop, .. }) = &**callee_expr else {
-        return false;
-    };
-    matches!(&**obj, Expr::Ident(id) if &*id.sym == "Object" && id.ctxt.outer() == unresolved_mark)
-        && matches!(prop, MemberProp::Ident(IdentName { sym, .. }) if &**sym == method)
+    global_method_call(call, "Object", method, unresolved_mark, MemberForm::DOT).is_some()
 }
 
 /// `Symbol.toStringTag` with the global `Symbol`.
 fn is_to_string_tag(expr: &Expr, unresolved_mark: Mark) -> bool {
-    matches!(expr, Expr::Member(MemberExpr { obj, prop, .. })
-        if matches!(&**obj, Expr::Ident(id) if &*id.sym == "Symbol" && id.ctxt.outer() == unresolved_mark)
-            && matches!(prop, MemberProp::Ident(IdentName { sym, .. }) if &**sym == "toStringTag"))
+    global_member(
+        expr,
+        "Symbol",
+        "toStringTag",
+        unresolved_mark,
+        MemberForm::DOT,
+    )
 }
 
 /// The descriptor `{ value: <expected> }` with no other property.

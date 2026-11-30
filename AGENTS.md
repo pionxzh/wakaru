@@ -228,7 +228,9 @@ if id.ctxt.outer() != self.unresolved_mark {
 ```
 
 Visitors that recognize globals must take `unresolved_mark: Mark` and gate on
-it. For a local helper, parameter, or alias, match its resolved binding ID
+it. The leaf predicates in `crates/core/src/utils/matchers.rs` (`global_ident`,
+`global_member`, `global_method_call`, `is_undefined_value`, static member and
+key names) do this; use them instead of writing a local copy. For a local helper, parameter, or alias, match its resolved binding ID
 `(sym, ctxt)` instead; local bindings do not carry `unresolved_mark`.
 Inserting or renaming a binding also needs emitted-name collision checks:
 `SyntaxContext` alone does not prevent capture in printed JavaScript.

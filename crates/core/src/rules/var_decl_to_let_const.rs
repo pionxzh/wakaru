@@ -4,15 +4,16 @@ use swc_core::atoms::Atom;
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignTarget, BlockStmt, CatchClause, Class, Decl, ExportSpecifier,
-    Expr, ForHead, ForInStmt, ForOfStmt, ForStmt, Function, Ident, Lit, MemberProp, Module,
-    ModuleDecl, ModuleExportName, ModuleItem, Pat, SimpleAssignTarget, Stmt, SwitchStmt,
-    UpdateExpr, VarDecl, VarDeclKind, VarDeclOrExpr, VarDeclarator, WithStmt,
+    Expr, ForHead, ForInStmt, ForOfStmt, ForStmt, Function, Ident, Module, ModuleDecl,
+    ModuleExportName, ModuleItem, Pat, SimpleAssignTarget, Stmt, SwitchStmt, UpdateExpr, VarDecl,
+    VarDeclKind, VarDeclOrExpr, VarDeclarator, WithStmt,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::decl_utils::BindingId;
 use super::expr_utils::is_unresolved_undefined;
 use crate::analysis::write_before_read::{for_head_written_before_read, written_before_read};
+use crate::utils::matchers::{static_member_str, KeyParens};
 use crate::utils::paren::strip_parens;
 
 use super::eval_utils::{js_source_mentions_binding, DirectEvalAnalyzer};
@@ -1440,7 +1441,7 @@ impl Visit for GlobalVarObserver<'_> {
 
     fn visit_member_expr(&mut self, member: &swc_core::ecma::ast::MemberExpr) {
         if self.is_global_object_expr(member.obj.as_ref()) {
-            if let Some(name) = static_member_prop_name(&member.prop) {
+            if let Some(name) = static_member_str(&member.prop, KeyParens::Strip).map(Atom::from) {
                 self.mark_name(&name);
             }
         }
@@ -1471,17 +1472,6 @@ impl GlobalVarObserver<'_> {
             Expr::This(_) if self.function_depth == 0 => true,
             _ => false,
         }
-    }
-}
-
-fn static_member_prop_name(prop: &MemberProp) -> Option<Atom> {
-    match prop {
-        MemberProp::Ident(id) => Some(id.sym.clone()),
-        MemberProp::Computed(computed) => match strip_parens(&computed.expr) {
-            Expr::Lit(Lit::Str(s)) => s.value.as_str().map(Atom::from),
-            _ => None,
-        },
-        MemberProp::PrivateName(_) => None,
     }
 }
 

@@ -13,6 +13,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::js_names::{is_likely_generated_alias, is_stable_builtin_alias_root};
+use crate::utils::matchers::static_prop_name;
 use crate::utils::paren::{strip_parens, strip_parens_mut};
 
 use super::builtin_aliases::{
@@ -1914,7 +1915,7 @@ fn collect_use_state_bindings(module: &Module) -> HashSet<BindingKey> {
                     }
                 }
                 ObjectPatProp::KeyValue(key_value) => {
-                    if prop_name_atom(&key_value.key).as_deref() == Some("useState") {
+                    if static_prop_name(&key_value.key).as_deref() == Some("useState") {
                         if let Some(binding) = direct_binding_ident_from_pat(&key_value.value) {
                             self.bindings
                                 .insert((binding.id.sym.clone(), binding.id.ctxt));
@@ -1940,14 +1941,6 @@ fn import_name_atom(name: &ModuleExportName) -> Atom {
     match name {
         ModuleExportName::Ident(ident) => ident.sym.clone(),
         ModuleExportName::Str(value) => value.value.as_str().unwrap_or_default().into(),
-    }
-}
-
-fn prop_name_atom(prop: &PropName) -> Option<Atom> {
-    match prop {
-        PropName::Ident(ident) => Some(ident.sym.clone()),
-        PropName::Str(value) => Some(value.value.as_str()?.into()),
-        _ => None,
     }
 }
 

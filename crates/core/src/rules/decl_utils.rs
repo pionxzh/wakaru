@@ -4,12 +4,12 @@ use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Span, SyntaxContext, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, AssignTarget, BindingIdent, Decl, Expr, ForHead, Function, FunctionBody, Id, Ident,
-    Lit, MethodKind, ObjectLit, Param, Pat, Prop, PropName, PropOrSpread, Stmt, VarDecl,
-    VarDeclKind,
+    Lit, MethodKind, ObjectLit, Param, Pat, Prop, PropOrSpread, Stmt, VarDecl, VarDeclKind,
 };
 use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitWith};
 
+use crate::utils::matchers::static_prop_name;
 use crate::utils::paren::strip_parens;
 
 pub(crate) use crate::analysis::{binding_id, ident_matches_binding, BindingId};
@@ -216,14 +216,6 @@ pub(crate) fn class_accessor_descriptor_attributes(
     } else {
         ClassAccessorDescriptorAttributes::ClassCompatible
     })
-}
-
-fn static_prop_name(name: &PropName) -> Option<Atom> {
-    match name {
-        PropName::Ident(ident) => Some(ident.sym.clone()),
-        PropName::Str(string) => Some(string.value.as_str()?.into()),
-        _ => None,
-    }
 }
 
 fn dummy_setter_param_name(function: &Function) -> Atom {

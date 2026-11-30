@@ -29,7 +29,9 @@ use crate::kept_require;
 use crate::module_path::resolve_relative_specifier;
 use crate::provider_namespace_repair::run_provider_namespace_repair;
 use crate::require_edges::{declarator_require_calls, tag_declarator_imports, ImportTags};
-use crate::utils::member::static_member_name;
+use crate::utils::matchers::{
+    global_member, is_undefined_value, is_unresolved_ident, static_member_name, MemberForm, VoidArg,
+};
 use crate::utils::paren::strip_parens;
 use crate::utils::prototype_members::is_prototype_mutating_member_name;
 
@@ -3789,17 +3791,21 @@ fn is_module_exports_member(member: &MemberExpr, unresolved_mark: Mark) -> bool 
         && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "exports")
 }
 
+/// `object.property` on the free global `object`, the member read through
+/// parentheses but its object not.
 fn is_unresolved_member_expr(
     expr: &Expr,
     object: &str,
     property: &str,
     unresolved_mark: Mark,
 ) -> bool {
-    let Expr::Member(member) = strip_parens(expr) else {
-        return false;
-    };
-    matches!(member.obj.as_ref(), Expr::Ident(id) if is_unresolved_ident(id, object, unresolved_mark))
-        && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym.as_ref() == property)
+    global_member(
+        strip_parens(expr),
+        object,
+        property,
+        unresolved_mark,
+        MemberForm::DOT,
+    )
 }
 
 fn is_member_expr(expr: &Expr, object: &str, property: &str) -> bool {
@@ -7211,13 +7217,7 @@ fn is_ident_prop(prop: &MemberProp) -> Option<Atom> {
 /// Check if expr is `void <literal>` or `undefined`. `void f()` still calls
 /// `f`, so it is not a placeholder.
 fn is_void_or_undefined(expr: &Expr, unresolved_mark: Mark) -> bool {
-    match expr {
-        Expr::Unary(unary) if unary.op == UnaryOp::Void => {
-            matches!(strip_parens(&unary.arg), Expr::Lit(_))
-        }
-        Expr::Ident(id) if is_undefined_ident(id, unresolved_mark) => true,
-        _ => false,
-    }
+    is_undefined_value(expr, unresolved_mark, VoidArg::Literal)
 }
 
 /// Check if expr is `module.exports`
@@ -7390,10 +7390,6 @@ fn extract_define_property_getter_expr(expr: &Expr) -> Option<Box<Expr>> {
     }
 
     has_enumerable_true.then_some(getter_expr).flatten()
-}
-
-fn is_unresolved_ident(id: &Ident, name: &str, unresolved_mark: Mark) -> bool {
-    id.sym.as_ref() == name && id.ctxt.outer() == unresolved_mark
 }
 
 fn is_undefined_ident(id: &Ident, unresolved_mark: Mark) -> bool {

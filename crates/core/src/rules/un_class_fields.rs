@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::{global_member, static_prop_str, ComputedPropKey, MemberForm};
 
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, SyntaxContext, DUMMY_SP};
@@ -328,7 +329,7 @@ impl VisitMut for UnClassFields {
             let ClassMember::Method(method) = member else {
                 continue;
             };
-            let Some(name) = prop_name_str(&method.key) else {
+            let Some(name) = static_prop_str(&method.key, ComputedPropKey::Reject) else {
                 continue;
             };
             if !name.starts_with("__init") {
@@ -389,10 +390,10 @@ impl VisitMut for UnClassFields {
                 if method.is_static {
                     return true;
                 }
-                let Some(name) = prop_name_str(&method.key) else {
+                let Some(name) = static_prop_str(&method.key, ComputedPropKey::Reject) else {
                     return true;
                 };
-                if inlined_names.contains(&Atom::from(name.as_str())) {
+                if inlined_names.contains(&Atom::from(name)) {
                     return false; // remove
                 }
                 true
@@ -438,14 +439,6 @@ impl UnClassFields {
         // Classes in class declarations have their name set by the parent node,
         // not on the Class itself. We'll match by checking the prototype call pattern.
         None // Will match any class name in extract_prototype_init_call
-    }
-}
-
-fn prop_name_str(key: &swc_core::ecma::ast::PropName) -> Option<String> {
-    match key {
-        swc_core::ecma::ast::PropName::Ident(id) => Some(id.sym.to_string()),
-        swc_core::ecma::ast::PropName::Str(s) => s.value.as_str().map(|s| s.to_string()),
-        _ => None,
     }
 }
 
@@ -2353,7 +2346,7 @@ fn private_field_descriptor_value(expr: &Expr) -> Option<Box<Expr>> {
         else {
             return None;
         };
-        match prop_name_str(key).as_deref() {
+        match static_prop_str(key, ComputedPropKey::Reject) {
             Some("writable") if !writable && is_true_literal(prop_value) => writable = true,
             Some("value") if value.is_none() => value = Some(prop_value.clone()),
             _ => return None,
@@ -2730,7 +2723,7 @@ impl AssignableKeys {
             if method.is_static || method.kind == swc_core::ecma::ast::MethodKind::Method {
                 continue;
             }
-            match prop_name_str(&method.key) {
+            match static_prop_str(&method.key, ComputedPropKey::Reject) {
                 Some(name) => {
                     keys.accessors.insert(Atom::from(name));
                 }
@@ -2949,15 +2942,13 @@ fn is_object_define_property_callee(callee: &Callee, unresolved_mark: Mark) -> b
     let Callee::Expr(callee) = callee else {
         return false;
     };
-    let Expr::Member(member) = callee.as_ref() else {
-        return false;
-    };
-    let Expr::Ident(obj) = member.obj.as_ref() else {
-        return false;
-    };
-    obj.sym.as_ref() == "Object"
-        && obj.ctxt.outer() == unresolved_mark
-        && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym.as_ref() == "defineProperty")
+    global_member(
+        callee,
+        "Object",
+        "defineProperty",
+        unresolved_mark,
+        MemberForm::DOT,
+    )
 }
 
 fn extract_class_field_descriptor_value(descriptor: &Expr) -> Option<Box<Expr>> {
@@ -2980,8 +2971,8 @@ fn extract_class_field_descriptor_value(descriptor: &Expr) -> Option<Box<Expr>> 
         else {
             return None;
         };
-        let name = prop_name_str(key)?;
-        match name.as_str() {
+        let name = static_prop_str(key, ComputedPropKey::Reject)?;
+        match name {
             "value" => value = Some(prop_value.clone()),
             "enumerable" => {
                 if !is_true_literal(prop_value) {

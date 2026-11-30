@@ -93,6 +93,7 @@ use crate::require_edges::{
 use crate::rules::expr_utils::is_unresolved_ident;
 use crate::rules::transpiler_helper_utils::TranspilerHelperKind;
 use crate::rules::un_esmodule_flag::is_esmodule_expr;
+use crate::utils::matchers::{global_member_of, MemberForm};
 use crate::utils::paren::strip_parens;
 
 /// One module's input to the plan.
@@ -452,7 +453,13 @@ pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Op
                             allowed_writes.insert(assign as *const AssignExpr);
                         }
                     }
-                } else if is_unresolved_ident_member(target, "module", "exports", unresolved_mark) {
+                } else if global_member_of(
+                    target,
+                    "module",
+                    "exports",
+                    unresolved_mark,
+                    MemberForm::DOT_THROUGH_PARENS,
+                ) {
                     assignment_at = Some(at);
                 }
             }
@@ -488,22 +495,10 @@ pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Op
     Some(names)
 }
 
-/// `object.property` with the free `object`.
-fn is_unresolved_ident_member(
-    member: &MemberExpr,
-    object: &str,
-    property: &str,
-    unresolved_mark: Mark,
-) -> bool {
-    matches!(strip_parens(&member.obj), Expr::Ident(ident)
-        if is_unresolved_ident(ident, object, unresolved_mark))
-        && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == property)
-}
-
 /// `module.exports` with the free `module`.
 fn is_module_exports(expr: &Expr, unresolved_mark: Mark) -> bool {
     matches!(strip_parens(expr), Expr::Member(member)
-        if is_unresolved_ident_member(member, "module", "exports", unresolved_mark))
+        if global_member_of(member, "module", "exports", unresolved_mark, MemberForm::DOT_THROUGH_PARENS))
 }
 
 /// `module.exports`, or a member chain on it.
@@ -570,8 +565,13 @@ impl ReadOnlySurface<'_> {
 impl Visit for ReadOnlySurface<'_> {
     fn visit_assign_expr(&mut self, assign: &AssignExpr) {
         if let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left {
-            let whole =
-                is_unresolved_ident_member(target, "module", "exports", self.unresolved_mark);
+            let whole = global_member_of(
+                target,
+                "module",
+                "exports",
+                self.unresolved_mark,
+                MemberForm::DOT_THROUGH_PARENS,
+            );
             if whole
                 && (is_rooted_at_require(&assign.right, self.unresolved_mark)
                     || is_rooted_at_module_exports(&assign.right, self.unresolved_mark))
