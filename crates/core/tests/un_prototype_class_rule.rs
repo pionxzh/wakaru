@@ -2222,3 +2222,42 @@ function make(Parent) {
     let output = apply_with_mark(input);
     assert!(output.contains("class Child extends Parent"), "{output}");
 }
+
+#[test]
+fn pipeline_keeps_define_property_on_an_imported_object() {
+    // The registry entry must hand the rule its unresolved mark; without it
+    // the rule falls back to matching `Object` by name.
+    let input = r#"
+import { Object } from "lib";
+function Foo(val) { this._val = val; }
+Foo.prototype.read = function() { return this._val; };
+Object.defineProperty(Foo.prototype, "value", {
+    enumerable: false,
+    configurable: true,
+    get: function() { return this._val; }
+});
+export { Foo };
+"#;
+    let output = render(input);
+    assert!(
+        output.contains("Object.defineProperty(Foo.prototype"),
+        "{output}"
+    );
+    assert!(!output.contains("get value()"), "{output}");
+}
+
+#[test]
+fn pipeline_turns_define_property_on_the_global_object_into_an_accessor() {
+    let input = r#"
+function Foo(val) { this._val = val; }
+Foo.prototype.read = function() { return this._val; };
+Object.defineProperty(Foo.prototype, "value", {
+    enumerable: false,
+    configurable: true,
+    get: function() { return this._val; }
+});
+export { Foo };
+"#;
+    let output = render(input);
+    assert!(output.contains("get value()"), "{output}");
+}

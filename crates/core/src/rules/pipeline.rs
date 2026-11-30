@@ -592,7 +592,8 @@ fn run_un_prototype_class(module: &mut Module, ctx: RuleRunContext<'_>) {
         .into_keys()
         .collect();
     let mut rule = UnPrototypeClass::with_pins(pin_exports)
-        .with_class_call_check_helpers(class_call_check_helpers);
+        .with_class_call_check_helpers(class_call_check_helpers)
+        .with_unresolved_mark(ctx.unresolved_mark);
     module.visit_mut_with(&mut rule);
     // VarDeclToLetConst has to run first (nested candidates must already be
     // `const`), and it keeps a `var` that a hoisted function declaration
