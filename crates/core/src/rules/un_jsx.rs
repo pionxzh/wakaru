@@ -10,9 +10,9 @@ use swc_core::ecma::ast::{
     JSXClosingFragment, JSXElement, JSXElementChild, JSXElementName, JSXExpr, JSXExprContainer,
     JSXFragment, JSXMemberExpr, JSXNamespacedName, JSXObject, JSXOpeningElement,
     JSXOpeningFragment, JSXSpreadChild, JSXText, KeyValueProp, Lit, MemberExpr, MemberProp, Module,
-    ModuleDecl, ModuleExportName, ModuleItem, NewExpr, Number, ObjectLit, OptCall, Param, Pat,
-    Prop, PropName, PropOrSpread, ReturnStmt, SpreadElement, Stmt, Str, TaggedTpl, VarDecl,
-    VarDeclKind, VarDeclarator,
+    ModuleDecl, ModuleExportName, ModuleItem, NewExpr, ObjectLit, OptCall, Param, Pat, Prop,
+    PropName, PropOrSpread, ReturnStmt, SpreadElement, Stmt, Str, TaggedTpl, VarDecl, VarDeclKind,
+    VarDeclarator,
 };
 use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
@@ -21,7 +21,7 @@ use crate::analysis::binding_uses::BindingUseIndex;
 use crate::js_names::to_valid_identifier_name;
 
 use super::decl_utils::{fresh_binding_ident, BindingId};
-use super::expr_utils::{as_string_lit, string_lit_value};
+use super::expr_utils::{as_string_lit, is_unresolved_undefined, string_lit_value};
 use super::rename_utils::{
     collect_exported_binding_ids_from_items, rename_bindings, starts_with_lowercase, BindingRename,
 };
@@ -249,7 +249,9 @@ impl UnJsx {
 
             if call.args.len() >= 3 {
                 let key_arg = &call.args[2];
-                if key_arg.spread.is_none() && !is_undefined_expr(&key_arg.expr) {
+                if key_arg.spread.is_none()
+                    && !is_unresolved_undefined(&key_arg.expr, self.unresolved_mark)
+                {
                     attrs.insert(
                         0,
                         JSXAttrOrSpread::JSXAttr(JSXAttr {
@@ -583,7 +585,7 @@ impl UnJsx {
             Expr::JSXFragment(fragment) => Some(JSXElementChild::JSXFragment(fragment.clone())),
             Expr::Lit(Lit::Null(_)) => None,
             Expr::Lit(Lit::Bool(_)) => None,
-            e if is_undefined_expr_boxed(e) => None,
+            e if is_unresolved_undefined(e, self.unresolved_mark) => None,
             Expr::Lit(Lit::Str(s)) => string_child(s),
             _ => Some(JSXElementChild::JSXExprContainer(JSXExprContainer {
                 span: DUMMY_SP,
@@ -1784,23 +1786,6 @@ fn string_child(value: &Str) -> Option<JSXElementChild> {
         value: text.clone().into(),
         raw: text.into(),
     }))
-}
-
-fn is_undefined_expr(expr: &Box<Expr>) -> bool {
-    is_undefined_expr_boxed(expr.as_ref())
-}
-
-fn is_undefined_expr_boxed(expr: &Expr) -> bool {
-    matches!(expr, Expr::Ident(ident) if ident.sym == *"undefined")
-        || matches!(
-            expr,
-            Expr::Unary(unary)
-                if unary.op == swc_core::ecma::ast::UnaryOp::Void
-                    && matches!(
-                        unary.arg.as_ref(),
-                        Expr::Lit(Lit::Num(Number { value, .. })) if (*value - 0.0).abs() < f64::EPSILON
-                    )
-        )
 }
 
 fn extract_children_attr(attrs: &mut Vec<JSXAttrOrSpread>) -> Option<JSXAttrValue> {

@@ -1100,3 +1100,29 @@ use(c);
 
     assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), input);
 }
+
+#[test]
+fn global_undefined_key_and_child_are_dropped() {
+    let input = r#"
+const Foo = () => _jsx("p", { children: undefined }, undefined);
+"#;
+    let expected = r#"
+const Foo = () => <p />;
+"#;
+
+    assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), expected);
+}
+
+#[test]
+fn local_undefined_binding_keeps_key_and_child() {
+    // `undefined` here is a parameter holding any value, so the key and the
+    // child it passes are real and must stay.
+    let input = r#"
+const Foo = (undefined) => _jsx("p", { children: undefined }, undefined);
+"#;
+    let expected = r#"
+const Foo = (undefined) => <p key={undefined}>{undefined}</p>;
+"#;
+
+    assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), expected);
+}
