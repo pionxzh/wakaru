@@ -15,6 +15,7 @@ use super::eval_utils::{
     EvalCallSource,
 };
 use super::helper_matcher::BindingKey;
+use super::rename_utils::module_declares_binding_named;
 use crate::utils::paren::strip_parens;
 
 pub struct DeadDecls {
@@ -107,7 +108,7 @@ pub struct DeadUninitializedDecls;
 
 impl VisitMut for DeadUninitializedDecls {
     fn visit_mut_module(&mut self, module: &mut Module) {
-        if module_has_with_stmt(module) {
+        if module_has_with_stmt(module) || undefined_may_be_local(module) {
             return;
         }
         let facts = collect_binding_facts(module);
@@ -133,7 +134,7 @@ pub(crate) fn remove_consumed_uninitialized_decls(
     module: &mut Module,
     consumed: &HashSet<BindingId>,
 ) {
-    if consumed.is_empty() || module_has_with_stmt(module) {
+    if consumed.is_empty() || module_has_with_stmt(module) || undefined_may_be_local(module) {
         return;
     }
 
@@ -639,6 +640,16 @@ fn strip_unused_uninitialized_declarators(var_decl: &mut VarDecl, dead: &HashSet
     });
 }
 
+/// A binding named `undefined` makes an `undefined` read a local one,
+/// which [`is_undefined_initializer`] cannot tell apart by name: the module
+/// is skipped, the same module-wide rule as for other spelled globals
+/// (docs/architecture.md).
+fn undefined_may_be_local(module: &Module) -> bool {
+    module_declares_binding_named(module, "undefined")
+}
+
+/// `undefined` or `void <number>`. Matched by name: callers skip a module
+/// that binds `undefined` ([`undefined_may_be_local`]).
 fn is_undefined_initializer(expr: &Expr) -> bool {
     matches!(strip_parens(expr), Expr::Ident(id) if id.sym.as_ref() == "undefined")
         || matches!(

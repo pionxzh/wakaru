@@ -73,6 +73,20 @@ function load_user(app_id) {
 }
 
 #[test]
+fn local_binding_named_undefined_keeps_its_reader() {
+    // `undefined` here is the `let` below, read in its temporal dead zone:
+    // the declaration throws, so removing it changes behavior.
+    let input = r#"
+function load_user(app_id) {
+  const data = undefined;
+  let undefined = 1;
+  return app_id + undefined;
+}
+"#;
+    assert_eq_normalized(&render_default(input), input.trim());
+}
+
+#[test]
 fn top_level_undefined_initializer_is_kept() {
     let input = r#"
 const data = undefined;
