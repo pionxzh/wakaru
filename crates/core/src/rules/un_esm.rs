@@ -3058,7 +3058,7 @@ fn extract_webpack_export_getter_iife(
         return None;
     };
     let (target_param, map_param) = extract_two_ident_params(arrow)?;
-    if !is_webpack_export_getter_loop(arrow, &target_param, &map_param) {
+    if !is_webpack_export_getter_loop(arrow, &target_param, &map_param, unresolved_mark) {
         return None;
     }
 
@@ -3091,6 +3091,7 @@ fn is_webpack_export_getter_loop(
     arrow: &ArrowExpr,
     target_param: &Ident,
     map_param: &Ident,
+    unresolved_mark: Mark,
 ) -> bool {
     let ArrowFunctionBody::FunctionBody(block) = arrow.body.as_ref() else {
         return false;
@@ -3123,7 +3124,7 @@ fn is_webpack_export_getter_loop(
     let Expr::Call(call) = expr.as_ref() else {
         return false;
     };
-    is_object_define_property_call(call, target_param, &loop_ident, map_param)
+    is_object_define_property_call(call, target_param, &loop_ident, map_param, unresolved_mark)
 }
 
 fn extract_for_in_ident(left: &ForHead) -> Option<Ident> {
@@ -3156,11 +3157,18 @@ fn is_object_define_property_call(
     target_param: &Ident,
     loop_ident: &Ident,
     map_param: &Ident,
+    unresolved_mark: Mark,
 ) -> bool {
     let Callee::Expr(callee_expr) = &call.callee else {
         return false;
     };
-    if !is_member_expr(callee_expr.as_ref(), "Object", "defineProperty") || call.args.len() != 3 {
+    if !is_unresolved_member_expr(
+        callee_expr.as_ref(),
+        "Object",
+        "defineProperty",
+        unresolved_mark,
+    ) || call.args.len() != 3
+    {
         return false;
     }
     if !matches!(call.args[0].expr.as_ref(), Expr::Ident(id) if same_ident(id, target_param)) {
@@ -3806,14 +3814,6 @@ fn is_unresolved_member_expr(
         unresolved_mark,
         MemberForm::DOT,
     )
-}
-
-fn is_member_expr(expr: &Expr, object: &str, property: &str) -> bool {
-    let Expr::Member(member) = strip_parens(expr) else {
-        return false;
-    };
-    matches!(member.obj.as_ref(), Expr::Ident(id) if id.sym.as_ref() == object)
-        && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym.as_ref() == property)
 }
 
 fn is_map_lookup(expr: &Expr, map_param: &Ident, loop_ident: &Ident) -> bool {

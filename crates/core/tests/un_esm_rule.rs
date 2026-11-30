@@ -8641,3 +8641,24 @@ module.exports = (a = (i = c = require("./core.js")).base, o = a.Words, i.Hash);
     let i = output.find("i = ").expect("i assigned");
     assert!(c < i, "{output}");
 }
+
+#[test]
+fn webpack_getter_loop_needs_the_global_object() {
+    let render = |source: &str| {
+        common::render_rule(source, |mark| {
+            wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+        })
+    };
+    let global = render(&format!(
+        "{GETTER_LOOP_IIFE}(exports, {{ Foo() {{ return A; }} }}); let A = 1;"
+    ));
+    assert!(global.contains("export { A as Foo }"), "{global}");
+
+    // A module binding named `Object` is not the global, so the loop is not
+    // webpack's getter definition and nothing becomes an export.
+    let local = render(&format!(
+        "import {{ Object }} from \"lib\";\n{GETTER_LOOP_IIFE}(exports, {{ Foo() {{ return A; }} }}); let A = 1;"
+    ));
+    assert!(!local.contains("export {"), "{local}");
+    assert!(local.contains("Object.defineProperty"), "{local}");
+}
