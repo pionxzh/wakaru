@@ -6338,3 +6338,67 @@ fn exported_factory_that_only_other_chunks_call_splits_with_its_runtime() {
         alone.warnings
     );
 }
+
+#[test]
+fn imported_helper_require_without_a_literal_source_keeps_the_module_commonjs() {
+    // shape: hypothetical. An imported function wraps a require whose
+    // argument is not one string literal. The Phase 2 stage that hoists
+    // such requires into imports takes only a literal source, so the
+    // consumer must not become ESM around the require; a literal source
+    // still becomes an import.
+    for (arg, recovered) in [
+        ("`./beta.js`", false),
+        (r#""./be" + "ta.js""#, false),
+        ("lib.name", false),
+        (r#"("./beta.js")"#, true),
+    ] {
+        let output = unpack_files(
+            vec![
+                UnpackInput {
+                    filename: "consumer.js".to_string(),
+                    source: format!(
+                        r#""use strict";
+Object.defineProperty(exports, "__esModule", {{ value: true }});
+exports.run = run;
+var lib = require("./lib.js");
+var wrapped = lib.wrap(require({arg}));
+function run() {{ return wrapped; }}
+"#
+                    ),
+                },
+                UnpackInput {
+                    filename: "lib.js".to_string(),
+                    source: "exports.wrap = function (m) { return [m]; };\nexports.name = \"./beta.js\";\n"
+                        .to_string(),
+                },
+                UnpackInput {
+                    filename: "beta.js".to_string(),
+                    source: "exports.value = 1;\n".to_string(),
+                },
+            ],
+            DecompileOptions::default(),
+        )
+        .expect("plain multi-file inputs should decompile through unpack barrier");
+        assert_valid_module_graph(&output.modules);
+        let consumer = output
+            .modules
+            .iter()
+            .find(|(name, _)| name == "consumer.js")
+            .map(|(_, code)| code)
+            .expect("consumer module should exist");
+        assert!(
+            !(consumer.contains("require(") && consumer.contains("export ")),
+            "an ES module consumer must not call require ({arg}):\n{consumer}"
+        );
+        assert!(
+            output.warnings.is_empty(),
+            "unexpected warnings ({arg}): {:?}",
+            output.warnings
+        );
+        assert_eq!(
+            consumer.contains("export ") && !consumer.contains("require("),
+            recovered,
+            "{arg}:\n{consumer}"
+        );
+    }
+}

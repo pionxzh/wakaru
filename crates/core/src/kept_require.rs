@@ -3,9 +3,9 @@ use swc_core::common::DUMMY_SP;
 use swc_core::common::{Mark, Span};
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignOp, AssignPat, AssignPatProp, BinExpr, BinaryOp, CallExpr, Callee,
-    Class, CondExpr, Decl, DoWhileStmt, Expr, ForInStmt, ForOfStmt, ForStmt, Function, IfStmt,
-    ImportSpecifier, Lit, MemberProp, Module, ModuleDecl, ModuleItem, Number, OptCall,
-    OptChainBase, OptChainExpr, Stmt, SwitchStmt, TryStmt, WhileStmt,
+    Class, CondExpr, Decl, DoWhileStmt, Expr, ForInStmt, ForOfStmt, ForStmt, Function, IfStmt, Lit,
+    MemberProp, Module, ModuleItem, Number, OptCall, OptChainBase, OptChainExpr, Stmt, SwitchStmt,
+    TryStmt, WhileStmt,
 };
 use swc_core::ecma::ast::{
     BindingIdent, Ident, IdentName, Invalid, KeyValueProp, MemberExpr, NewExpr, Pat, Prop,
@@ -18,6 +18,7 @@ use crate::facts::ModuleFactsMap;
 use crate::provider_interface::{ProviderInterface, RequiredValue};
 use crate::provider_namespace_repair::rewrite_default_getter_reads;
 use crate::require_edges::RequireEdges;
+use crate::rules::cross_module_interop_import::{import_bindings, unproven_helper_require};
 use crate::rules::lowered_dynamic_import::LoweredImportMatcher;
 use crate::rules::transpiler_helper_utils::{LocalHelperContext, TranspilerHelperKind};
 use crate::rules::webpack_lazy_import::webpack_lazy_load;
@@ -147,20 +148,26 @@ pub(crate) enum LaterUnpackStages {
 
 /// [`kept_require_calls`] after `UnEsm` converted the module, leaving out
 /// the requires `later_stages` may still turn into imports from the other
-/// modules' facts, in the forms those stages accept:
+/// modules' facts, in the forms those stages accept. Each form is read by
+/// the stage's own matcher, so the prediction cannot drift from the stage:
 ///
 /// - in a top-level statement before the first hoisting barrier, the
-///   require argument of an imported helper that initializes a top-level
-///   `var`, `var x = helper(require("./p"))` or
+///   string-literal require argument of an imported helper that initializes
+///   a top-level `var`, `var x = helper(require("./p"))` or
 ///   `var x = ns.helper(require("./p"))` (`cross_module_interop_import`,
-///   then `import_unproven_helper_requires` for a helper it cannot prove);
+///   then `import_unproven_helper_requires` for a helper it cannot prove;
+///   [`unproven_helper_require`]);
 /// - anywhere, the require of a lowered `import()` around an imported
 ///   helper, `Promise.resolve().then(() => helper(require("./p")))`
-///   (`run_cross_module_lowered_dynamic_imports`);
+///   (`run_cross_module_lowered_dynamic_imports`; [`LoweredImportMatcher`]);
 /// - anywhere, the require of a webpack lazy load of a relative path,
 ///   `require.e(1).then(() => require("./p"))`
-///   (`run_cross_module_webpack_lazy_imports`), the only form
-///   [`LaterUnpackStages::LazyLoads`] leaves out.
+///   (`run_cross_module_webpack_lazy_imports`; [`webpack_lazy_load`]), the
+///   only form [`LaterUnpackStages::LazyLoads`] leaves out.
+///
+/// The stages also read the providers' facts, which this prediction cannot:
+/// `import_unproven_helper_requires` keeps the require of a provider that
+/// marked itself `__esModule` when the helper is not proven.
 ///
 /// `hoisting_before` gives the first hoisting barrier, read only for
 /// [`LaterUnpackStages::All`]: the first stage hoists its provider
@@ -179,19 +186,7 @@ pub(crate) fn blocking_require_calls(
     let (imported, hoisting_before) = match later_stages {
         LaterUnpackStages::None => return kept_require_calls(module, unresolved_mark),
         LaterUnpackStages::LazyLoads => (HashSet::default(), 0),
-        LaterUnpackStages::All => {
-            let mut imported = HashSet::default();
-            for item in &module.body {
-                if let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item {
-                    imported.extend(import.specifiers.iter().map(|specifier| match specifier {
-                        ImportSpecifier::Named(named) => binding_id(&named.local),
-                        ImportSpecifier::Default(default) => binding_id(&default.local),
-                        ImportSpecifier::Namespace(namespace) => binding_id(&namespace.local),
-                    }));
-                }
-            }
-            (imported, hoisting_before())
-        }
+        LaterUnpackStages::All => (import_bindings(module), hoisting_before()),
     };
     let mut finder = KeptRequireFinder {
         unresolved_mark,
@@ -382,19 +377,13 @@ impl KeptRequireFinder {
             })
     }
 
-    fn calls_imported_helper(&self, call: &CallExpr) -> bool {
-        if !self.blocking || self.imported_helpers.is_empty() {
-            return false;
-        }
-        let Callee::Expr(callee) = &call.callee else {
-            return false;
-        };
-        self.is_imported_helper(callee)
-            && call.args.first().is_some_and(|first| {
-                first.spread.is_none()
-                    && matches!(&*first.expr, Expr::Call(inner)
-                        if is_kept_require_call(inner, self.unresolved_mark))
-            })
+    /// The initializer `init` of a top-level `var` passes to an imported
+    /// helper a require that `import_unproven_helper_requires` takes, by
+    /// that stage's own syntactic checks.
+    fn passes_require_to_imported_helper(&self, init: &Expr) -> bool {
+        self.blocking
+            && !self.imported_helpers.is_empty()
+            && unproven_helper_require(init, &self.imported_helpers, self.unresolved_mark).is_some()
     }
 
     /// Visits `helper(require("./p"), …)` without the require argument
@@ -402,7 +391,7 @@ impl KeptRequireFinder {
     fn visit_skipping_helper_require(&mut self, call: &CallExpr) {
         call.callee.visit_with(self);
         for (index, arg) in call.args.iter().enumerate() {
-            match &*arg.expr {
+            match strip_parens(&arg.expr) {
                 Expr::Call(inner) if index == 0 => inner.visit_children_with(self),
                 _ => arg.visit_with(self),
             }
@@ -454,8 +443,11 @@ impl Visit for KeptRequireFinder {
             if let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item {
                 for declarator in &var.decls {
                     declarator.name.visit_with(self);
-                    match declarator.init.as_deref().map(strip_parens) {
-                        Some(Expr::Call(call)) if self.calls_imported_helper(call) => {
+                    match declarator.init.as_deref() {
+                        Some(init) if self.passes_require_to_imported_helper(init) => {
+                            let Expr::Call(call) = strip_parens(init) else {
+                                unreachable!("an imported helper initializer is a call");
+                            };
                             self.visit_skipping_helper_require(call);
                         }
                         _ => declarator.init.visit_with(self),
@@ -1687,6 +1679,27 @@ try { require("g"); } catch (e) {}"#
                 r#"export default {}; Object.assign(o, require("./a"), require("./b") || {});"#
             ),
             2
+        );
+    }
+
+    #[test]
+    fn imported_helper_requires_block_unless_the_stage_takes_them() {
+        // `import_unproven_helper_requires` takes only one string literal
+        // argument, so every other require blocks.
+        for require in [
+            "require(`./a`)",
+            r#"require("./" + name)"#,
+            "require(name)",
+            r#"require("./a", extra)"#,
+            r#"require(..."./a")"#,
+        ] {
+            let source = format!(r#"import h from "./h"; var a = h({require});"#);
+            assert_eq!(blocking(&source), 1, "{source}");
+        }
+        // A parenthesized require or source is still the stage's form.
+        assert_eq!(
+            blocking(r#"import h from "./h"; var a = h((require(("./a"))));"#),
+            0
         );
     }
 

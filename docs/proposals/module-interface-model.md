@@ -138,8 +138,12 @@ the AST:
   reads a binding's uses brings its own analyzer instead of
   `analysis::BindingUseIndex`.
 - **Cross-barrier contracts.** `blocking_require_calls` lists by hand the
-  require forms that four Phase 2 passes accept. `run_un_esm` infers whether
-  it runs in a single-file decompile from the stop rule.
+  require forms that four Phase 2 passes accept. (Since 2026-12 it reads
+  each form through the pass's own matcher, `LoweredImportMatcher`,
+  `webpack_lazy_load`, and `unproven_helper_require`, so only the list of
+  passes is by hand; the provider facts a pass also reads stay
+  unpredicted.) `run_un_esm` infers whether it runs in a single-file
+  decompile from the stop rule.
 
 So a new provider or consumer shape touches `UnEsm`,
 `blocking_require_calls`, a collector, and one to three Phase 2 passes, and

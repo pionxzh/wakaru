@@ -549,6 +549,77 @@ impl VisitMut for DefaultReadRewriter<'_> {
     }
 }
 
+/// The import bindings of `module`, the callees
+/// [`unproven_helper_require`] accepts.
+pub(crate) fn import_bindings(module: &Module) -> HashSet<BindingKey> {
+    let mut imported = HashSet::default();
+    for item in &module.body {
+        if let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item {
+            imported.extend(import.specifiers.iter().map(|specifier| match specifier {
+                ImportSpecifier::Named(named) => binding_key(&named.local),
+                ImportSpecifier::Default(default) => binding_key(&default.local),
+                ImportSpecifier::Namespace(namespace) => binding_key(&namespace.local),
+            }));
+        }
+    }
+    imported
+}
+
+/// The source of the require that `init`, the initializer of a top-level
+/// `var`, passes to an import binding: `h(require("./p"), …)` or
+/// `ns.h(require("./p"), …)` for `h` or `ns` in `imported`
+/// ([`import_bindings`]), with the free `require` and one string literal
+/// argument.
+///
+/// These are all the syntactic checks [`import_unproven_helper_requires`]
+/// makes, and `kept_require::blocking_require_calls` calls this to predict
+/// which requires that stage takes. The stage also reads the provider's
+/// facts, which the prediction cannot: a provider that marked itself
+/// `__esModule` keeps its require unless the helper is proven.
+pub(crate) fn unproven_helper_require<'a>(
+    init: &'a Expr,
+    imported: &HashSet<BindingKey>,
+    unresolved_mark: Mark,
+) -> Option<&'a Str> {
+    let Expr::Call(call) = strip_parens(init) else {
+        return None;
+    };
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    let helper = match strip_parens(callee) {
+        Expr::Ident(id) => id,
+        Expr::Member(member) => match strip_parens(&member.obj) {
+            Expr::Ident(id) => id,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !imported.contains(&binding_key(helper)) {
+        return None;
+    }
+    let first = call.args.first()?;
+    if first.spread.is_some() {
+        return None;
+    }
+    let Expr::Call(require) = strip_parens(&first.expr) else {
+        return None;
+    };
+    if !is_kept_require_call(require, unresolved_mark) {
+        return None;
+    }
+    let [source] = require.args.as_slice() else {
+        return None;
+    };
+    if source.spread.is_some() {
+        return None;
+    }
+    match strip_parens(&source.expr) {
+        Expr::Lit(Lit::Str(source)) => Some(source),
+        _ => None,
+    }
+}
+
 /// After [`run_cross_module_interop_imports`], in an ES module: the require
 /// argument of each top-level `var x = h(require("./p"))` or
 /// `var x = ns.h(require("./p"))` that pass left (the facts do not prove the
@@ -590,30 +661,10 @@ pub(crate) fn import_unproven_helper_requires(
     {
         return;
     }
-    let mut imported = HashSet::default();
-    for item in &module.body {
-        if let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item {
-            imported.extend(import.specifiers.iter().map(|specifier| match specifier {
-                ImportSpecifier::Named(named) => binding_key(&named.local),
-                ImportSpecifier::Default(default) => binding_key(&default.local),
-                ImportSpecifier::Namespace(namespace) => binding_key(&namespace.local),
-            }));
-        }
-    }
+    let imported = import_bindings(module);
     if imported.is_empty() {
         return;
     }
-    let is_imported_helper = |callee: &Expr| {
-        let helper = match strip_parens(callee) {
-            Expr::Ident(id) => id,
-            Expr::Member(member) => match strip_parens(&member.obj) {
-                Expr::Ident(id) => id,
-                _ => return false,
-            },
-            _ => return false,
-        };
-        imported.contains(&binding_key(helper))
-    };
 
     let helpers = InteropHelperRefs::collect(module, module_facts, current_filename);
     let mut used_names = collect_module_names(module);
@@ -627,32 +678,18 @@ pub(crate) fn import_unproven_helper_requires(
             let Some(init) = declarator.init.as_mut() else {
                 continue;
             };
-            let Expr::Call(call) = strip_parens_mut(init) else {
+            let Some(source) = unproven_helper_require(init, &imported, unresolved_mark).cloned()
+            else {
                 continue;
+            };
+            let Expr::Call(call) = strip_parens_mut(init) else {
+                unreachable!("unproven_helper_require accepts only a call");
             };
             let Callee::Expr(callee) = &call.callee else {
-                continue;
+                unreachable!("unproven_helper_require accepts only a call of an expression");
             };
-            if !is_imported_helper(callee) {
-                continue;
-            }
             let Some(first) = call.args.first_mut() else {
-                continue;
-            };
-            if first.spread.is_some() {
-                continue;
-            }
-            let Expr::Call(require) = strip_parens(&first.expr) else {
-                continue;
-            };
-            if !is_kept_require_call(require, unresolved_mark) {
-                continue;
-            }
-            let [source] = require.args.as_slice() else {
-                continue;
-            };
-            let Expr::Lit(Lit::Str(source)) = strip_parens(&source.expr) else {
-                continue;
+                unreachable!("unproven_helper_require accepts only a call with an argument");
             };
             let specifier = source.value.as_str().unwrap_or("");
             let (namespace, drop_helper) = match module_facts.get_from(current_filename, specifier)
@@ -674,7 +711,6 @@ pub(crate) fn import_unproven_helper_requires(
             };
             let local =
                 fresh_binding_ident(fresh_specifier_name(specifier, &mut used_names), DUMMY_SP);
-            let source = source.clone();
             if drop_helper {
                 **init = Expr::Ident(local.clone());
             } else {
