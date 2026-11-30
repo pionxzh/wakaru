@@ -2150,3 +2150,75 @@ fn a_hoisted_constructor_that_stays_a_function_keeps_the_var() {
     let output = render(input);
     assert!(output.contains("var defaults"), "{output}");
 }
+
+fn apply_with_mark(input: &str) -> String {
+    render_rule(input, |mark| {
+        UnPrototypeClass::default().with_unresolved_mark(mark)
+    })
+}
+
+#[test]
+fn global_object_define_property_becomes_an_accessor() {
+    let input = r#"
+function Foo(val) { this._val = val; }
+Object.defineProperty(Foo.prototype, "value", {
+    enumerable: false,
+    configurable: true,
+    get: function() { return this._val; }
+});
+"#;
+    let expected = r#"
+class Foo {
+    constructor(val) { this._val = val; }
+    get value() { return this._val; }
+}
+"#;
+    assert_eq_normalized(&apply_with_mark(input), expected);
+}
+
+#[test]
+fn local_object_define_property_is_not_an_accessor() {
+    // `Object` is an import, so its `defineProperty` can do anything.
+    let input = r#"
+import { Object } from "lib";
+function Foo(val) { this._val = val; }
+Object.defineProperty(Foo.prototype, "value", {
+    enumerable: false,
+    configurable: true,
+    get: function() { return this._val; }
+});
+"#;
+    assert_eq_normalized(&apply_with_mark(input), input);
+}
+
+#[test]
+fn local_object_create_is_not_inheritance() {
+    let input = r#"
+function make(Object, Parent) {
+    function Child(name) {
+        Parent.call(this, name);
+    }
+    Child.prototype = Object.create(Parent.prototype);
+    Child.prototype.speak = function() { return "hi"; };
+    return Child;
+}
+"#;
+    let output = apply_with_mark(input);
+    assert!(!output.contains("extends"), "{output}");
+}
+
+#[test]
+fn global_object_create_is_inheritance() {
+    let input = r#"
+function make(Parent) {
+    function Child(name) {
+        Parent.call(this, name);
+    }
+    Child.prototype = Object.create(Parent.prototype);
+    Child.prototype.speak = function() { return "hi"; };
+    return Child;
+}
+"#;
+    let output = apply_with_mark(input);
+    assert!(output.contains("class Child extends Parent"), "{output}");
+}

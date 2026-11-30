@@ -1,7 +1,7 @@
 use crate::collections::{HashMap, HashSet};
 
 use swc_core::atoms::Atom;
-use swc_core::common::DUMMY_SP;
+use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, AssignOp, AssignTarget, CallExpr, Callee, Class, ClassDecl,
     ClassMember, ClassMethod, Constructor, Decl, Expr, ExprOrSpread, ExprStmt, FnExpr, Function,
@@ -11,7 +11,9 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
-use crate::utils::matchers::{static_prop_name, static_prop_str, ComputedPropKey};
+use crate::utils::matchers::{
+    is_unresolved_or_unguarded_ident, static_prop_name, static_prop_str, ComputedPropKey,
+};
 use crate::utils::paren::strip_parens;
 
 use super::callability::CallabilityIndex;
@@ -34,6 +36,9 @@ pub struct UnPrototypeClass {
     /// guard once the constructor is class syntax, so it does not count as a
     /// `this` read before the parent call.
     class_call_check_helpers: HashSet<BindingKey>,
+    /// Recognizes `Object` as the global. `None` (the default) matches it by
+    /// name, for callers that run without the resolver.
+    unresolved_mark: Option<Mark>,
 }
 
 impl VisitMut for UnPrototypeClass {
@@ -42,11 +47,17 @@ impl VisitMut for UnPrototypeClass {
             items,
             &self.pin_exports,
             &self.class_call_check_helpers,
+            self.unresolved_mark,
         );
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
-        self.converted |= transform_stmts_to_fixpoint(stmts, &[], &self.class_call_check_helpers);
+        self.converted |= transform_stmts_to_fixpoint(
+            stmts,
+            &[],
+            &self.class_call_check_helpers,
+            self.unresolved_mark,
+        );
     }
 
     fn visit_mut_function(&mut self, function: &mut Function) {
@@ -84,11 +95,18 @@ impl UnPrototypeClass {
             pin_exports,
             converted: false,
             class_call_check_helpers: HashSet::default(),
+            unresolved_mark: None,
         }
     }
 
     pub(crate) fn with_class_call_check_helpers(mut self, helpers: HashSet<BindingKey>) -> Self {
         self.class_call_check_helpers = helpers;
+        self
+    }
+
+    /// Recognize `Object` by resolver identity.
+    pub fn with_unresolved_mark(mut self, unresolved_mark: Mark) -> Self {
+        self.unresolved_mark = Some(unresolved_mark);
         self
     }
 
@@ -105,6 +123,7 @@ impl UnPrototypeClass {
             &mut body.stmts,
             parameters,
             &self.class_call_check_helpers,
+            self.unresolved_mark,
         );
     }
 }
@@ -113,14 +132,21 @@ struct UnPrototypeClassPass<'a> {
     callability: &'a CallabilityIndex,
     enumerated: &'a EnumeratedConstructors,
     guards: &'a HashSet<BindingKey>,
+    unresolved_mark: Option<Mark>,
     converted_any: bool,
 }
 
 impl VisitMut for UnPrototypeClassPass<'_> {
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
         stmts.visit_mut_children_with(self);
-        self.converted_any |=
-            transform_stmts(stmts, &[], self.callability, self.enumerated, self.guards);
+        self.converted_any |= transform_stmts(
+            stmts,
+            &[],
+            self.callability,
+            self.enumerated,
+            self.guards,
+            self.unresolved_mark,
+        );
     }
 
     fn visit_mut_function(&mut self, function: &mut Function) {
@@ -161,6 +187,7 @@ impl UnPrototypeClassPass<'_> {
             self.callability,
             self.enumerated,
             self.guards,
+            self.unresolved_mark,
         );
     }
 }
@@ -169,6 +196,7 @@ fn transform_module_items_to_fixpoint(
     items: &mut Vec<ModuleItem>,
     pin_exports: &HashSet<Atom>,
     guards: &HashSet<BindingKey>,
+    unresolved_mark: Option<Mark>,
 ) -> bool {
     let mut converted = false;
     loop {
@@ -181,10 +209,12 @@ fn transform_module_items_to_fixpoint(
             callability: &callability,
             enumerated: &enumerated,
             guards,
+            unresolved_mark,
             converted_any: false,
         };
         items.visit_mut_children_with(&mut pass);
-        pass.converted_any |= transform_module_items(items, &callability, &enumerated, guards);
+        pass.converted_any |=
+            transform_module_items(items, &callability, &enumerated, guards, unresolved_mark);
         if !pass.converted_any {
             return converted;
         }
@@ -196,6 +226,7 @@ fn transform_stmts_to_fixpoint(
     stmts: &mut Vec<Stmt>,
     parameters: &[BindingKey],
     guards: &HashSet<BindingKey>,
+    unresolved_mark: Option<Mark>,
 ) -> bool {
     let mut converted = false;
     loop {
@@ -205,10 +236,18 @@ fn transform_stmts_to_fixpoint(
             callability: &callability,
             enumerated: &enumerated,
             guards,
+            unresolved_mark,
             converted_any: false,
         };
         stmts.visit_mut_children_with(&mut pass);
-        pass.converted_any |= transform_stmts(stmts, parameters, &callability, &enumerated, guards);
+        pass.converted_any |= transform_stmts(
+            stmts,
+            parameters,
+            &callability,
+            &enumerated,
+            guards,
+            unresolved_mark,
+        );
         if !pass.converted_any {
             return converted;
         }
@@ -255,6 +294,7 @@ fn transform_module_items(
     callability: &CallabilityIndex,
     enumerated: &EnumeratedConstructors,
     guards: &HashSet<BindingKey>,
+    unresolved_mark: Option<Mark>,
 ) -> bool {
     // Extract statements for analysis
     let stmts: Vec<Option<&Stmt>> = items
@@ -265,16 +305,17 @@ fn transform_module_items(
         })
         .collect();
 
-    let candidates: Vec<_> = find_candidates(&stmts, true, callability, enumerated)
-        .into_iter()
-        .filter(|candidate| {
-            candidate.constructor_kind != ConstructorKind::FunctionDeclaration
-                || !items
-                    .iter()
-                    .take(candidate.fn_decl_idx)
-                    .any(|item| module_decl_references_binding(item, &candidate.binding))
-        })
-        .collect();
+    let candidates: Vec<_> =
+        find_candidates(&stmts, true, callability, enumerated, unresolved_mark)
+            .into_iter()
+            .filter(|candidate| {
+                candidate.constructor_kind != ConstructorKind::FunctionDeclaration
+                    || !items
+                        .iter()
+                        .take(candidate.fn_decl_idx)
+                        .any(|item| module_decl_references_binding(item, &candidate.binding))
+            })
+            .collect();
     let mut built = build_class_decls(&candidates, guards, |idx| stmts[idx]);
     if built.is_empty() {
         return false;
@@ -337,16 +378,18 @@ fn transform_stmts(
     callability: &CallabilityIndex,
     enumerated: &EnumeratedConstructors,
     guards: &HashSet<BindingKey>,
+    unresolved_mark: Option<Mark>,
 ) -> bool {
     let stmt_opts: Vec<Option<&Stmt>> = stmts.iter().map(Some).collect();
-    let candidates: Vec<_> = find_candidates(&stmt_opts, false, callability, enumerated)
-        .into_iter()
-        .filter(|candidate| {
-            !parameters
-                .iter()
-                .any(|(name, _)| *name == candidate.binding.0)
-        })
-        .collect();
+    let candidates: Vec<_> =
+        find_candidates(&stmt_opts, false, callability, enumerated, unresolved_mark)
+            .into_iter()
+            .filter(|candidate| {
+                !parameters
+                    .iter()
+                    .any(|(name, _)| *name == candidate.binding.0)
+            })
+            .collect();
     let mut built = build_class_decls(&candidates, guards, |idx| stmt_opts[idx]);
     if built.is_empty() {
         return false;
@@ -434,6 +477,7 @@ fn find_candidates(
     allow_module_var: bool,
     callability: &CallabilityIndex,
     enumerated: &EnumeratedConstructors,
+    unresolved_mark: Option<Mark>,
 ) -> Vec<ClassCandidate> {
     let len = stmts.len();
     let get_stmt = |i: usize| stmts[i];
@@ -464,7 +508,8 @@ fn find_candidates(
     let mut names_with_proto_methods: HashSet<BindingKey> = HashSet::default();
     for i in 0..len {
         let Some(stmt) = get_stmt(i) else { continue };
-        let target = get_prototype_method_target(stmt).or_else(|| get_define_property_target(stmt));
+        let target = get_prototype_method_target(stmt)
+            .or_else(|| get_define_property_target(stmt, unresolved_mark));
         if let Some(binding) = target {
             if fn_decls
                 .iter()
@@ -527,7 +572,8 @@ fn find_candidates(
 
             // Try chained inheritance pattern first:
             // ((Foo.prototype = Object.create(Bar.prototype)).constructor = Foo).className = "X"
-            if let Some((sc, sn, cn)) = extract_chained_inheritance(stmt, binding) {
+            if let Some((sc, sn, cn)) = extract_chained_inheritance(stmt, binding, unresolved_mark)
+            {
                 pre_super_class = Some(sc);
                 pre_super_class_name = sn;
                 if let Some(v) = cn {
@@ -596,7 +642,9 @@ fn find_candidates(
             // Foo.prototype = Object.create(Bar.prototype) — inheritance
             // Skip if already found via chained pre-reference.
             if candidate.super_class.is_none() {
-                if let Some(super_expr) = extract_object_create_inheritance(stmt, binding) {
+                if let Some(super_expr) =
+                    extract_object_create_inheritance(stmt, binding, unresolved_mark)
+                {
                     candidate.super_class_binding = match super_expr.as_ref() {
                         Expr::Ident(id) => Some(binding_key(id)),
                         _ => None,
@@ -621,7 +669,7 @@ fn find_candidates(
             }
 
             // Object.defineProperty(Foo.prototype, "name", { get/set })
-            if let Some(methods) = extract_define_property(stmt, binding) {
+            if let Some(methods) = extract_define_property(stmt, binding, unresolved_mark) {
                 for m in methods {
                     candidate.members.push(ClassMember::Method(m));
                 }
@@ -669,8 +717,9 @@ fn find_candidates(
                 // These exact whole-prototype writes are consumed as recognized
                 // inheritance and do not remain in the recovered class.
                 let consumed_inheritance = candidate.consumed_indices.contains(&i)
-                    && (extract_chained_inheritance(stmt, binding).is_some()
-                        || extract_object_create_inheritance(stmt, binding).is_some());
+                    && (extract_chained_inheritance(stmt, binding, unresolved_mark).is_some()
+                        || extract_object_create_inheritance(stmt, binding, unresolved_mark)
+                            .is_some());
                 !consumed_inheritance
                     && constructor_aliases
                         .iter()
@@ -932,16 +981,18 @@ fn is_safe_to_relocate(stmt: &Stmt, binding: &BindingKey) -> bool {
 fn extract_chained_inheritance(
     stmt: &Stmt,
     ctor_binding: &BindingKey,
+    unresolved_mark: Option<Mark>,
 ) -> Option<(Box<Expr>, Option<BindingKey>, Option<Atom>)> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
         return None;
     };
-    extract_chained_inheritance_expr(expr, ctor_binding)
+    extract_chained_inheritance_expr(expr, ctor_binding, unresolved_mark)
 }
 
 fn extract_chained_inheritance_expr(
     expr: &Expr,
     ctor_binding: &BindingKey,
+    unresolved_mark: Option<Mark>,
 ) -> Option<(Box<Expr>, Option<BindingKey>, Option<Atom>)> {
     let expr = strip_parens(expr);
     let Expr::Assign(assign) = expr else {
@@ -962,8 +1013,11 @@ fn extract_chained_inheritance_expr(
             let Expr::Lit(swc_core::ecma::ast::Lit::Str(s)) = assign.right.as_ref() else {
                 return None;
             };
-            let (sc, sn, _) =
-                extract_chained_inheritance_expr(strip_parens(lhs.obj.as_ref()), ctor_binding)?;
+            let (sc, sn, _) = extract_chained_inheritance_expr(
+                strip_parens(lhs.obj.as_ref()),
+                ctor_binding,
+                unresolved_mark,
+            )?;
             Some((sc, sn, Some(Atom::from(s.value.as_str().unwrap_or("")))))
         }
         "constructor" => {
@@ -973,7 +1027,11 @@ fn extract_chained_inheritance_expr(
             if binding_key(rhs) != *ctor_binding {
                 return None;
             }
-            extract_chained_inheritance_expr(strip_parens(lhs.obj.as_ref()), ctor_binding)
+            extract_chained_inheritance_expr(
+                strip_parens(lhs.obj.as_ref()),
+                ctor_binding,
+                unresolved_mark,
+            )
         }
         "prototype" => {
             let Expr::Ident(obj) = lhs.obj.as_ref() else {
@@ -988,7 +1046,7 @@ fn extract_chained_inheritance_expr(
             let Callee::Expr(callee) = &call.callee else {
                 return None;
             };
-            if !is_object_create(callee) {
+            if !is_object_member(callee, "create", unresolved_mark) {
                 return None;
             }
             if call.args.is_empty() {
@@ -1088,7 +1146,7 @@ fn build_class_decl(
 // ============================================================
 
 /// Get the constructor name from `Object.defineProperty(Foo.prototype, ...)`.
-fn get_define_property_target(stmt: &Stmt) -> Option<BindingKey> {
+fn get_define_property_target(stmt: &Stmt, unresolved_mark: Option<Mark>) -> Option<BindingKey> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
         return None;
     };
@@ -1098,16 +1156,7 @@ fn get_define_property_target(stmt: &Stmt) -> Option<BindingKey> {
     let Callee::Expr(callee) = &call.callee else {
         return None;
     };
-    let Expr::Member(m) = callee.as_ref() else {
-        return None;
-    };
-    let Expr::Ident(obj_id) = m.obj.as_ref() else {
-        return None;
-    };
-    if obj_id.sym.as_ref() != "Object" {
-        return None;
-    }
-    if !matches!(&m.prop, MemberProp::Ident(n) if n.sym.as_ref() == "defineProperty") {
+    if !is_object_member(callee, "defineProperty", unresolved_mark) {
         return None;
     }
     if call.args.is_empty() {
@@ -1257,7 +1306,11 @@ fn is_prototype_constructor_assign(stmt: &Stmt, ctor_binding: &BindingKey) -> bo
 }
 
 /// Extract inheritance from `Foo.prototype = Object.create(Bar.prototype)`.
-fn extract_object_create_inheritance(stmt: &Stmt, ctor_binding: &BindingKey) -> Option<Box<Expr>> {
+fn extract_object_create_inheritance(
+    stmt: &Stmt,
+    ctor_binding: &BindingKey,
+    unresolved_mark: Option<Mark>,
+) -> Option<Box<Expr>> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
         return None;
     };
@@ -1289,7 +1342,7 @@ fn extract_object_create_inheritance(stmt: &Stmt, ctor_binding: &BindingKey) -> 
     let Callee::Expr(callee) = &call.callee else {
         return None;
     };
-    if !is_object_create(callee) {
+    if !is_object_member(callee, "create", unresolved_mark) {
         return None;
     }
     if call.args.is_empty() {
@@ -1358,7 +1411,11 @@ fn extract_util_inherits(stmt: &Stmt, ctor_binding: &BindingKey) -> Option<Box<E
 }
 
 /// Extract methods/accessors from `Object.defineProperty(Foo.prototype, "name", descriptor)`.
-fn extract_define_property(stmt: &Stmt, ctor_binding: &BindingKey) -> Option<Vec<ClassMethod>> {
+fn extract_define_property(
+    stmt: &Stmt,
+    ctor_binding: &BindingKey,
+    unresolved_mark: Option<Mark>,
+) -> Option<Vec<ClassMethod>> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
         return None;
     };
@@ -1370,16 +1427,7 @@ fn extract_define_property(stmt: &Stmt, ctor_binding: &BindingKey) -> Option<Vec
     };
 
     // Must be Object.defineProperty
-    let Expr::Member(m) = callee.as_ref() else {
-        return None;
-    };
-    let Expr::Ident(obj_id) = m.obj.as_ref() else {
-        return None;
-    };
-    if obj_id.sym.as_ref() != "Object" {
-        return None;
-    }
-    if !matches!(&m.prop, MemberProp::Ident(n) if n.sym.as_ref() == "defineProperty") {
+    if !is_object_member(callee, "defineProperty", unresolved_mark) {
         return None;
     }
 
@@ -1534,15 +1582,13 @@ fn is_bool_literal(expr: &Expr, value: bool) -> bool {
 // Helpers
 // ============================================================
 
-fn is_object_create(expr: &Expr) -> bool {
-    let Expr::Member(m) = expr else { return false };
-    let Expr::Ident(obj_id) = m.obj.as_ref() else {
-        return false;
-    };
-    if obj_id.sym.as_ref() != "Object" {
-        return false;
-    }
-    matches!(&m.prop, MemberProp::Ident(n) if n.sym.as_ref() == "create")
+/// `Object.<prop>`, with `Object` the global. Without a mark, `Object` is
+/// matched by name.
+fn is_object_member(expr: &Expr, prop: &str, unresolved_mark: Option<Mark>) -> bool {
+    matches!(expr, Expr::Member(m)
+        if matches!(m.obj.as_ref(), Expr::Ident(obj)
+            if is_unresolved_or_unguarded_ident(obj, "Object", unresolved_mark))
+            && matches!(&m.prop, MemberProp::Ident(name) if name.sym == prop))
 }
 
 fn extract_prop_name(prop: &MemberProp) -> Option<PropName> {
