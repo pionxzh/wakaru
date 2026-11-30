@@ -780,6 +780,59 @@ fn webpack5_bundled_babel_runtime_interop_of_a_commonjs_provider_becomes_a_defau
 }
 
 #[test]
+fn webpack5_branched_whole_value_providers_stay_commonjs_for_their_esm_importer() {
+    // Hand-written webpack-5-shaped bundle. The harmony entry (1) imports two
+    // CommonJS providers that assign `module.exports` in a branch: one (2)
+    // requires a harmony provider (3), the other (4) writes a property after
+    // the branch. Neither branch has an ESM form, so both providers stay
+    // CommonJS, and the importer reads each `module.exports` as a default
+    // import.
+    let source = r#"(()=>{var e={1(e,t,r){"use strict";r.r(t);var n=r(2),o=r.n(n),u=r(4),i=r.n(u);console.log(o()("w"),i()(),u.tag)},2(e,t,r){var n=r(3);if("undefined"==typeof window){e.exports=function(e){return n.default(e)}}else{e.exports={a:n.answer,label:"x"}}},3(e,t,r){"use strict";r.r(t),r.d(t,{answer:()=>o,default:()=>n});const n=function(e){return"hi "+e},o=42},4(e){"undefined"==typeof window?e.exports=function(){return 1}:e.exports={a:1},e.exports.tag="cond"}},t={};function r(n){var o=t[n];if(void 0!==o)return o.exports;var u=t[n]={exports:{}};return e[n](u,u.exports,r),u.exports}r.n=e=>{var t=e&&e.__esModule?()=>e.default:()=>e;return r.d(t,{a:t}),t},r.d=(e,t)=>{for(var n in t)r.o(t,n)&&!r.o(e,n)&&Object.defineProperty(e,n,{enumerable:!0,get:t[n]})},r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),r.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})};r(1)})();"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    let module = |filename: &str| {
+        output
+            .modules
+            .iter()
+            .find(|(name, _)| name == filename)
+            .map(|(_, code)| code.clone())
+            .expect("module should exist")
+    };
+    for name in ["module-2.js", "module-4.js"] {
+        let provider = module(name);
+        assert!(provider.contains("module.exports = function"), "{provider}");
+        assert!(!provider.contains("import "), "{provider}");
+        assert!(!provider.contains("export "), "{provider}");
+    }
+    assert!(
+        module("module-2.js").contains(r#"require("./module-3.js")"#),
+        "{}",
+        module("module-2.js")
+    );
+    assert!(
+        module("module-4.js").contains(r#"module.exports.tag = "cond""#),
+        "{}",
+        module("module-4.js")
+    );
+    let provider = module("module-3.js");
+    assert!(provider.contains("as default"), "{provider}");
+    assert!(provider.contains("export const answer"), "{provider}");
+    let importer = module("module-1.js");
+    for present in [
+        r#"import module2 from "./module-2.js";"#,
+        r#"import module4 from "./module-4.js";"#,
+        r#"module2("w")"#,
+        "module4()",
+        "module4.tag",
+    ] {
+        assert!(
+            importer.contains(present),
+            "missing `{present}`:\n{importer}"
+        );
+    }
+    assert!(!importer.contains("* as"), "{importer}");
+}
+
+#[test]
 fn webpack5_bundled_swc_external_interop_helpers_become_imports() {
     // shape: producer @swc/core@1.16.2 module=commonjs externalHelpers, bundled
     // with @swc/helpers@0.5.18 by webpack@5.111.1 mode=production (Terser);

@@ -8347,6 +8347,109 @@ exports.a = a.x;
     assert!(output.contains("export const load"), "{output}");
 }
 
+// ESM has no `module`: a module that would become ESM with a whole-value
+// `module.exports = v` left in it stays CommonJS.
+
+#[test]
+fn branched_whole_value_with_a_convertible_require_keeps_the_module_commonjs() {
+    let input = r#"
+var provider = require("./provider.js");
+if (typeof window !== "undefined") {
+    module.exports = function (who) { return provider.default(who); };
+} else {
+    module.exports = { a: provider.answer, label: "x" };
+}
+"#;
+    let output = un_esm_standard(input);
+    assert_eq_normalized(&output, input);
+    let output = apply(input);
+    assert!(!output.contains("import "), "{output}");
+    assert!(output.contains(r#"require("./provider.js")"#), "{output}");
+}
+
+#[test]
+fn branched_whole_value_with_a_property_write_keeps_the_module_commonjs() {
+    let input = r#"
+if (typeof window !== "undefined") {
+    module.exports = function () { return 1; };
+} else {
+    module.exports = { a: 1 };
+}
+module.exports.tag = "cond";
+"#;
+    let output = un_esm_standard(input);
+    assert_eq_normalized(&output, input);
+    let output = apply(input);
+    assert!(!output.contains("export "), "{output}");
+    assert!(
+        output.contains(r#"module.exports.tag = "cond""#),
+        "{output}"
+    );
+}
+
+#[test]
+fn whole_value_in_a_function_body_keeps_the_module_commonjs() {
+    let input = r#"
+var foo = require("./foo");
+function setup(value) { module.exports = value; }
+setup(foo.bar);
+exports.tag = 1;
+"#;
+    let output = un_esm_standard(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn whole_value_nested_in_a_top_level_assignment_keeps_the_module_commonjs() {
+    let input = r#"
+var foo = require("./foo");
+module.exports = foo.bar || (module.exports = 3);
+"#;
+    let output = un_esm_standard(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn unbranched_whole_value_with_a_property_write_still_becomes_esm() {
+    let input = r#"
+module.exports = function () { return 1; };
+module.exports.tag = "cond";
+"#;
+    let output = apply(input);
+    assert!(output.contains("export default function"), "{output}");
+    assert!(output.contains(r#"export const tag = "cond""#), "{output}");
+    assert!(!output.contains("module.exports"), "{output}");
+}
+
+#[test]
+fn branched_whole_value_with_nothing_to_convert_stays_commonjs() {
+    let input = r#"
+if (typeof window !== "undefined") {
+    module.exports = function () { return 1; };
+} else {
+    module.exports = { a: 1 };
+}
+"#;
+    let output = un_esm_standard(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn other_residual_module_uses_do_not_keep_the_module_commonjs() {
+    // Only a whole-value assignment keeps the module CommonJS: a `module.hot`
+    // guard, and an assignment to a local `module`, do not.
+    let input = r#"
+var foo = require("./foo");
+if (module.hot) { module.hot.accept(); }
+function wrap(module) { module.exports = 1; }
+module.exports = foo.bar;
+"#;
+    let output = un_esm_standard(input);
+    assert!(output.contains(r#"from "./foo""#), "{output}");
+    assert!(output.contains("export default"), "{output}");
+    assert!(output.contains("module.hot"), "{output}");
+}
+
 #[test]
 fn harmony_module_turns_loads_terser_inlined_into_imports() {
     // shape: producer webpack@5.111.1 + terser, each single-use import

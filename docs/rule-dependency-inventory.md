@@ -430,7 +430,8 @@ rationale, or level gating appear.
   (`import_hoisting_eagerness`; first it converts the module again: a
   webpack harmony module turns its inlined loads into imports, any other
   module moves the requires a statement runs before any other effect into
-  bindings). Static
+  bindings), and so does one that would keep a whole-value
+  `module.exports = v` that is not a top-level statement. Static
   CommonJS live getters (`get: () => dep.member`) become source re-exports
   only when `dep` is a resolver-proven top-level literal `require()` binding
   and every use is a static member read; writes, dynamic reads, and escapes

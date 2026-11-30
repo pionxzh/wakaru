@@ -56,6 +56,7 @@ mod harmony_requires;
 mod hoist_barrier;
 mod inlined_getter_functions;
 mod leading_requires;
+mod whole_value_assignments;
 mod whole_value_members;
 use export_getters::has_webpack_export_definitions;
 pub(crate) use export_getters::{
@@ -343,7 +344,18 @@ impl UnEsm {
             self.keep_commonjs(module);
             return;
         }
-        let original = keeps_require.then(|| module.clone());
+        // ESM has no `module` either. A whole-value `module.exports = v`
+        // that is not a top-level statement (one in a branch, a loop, a
+        // function, or nested in an expression) has no ESM form, so a
+        // conversion leaves it as written, and the module would have no
+        // default export. Such a module stays CommonJS too. Only these
+        // modules can keep one, so only they need a copy to restore.
+        let may_keep_whole_value = was_commonjs
+            && whole_value_assignments::has_nested_whole_value_assignment(
+                module,
+                self.unresolved_mark,
+            );
+        let original = (keeps_require || may_keep_whole_value).then(|| module.clone());
         self.convert_module(module, Attempt::AsWritten);
         let Some(original) = original else {
             self.finish_attempt(module);
@@ -355,6 +367,13 @@ impl UnEsm {
         // pass would.
         if self.keeps_require_in_esm(module, false) {
             self.convert_module(module, Attempt::AsWritten);
+        }
+        // No attempt below changes a `module.exports` assignment.
+        if self.keeps_whole_value_in_esm(module) {
+            *module = original;
+            self.import_tags = ImportTags::default();
+            self.keep_commonjs(module);
+            return;
         }
         if !self.keeps_require_in_esm(module, false) {
             self.finish_attempt(module);
@@ -443,6 +462,13 @@ impl UnEsm {
         } else {
             self.finish(module);
         }
+    }
+
+    /// Whether `module` became ESM with a whole-value `module.exports`
+    /// assignment left in it (`whole_value_assignments`).
+    fn keeps_whole_value_in_esm(&self, module: &Module) -> bool {
+        has_module_decl(module)
+            && whole_value_assignments::has_whole_value_assignment(module, self.unresolved_mark)
     }
 
     /// Whether `module` became ESM with a require that no later stage

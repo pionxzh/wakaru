@@ -1214,6 +1214,15 @@ its value is passed on (a property value, an array element, a call argument);
 one that is called, has a member called, or is assigned keeps its own
 handling, and the module stays CommonJS when one remains.
 
+ESM has no `module` either. `UnEsm` turns a top-level `module.exports = v`
+into `export default v`, but one in a branch, a loop, a function, or nested
+in another expression has no ESM form and stays as written, so the module
+would have no default export. A module that would become ESM with such an
+assignment left in it stays CommonJS too (`un_esm/whole_value_assignments.rs`).
+Only whole-value assignments count: other uses of `module` or `exports` that
+remain (a `module.hot` guard, a `typeof module` probe) do not keep a module
+CommonJS.
+
 UnEsm limits the deviation with a barrier (`rules/un_esm/hoist_barrier.rs`).
 After the first top-level statement that a later provider can observe, every
 top-level `require` stays a call in place, so the module stays CommonJS. The
