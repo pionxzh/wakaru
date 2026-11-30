@@ -119,6 +119,20 @@
 //! `export { Qc }` becomes `export { module221 as Qc }`; an exported
 //! declaration (`export var n = require(...)`) keeps its name. No later rule
 //! renames a local back to its export name (`UnExportRename2` runs earlier).
+//!
+//! # Freed names
+//!
+//! Renaming a short local frees its old name, which an earlier
+//! `UnExportRename` or `UnImportRename` pass may have wanted and been
+//! blocked from: `import * as a from "./dep.js"` beside `export { f as a }`,
+//! or `import { a as a_1 }` beside a default import `a`. When this rule
+//! renames anything it runs `UnExportRename`, then `UnImportRename`, once
+//! more on the module, so `f` becomes `export function a` and `a_1` becomes
+//! `a` in the same decompile. The bindings this pass named stay as named,
+//! and the import pass touches only `<imported>_<n>` locals: a named import
+//! that a rename pass gave a readable local (`import { q as is }`) keeps it.
+//! Running them here covers the registry slot and unpack's finished-module
+//! call alike.
 //! A module with a `with` statement or a direct `eval` keeps its names
 //! (dynamic-scope skip), and no binding is named `require` or another
 //! CommonJS or global value name ([`is_forbidden_target`]).
@@ -138,7 +152,7 @@ use swc_core::ecma::ast::{
     StaticBlock, SwitchStmt, TsParamPropParam, VarDecl, VarDeclKind, VarDeclarator,
 };
 use swc_core::ecma::utils::find_pat_ids;
-use swc_core::ecma::visit::{Visit, VisitMut, VisitWith};
+use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::js_names::{
     is_likely_generated_alias, is_reserved_binding_name, is_valid_identifier_name,
@@ -154,6 +168,7 @@ use super::rename_utils::{
 use super::smart_rename::{
     collect_stable_aliases, lower_camel_type_name, rename_stale_member_prefixes,
 };
+use super::{UnExportRename, UnImportRename};
 
 /// How many `_N` suffixes to try on the first candidate before giving up.
 const MAX_SUFFIX: usize = 100;
@@ -324,6 +339,22 @@ impl VisitMut for ImportSourceRename {
         // Member-init derived `p_version` from `var t = p.version` long before
         // `p` became `module110`.
         rename_stale_member_prefixes(module, &renames, &collect_exported_binding_ids(module));
+
+        // The old short names are free now. A local export or a named import
+        // that wanted one of them was blocked in every earlier
+        // `UnExportRename` / `UnImportRename` pass, and nothing after this
+        // rule runs them, so run both once more, in registry order. The
+        // bindings just named keep their names, and the import pass only
+        // drops `_N` suffixes: a named import local that the rename passes
+        // gave a readable name (`import { q as is }`) keeps it.
+        let named: HashSet<BindingId> = renames
+            .iter()
+            .map(|rename| (rename.new.clone(), rename.old.1))
+            .collect();
+        module.visit_mut_with(&mut UnExportRename::keeping(self.unresolved_mark, named));
+        module.visit_mut_with(&mut UnImportRename::suffix_aliases_only(
+            self.unresolved_mark,
+        ));
     }
 }
 

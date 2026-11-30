@@ -14,11 +14,27 @@ use super::rename_utils::{
 
 pub struct UnImportRename {
     unresolved_mark: Mark,
+    /// Rename only a local spelled `<imported>_<n>`.
+    suffix_aliases_only: bool,
 }
 
 impl UnImportRename {
     pub fn new(unresolved_mark: Mark) -> Self {
-        Self { unresolved_mark }
+        Self {
+            unresolved_mark,
+            suffix_aliases_only: false,
+        }
+    }
+
+    /// A pass that only drops or lowers a `_N` suffix (`import { a as a_1 }`
+    /// → `import { a }`), for a late rerun on names another rule freed: by
+    /// then a local that is not a suffix alias of its import may carry a
+    /// name a rename pass gave it, which the imported name must not replace.
+    pub fn suffix_aliases_only(unresolved_mark: Mark) -> Self {
+        Self {
+            unresolved_mark,
+            suffix_aliases_only: true,
+        }
     }
 }
 
@@ -50,6 +66,9 @@ impl VisitMut for UnImportRename {
                     continue;
                 }
                 if is_reserved_binding_name(imported.as_ref()) {
+                    continue;
+                }
+                if self.suffix_aliases_only && suffix_rank(&local, &imported) == u32::MAX {
                     continue;
                 }
 

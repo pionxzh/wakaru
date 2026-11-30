@@ -866,7 +866,13 @@ rationale, or level gating appear.
   path is the weakest naming evidence, so the rule runs after every pass that
   can name an import binding: the value-position renames of SmartRename and
   SmartRename2, UnImportRename2, UnExportRename2, and the JSX passes. No
-  later rule renames these bindings or rewrites the `require` declarators. Unpack
+  later rule renames these bindings or rewrites the `require` declarators.
+  A rename frees the old short name, which an earlier UnExportRename or
+  UnImportRename pass may have been blocked from taking, so when the rule
+  renames anything it runs UnExportRename (leaving the bindings it just
+  named alone) and then UnImportRename, limited to `_N` suffix aliases so a
+  readable local a rename pass chose is not replaced by a short imported
+  name, once more on the module. Unpack
   runs it on each finished Phase 2 module instead of in the rule range (the
   gate skips it under `UnpackPhase2` and `UnpackLatePrediction`): after the
   late ESM recovery and its `SmartRename` pass, source-map names, and the

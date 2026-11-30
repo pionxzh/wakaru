@@ -20,11 +20,28 @@ use super::rename_utils::{
 
 pub struct UnExportRename {
     unresolved_mark: Mark,
+    /// Bindings this pass leaves under their current names. They count as
+    /// exported declarations: no export moves them, and an alias chain stops
+    /// before them.
+    kept: HashSet<BindingId>,
 }
 
 impl UnExportRename {
     pub fn new(unresolved_mark: Mark) -> Self {
-        Self { unresolved_mark }
+        Self {
+            unresolved_mark,
+            kept: HashSet::default(),
+        }
+    }
+
+    /// A pass that leaves `kept` under their current names, for a rule that
+    /// reruns this one on the names its own renames freed: the bindings it
+    /// just named must not go back to an export name it passed over.
+    pub fn keeping(unresolved_mark: Mark, kept: HashSet<BindingId>) -> Self {
+        Self {
+            unresolved_mark,
+            kept,
+        }
     }
 }
 
@@ -55,7 +72,13 @@ impl VisitMut for UnExportRename {
         // module's own `new Error(...)` / `fetch(...)` after printing.
         let mut module_names = collect_module_names(module);
         module_names.extend(collect_free_reference_names(module, self.unresolved_mark));
-        let binding_infos = collect_top_level_binding_infos(module);
+        let mut binding_infos = collect_top_level_binding_infos(module);
+        for info in binding_infos.values_mut() {
+            if self.kept.contains(&info.id) {
+                info.exported = true;
+            }
+        }
+        let binding_infos = binding_infos;
         let written = BindingUseIndex::collect_direct_write_bindings(module);
         let shadow_bindings = collect_export_shadow_bindings(module, &binding_infos, &written);
         if shadow_bindings.is_empty() {

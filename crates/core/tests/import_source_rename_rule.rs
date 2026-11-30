@@ -1317,6 +1317,159 @@ export const view = () => Rk.createElement(Ab, null);
 }
 
 // ---------------------------------------------------------------------------
+// Freed names
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_freed_name_lets_a_local_export_take_it() {
+    assert_renamed(
+        r#"
+import * as a from "./dep.js";
+function f(n) { return a.x(n); }
+export { f as a };
+"#,
+        r#"
+import * as dep from "./dep.js";
+export function a(n) { return dep.x(n); }
+"#,
+    );
+}
+
+#[test]
+fn a_freed_name_lets_a_named_import_drop_its_suffix() {
+    assert_renamed(
+        r#"
+import a from "./dep.js";
+import { a as a_1 } from "./other.js";
+use(a, a_1);
+"#,
+        r#"
+import dep from "./dep.js";
+import { a } from "./other.js";
+use(dep, a);
+"#,
+    );
+}
+
+#[test]
+fn a_freed_name_does_not_replace_a_readable_named_import_local() {
+    // Only a `_N` suffix alias goes back to its imported name.
+    assert_renamed(
+        r#"
+import * as q from "./dep.js";
+import { q as is } from "./other.js";
+use(q, is);
+"#,
+        r#"
+import * as dep from "./dep.js";
+import { q as is } from "./other.js";
+use(dep, is);
+"#,
+    );
+}
+
+#[test]
+fn a_freed_name_stays_blocked_by_a_scope_that_declares_it() {
+    // `f` → `a` would make `g`'s parameter capture the call.
+    assert_renamed(
+        r#"
+import * as a from "./dep.js";
+function f(n) { return a.x(n); }
+function g(a) { return f(a); }
+export { f as a, g };
+"#,
+        r#"
+import * as dep from "./dep.js";
+function f(n) { return dep.x(n); }
+function g(a) { return f(a); }
+export { f as a, g };
+"#,
+    );
+}
+
+#[test]
+fn a_require_alias_this_pass_named_keeps_its_name_over_its_export_name() {
+    // `Ab` is a generated alias, so the source names the binding; the rerun
+    // export pass must not hand it back to `Ab`.
+    assert_renamed(
+        r#"
+var Qc = require("./x.js");
+Qc.run();
+export { Qc as Ab };
+"#,
+        r#"
+var x = require("./x.js");
+x.run();
+export { x as Ab };
+"#,
+    );
+}
+
+/// Decompiles `input`, asserts the result, and asserts that decompiling the
+/// result again changes nothing.
+fn assert_pipeline_stable(input: &str, expected: &str) {
+    let first = render(input);
+    assert_eq_normalized(&first, expected);
+    assert_eq_normalized(&render(&first), &first);
+}
+
+#[test]
+fn pipeline_promotes_an_export_whose_name_a_namespace_import_held() {
+    assert_pipeline_stable(
+        r#"
+import * as a from "./dep.js";
+function f(n) { return a.x(n); }
+export { f as a };
+"#,
+        r#"
+import * as dep from "./dep.js";
+export function a(n) {
+    return dep.x(n);
+}
+"#,
+    );
+}
+
+#[test]
+fn pipeline_promotes_an_export_whose_name_a_default_import_held() {
+    assert_pipeline_stable(
+        r#"
+import a from "./dep.js";
+function f(n) { return a(n); }
+export { f as a };
+"#,
+        r#"
+import dep from "./dep.js";
+export function a(n) {
+    return dep(n);
+}
+"#,
+    );
+}
+
+#[test]
+fn pipeline_keeps_an_export_whose_freed_name_a_scope_still_declares() {
+    assert_pipeline_stable(
+        r#"
+import * as a from "./dep.js";
+function f(n) { return a.x(n); }
+function g(a) { return f(a); }
+export { f as a, g };
+"#,
+        r#"
+import * as dep from "./dep.js";
+function f(n) {
+    return dep.x(n);
+}
+function g(a) {
+    return f(a);
+}
+export { f as a, g };
+"#,
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Unpack
 // ---------------------------------------------------------------------------
 
@@ -1443,6 +1596,59 @@ fn unpacked_consumer_names_a_require_kept_inside_a_function() {
     assert!(
         consumer.contains(r#"const module200_2 = require("./module-200_2.js");"#)
             && consumer.contains("module200_2.run()"),
+        "{consumer}"
+    );
+}
+
+#[test]
+fn unpacked_module_promotes_an_export_whose_name_its_namespace_import_held() {
+    let source = r#"
+(() => {
+  var __webpack_modules__ = {
+    10: (e, t, r) => {
+      "use strict";
+      r.r(t);
+      r.d(t, { x: () => n });
+      function n(v) { return v + 1; }
+    },
+    20: (e, t, r) => {
+      "use strict";
+      r.r(t);
+      r.d(t, { a: () => o });
+      var a = r(10);
+      function o(v) { return Object.keys(a).length + v; }
+    },
+    30: (e, t, r) => {
+      "use strict";
+      var s = r(20);
+      console.log(s.a(1));
+    },
+  };
+  var __webpack_module_cache__ = {};
+  function __webpack_require__(id) {
+    var c = __webpack_module_cache__[id];
+    if (c !== undefined) return c.exports;
+    var m = (__webpack_module_cache__[id] = { exports: {} });
+    __webpack_modules__[id](m, m.exports, __webpack_require__);
+    return m.exports;
+  }
+  __webpack_require__.d = (e, d) => { for (var k in d) if (__webpack_require__.o(d, k) && !__webpack_require__.o(e, k)) Object.defineProperty(e, k, { enumerable: true, get: d[k] }); };
+  __webpack_require__.o = (o, p) => Object.prototype.hasOwnProperty.call(o, p);
+  __webpack_require__.r = (e) => { if (typeof Symbol !== "undefined" && Symbol.toStringTag) Object.defineProperty(e, Symbol.toStringTag, { value: "Module" }); Object.defineProperty(e, "__esModule", { value: true }); };
+  __webpack_require__(30);
+})();
+"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    let module = module_code(&output.modules, "module-20.js");
+    assert!(
+        module.contains(r#"import * as module10 from "./module-10.js";"#)
+            && module.contains("export function a(v)")
+            && module.contains("Object.keys(module10)"),
+        "{module}"
+    );
+    let consumer = module_code(&output.modules, "module-30.js");
+    assert!(
+        consumer.contains(r#"import { a } from "./module-20.js";"#),
         "{consumer}"
     );
 }

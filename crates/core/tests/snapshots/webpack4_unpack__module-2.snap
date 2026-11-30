@@ -117,10 +117,9 @@ function N(e, ...n) {
     return E(f, P("fork", e, n));
 }
 export { N as k };
-function M(e, ...n) {
+export function r(e, ...n) {
     return x(N(e, ...n));
 }
-export { M as r };
 function A(...t) {
     if (t.length > 1) {
         return O(t.map((e)=>A(e)));

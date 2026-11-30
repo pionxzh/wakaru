@@ -827,11 +827,13 @@ import l from "./module-9.js";
 a.a();
 export const buffers = l.a;
 "#;
+    // `ImportSourceRename` names the default import `module12`, which frees
+    // `a`, so the decomposed alias drops its `_1` suffix.
     let expected = r#"
 import module12 from "./module-12.js";
-import { a as a_1 } from "./module-9.js";
+import { a } from "./module-9.js";
 module12.a();
-export const buffers = a_1;
+export const buffers = a;
 "#;
     assert_eq_normalized(
         &run_decomp_then_late_pipeline(input, &facts),
