@@ -372,6 +372,8 @@ fn rule_descriptors_expose_dependency_metadata() {
     assert_eq!(
         requires("UnEsm"),
         &[
+            "UnInteropRequireDefault",
+            "UnInteropRequireWildcard",
             "UnCurlyBraces",
             "UnAssignmentMerging",
             "UnVariableMergingDeclsOnly",
@@ -392,6 +394,59 @@ fn rule_descriptors_expose_dependency_metadata() {
         &["SmartRename", "ExtractInlinedFunction"]
     );
     assert_eq!(requires("DeadImports"), &["DeadDecls"]);
+}
+
+/// The hard chains and confirmed edges in docs/rule-dependency-inventory.md,
+/// as (producer, consumer) pairs: each consumer declares its producer.
+#[test]
+fn documented_rule_dependencies_are_declared() {
+    let descriptors = wakaru_core::rule_descriptors();
+    let requires = |id: &str| {
+        descriptors
+            .iter()
+            .find(|descriptor| descriptor.id == id)
+            .map(|descriptor| descriptor.requires)
+            .unwrap_or_else(|| panic!("missing descriptor {id}"))
+    };
+
+    for (producer, consumer) in [
+        ("UnBracketNotation", "UnInteropRequireDefault"),
+        ("UnIndirectCall", "UnInteropRequireWildcard"),
+        ("UnAssignmentMerging", "UnEsm"),
+        ("UnVariableMergingDeclsOnly", "UnEsm"),
+        ("UnWebpackInterop", "UnEsm"),
+        ("UnInteropRequireDefault", "UnEsm"),
+        ("UnInteropRequireWildcard", "UnEsm"),
+        ("UnEsm", "UnAsyncAwait"),
+        ("UnComputedProperties", "SimplifySequence"),
+        ("UnPossibleConstructorReturn", "UnEs6Class"),
+        ("UnIife", "UnEs6Class"),
+        ("UnSpreadArrayLiteral2", "UnEs6Class"),
+        ("UnEs6Class", "UnClassFields"),
+        ("UnPrototypeClass", "UnClassCallCheck2"),
+        ("VarDeclToLetConst", "UnPrototypeClass"),
+        ("UnPrototypeClass", "ArrowFunction"),
+        ("ArgRest", "UnRestArrayCopy"),
+        ("ArrowFunction", "ArrowReturn"),
+        ("UnWebpackDefineGetters", "UnWebpackObjectGetters"),
+        ("SmartInline", "UnIife2"),
+        ("UnNullishCoalescing", "UnConditionals"),
+        ("UnOptionalChaining", "UnConditionals"),
+        ("UnToConsumableArray", "UnSpreadArrayLiteral"),
+        ("UnArgumentSpread", "UnSpreadArrayLiteral"),
+        ("UnArrayConcatSpread", "UnSpreadArrayLiteral"),
+        ("UnParameters", "UnArrayConcatSpreadRest"),
+        ("UnArrayConcatSpreadRest", "UnSpreadArrayLiteral2"),
+        ("FlipComparisons", "UnParameters"),
+        ("RemoveVoid", "UnParameters"),
+        ("UnConditionals", "UnParameters"),
+        ("UnCurlyBraces", "UnParameters"),
+    ] {
+        assert!(
+            requires(consumer).contains(&producer),
+            "{consumer} must declare {producer}"
+        );
+    }
 }
 
 #[test]

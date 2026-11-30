@@ -38,7 +38,11 @@ for the named semantic assumptions levels may rely on,
 ## Confirmed dependency chains
 
 Edges below are `confirmed` by experiment or by a dedicated regression test.
-The registry enforces the executable subset via `RuleDescriptor::requires`.
+The registry enforces the executable subset via `RuleDescriptor::requires`;
+`documented_rule_dependencies_are_declared` in
+`crates/core/tests/pipeline_helpers_rule.rs` checks that the edges below and the
+hard chains after them are declared there (UnAsyncAwait → UnWebpackInterop2
+through UnObjectRest3).
 
 ```
 UnBracketNotation ──→ UnInteropRequireDefault ──┐

@@ -725,7 +725,9 @@ define_rule_registry! {
     // is a comma expression, and splitting it into statements destroys the
     // object-building shape this rule folds back into a literal.
     ("UnComputedProperties", Syntax, run_un_computed_properties, standard_or_above),
-    ("SimplifySequence", Syntax, run_simplify_sequence, always_enabled),
+    ("SimplifySequence", Syntax, run_simplify_sequence, always_enabled, requires: [
+        "UnComputedProperties"
+    ]),
     // FlipComparisons moves `Infinity` to the right-hand side but not the
     // `1 / 0` it is minified to, so the division must be decoded first.
     ("UnInfinity", Syntax, run_un_infinity, always_enabled),
@@ -783,6 +785,8 @@ define_rule_registry! {
         "UnBracketNotation"
     ]),
     ("UnEsm", Helpers, run_un_esm, always_enabled, requires: [
+        "UnInteropRequireDefault",
+        "UnInteropRequireWildcard",
         "UnCurlyBraces",
         "UnAssignmentMerging",
         "UnVariableMergingDeclsOnly",
@@ -802,19 +806,28 @@ define_rule_registry! {
     ("UnBuiltinPrototype", Structural, run_un_builtin_prototype, standard_or_above),
     ("UnArgumentSpread", Structural, run_un_argument_spread, always_enabled),
     ("UnArrayConcatSpread", Structural, run_un_array_concat_spread, always_enabled),
-    ("UnSpreadArrayLiteral", Structural, run_un_spread_array_literal, always_enabled),
+    ("UnSpreadArrayLiteral", Structural, run_un_spread_array_literal, always_enabled, requires: [
+        "UnToConsumableArray",
+        "UnArgumentSpread",
+        "UnArrayConcatSpread"
+    ]),
     ("ObjectAssignSpread", Structural, run_object_assign_spread, always_enabled),
     ("UnVariableMerging", Structural, run_un_variable_merging, always_enabled),
     ("UnNullishCoalescing", Structural, run_un_nullish_coalescing, always_enabled),
     ("UnOptionalChaining", Structural, run_un_optional_chaining, always_enabled),
     ("UnIife", Complex, run_un_iife, always_enabled),
-    ("UnConditionals", Complex, run_un_conditionals, always_enabled),
+    ("UnConditionals", Complex, run_un_conditionals, always_enabled, requires: [
+        "UnNullishCoalescing",
+        "UnOptionalChaining"
+    ]),
     ("UnOptionalChaining2", Complex, run_un_optional_chaining, always_enabled, requires: [
         "UnConditionals"
     ]),
     ("UnParameters", Complex, run_un_parameters, always_enabled, requires: [
         "FlipComparisons",
-        "RemoveVoid"
+        "RemoveVoid",
+        "UnConditionals",
+        "UnCurlyBraces"
     ]),
     // UnParameters can remove a for-loop initializer, exposing `for(; test;)`.
     ("UnWhileLoop", Complex, run_un_while_loop, always_enabled, requires: [
@@ -831,13 +844,19 @@ define_rule_registry! {
     ]),
     ("UnEnum", Complex, run_un_enum, always_enabled),
     ("UnJsx", Complex, run_un_jsx, standard_or_above),
-    ("UnEs6Class", Complex, run_un_es6_class, always_enabled),
+    ("UnEs6Class", Complex, run_un_es6_class, always_enabled, requires: [
+        "UnPossibleConstructorReturn",
+        "UnIife",
+        "UnSpreadArrayLiteral2"
+    ]),
     // UnEs6Class can expose nested _assertThisInitialized(this) calls after
     // constructor recovery.
     ("UnAssertThisInitialized", Complex, run_un_assert_this_initialized, always_enabled, requires: [
         "UnEs6Class"
     ]),
-    ("UnClassFields", Complex, run_un_class_fields, always_enabled),
+    ("UnClassFields", Complex, run_un_class_fields, always_enabled, requires: [
+        "UnEs6Class"
+    ]),
     // UnConditionals expands compact Babel _defineProperty helpers into the
     // if/else shape recognized by UnDefineProperty. Run after UnClassFields so
     // Babel class-field helper calls can still prove class field provenance.
@@ -846,7 +865,9 @@ define_rule_registry! {
         "UnClassFields"
     ]),
     ("UnRegenerator", Complex, run_un_regenerator, always_enabled),
-    ("UnAsyncAwait", Complex, run_un_async_await, always_enabled),
+    ("UnAsyncAwait", Complex, run_un_async_await, always_enabled, requires: [
+        "UnEsm"
+    ]),
     // Async/regenerator recovery can expose assignment-form object rest.
     ("UnObjectRest3", Complex, run_un_object_rest_after_async, always_enabled, requires: [
         "UnAsyncAwait"
@@ -869,7 +890,9 @@ define_rule_registry! {
         "VarDeclToLetConst"
     ]),
     ("ObjShorthand", Modernization, run_obj_shorthand, always_enabled),
-    ("UnPrototypeClass", Modernization, run_un_prototype_class, standard_or_above),
+    ("UnPrototypeClass", Modernization, run_un_prototype_class, standard_or_above, requires: [
+        "VarDeclToLetConst"
+    ]),
     // UnEs6Class and UnPrototypeClass clone constructor bodies, including a
     // Babel classCallCheck that must stay while the constructor is still a
     // function. Strip it only after both recoveries have committed to class
@@ -879,8 +902,12 @@ define_rule_registry! {
     ]),
     ("Exponent", Modernization, run_exponent, always_enabled),
     ("ArgRest", Modernization, run_arg_rest, always_enabled),
-    ("UnRestArrayCopy", Modernization, run_un_rest_array_copy, always_enabled),
-    ("ArrowFunction", Modernization, run_arrow_function, always_enabled),
+    ("UnRestArrayCopy", Modernization, run_un_rest_array_copy, always_enabled, requires: [
+        "ArgRest"
+    ]),
+    ("ArrowFunction", Modernization, run_arrow_function, always_enabled, requires: [
+        "UnPrototypeClass"
+    ]),
     // TypeScript runtime namespaces use augmentation IIFEs. Run after UnEnum
     // has consumed genuine literal enum shapes and after ArrowFunction has
     // removed safe function-only semantics from eligible wrappers.
@@ -888,10 +915,14 @@ define_rule_registry! {
         "UnEnum",
         "ArrowFunction"
     ]),
-    ("ArrowReturn", Modernization, run_arrow_return, always_enabled),
+    ("ArrowReturn", Modernization, run_arrow_return, always_enabled, requires: [
+        "ArrowFunction"
+    ]),
     ("UnForOf", Modernization, run_un_for_of, always_enabled),
     ("UnWebpackDefineGetters", Cleanup, run_un_webpack_define_getters, always_enabled),
-    ("UnWebpackObjectGetters", Cleanup, run_un_webpack_object_getters, always_enabled),
+    ("UnWebpackObjectGetters", Cleanup, run_un_webpack_object_getters, always_enabled, requires: [
+        "UnWebpackDefineGetters"
+    ]),
     ("ImportDedup", Cleanup, run_import_dedup, always_enabled),
     ("UnExportRename", Cleanup, run_un_export_rename, always_enabled),
     ("UnImportRename", Cleanup, run_un_import_rename, always_enabled, requires: [
@@ -961,7 +992,8 @@ define_rule_registry! {
     ]),
     // SmartRename can recover argument names that make IIFE params readable.
     ("UnIife2", Cleanup, run_un_iife, always_enabled, requires: [
-        "SmartRename"
+        "SmartRename",
+        "SmartInline"
     ]),
     ("ExtractInlinedFunction", Cleanup, run_extract_inlined_function, always_enabled, requires: [
         "UnIife2"
