@@ -16,6 +16,7 @@
 //! the value a rest parameter holds. ADVANCED output renames the helper and
 //! may inline the call into an expression instead of a declaration.
 
+use crate::utils::matchers::static_member_prop_name;
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
     AssignOp, AssignTarget, BinaryOp, CallExpr, Callee, Constructor, Decl, DoWhileStmt, Expr,
@@ -28,7 +29,7 @@ use crate::analysis::binding_uses::BindingUseIndex;
 use crate::analysis::{binding_id, BindingId};
 use crate::collections::HashSet;
 use crate::rules::eval_utils::has_dynamic_scope_construct;
-use crate::rules::helper_matcher::{count_binding_refs, static_member_prop_name};
+use crate::rules::helper_matcher::count_binding_refs;
 use crate::rules::un_array_concat_spread::{collect_function_bindings, ClosureRuntime};
 use crate::utils::paren::strip_parens;
 

@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, DUMMY_SP};
@@ -18,7 +19,7 @@ use super::cross_module_helper_refs::{
 };
 use super::helper_matcher::{
     binding_key, for_each_initialized_declarator, member_prop_name,
-    remove_unused_helper_declarations, static_member_prop_name, NumericRequireNamespaces,
+    remove_unused_helper_declarations, NumericRequireNamespaces,
 };
 use super::transpiler_helper_utils::{
     remove_unused_helper_imports, BindingKey, LocalHelperContext, TranspilerHelperKind,

@@ -51,7 +51,7 @@ use crate::rules::cocos_rf::framed_cc_rf_push_calls;
 use crate::rules::eval_utils::{module_has_with_stmt, DirectEvalPresence};
 use crate::rules::un_enum::{exported_enum_public_name, folds_exported_enum, is_enum_iife_callee};
 use crate::rules::un_esmodule_flag::is_marker_stmt;
-use crate::utils::member::static_member_name;
+use crate::utils::matchers::static_member_name;
 use crate::utils::paren::strip_parens;
 use crate::utils::prototype_members::is_prototype_mutating_member_name;
 

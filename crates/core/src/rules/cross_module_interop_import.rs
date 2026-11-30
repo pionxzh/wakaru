@@ -36,6 +36,7 @@
 //! Anything else keeps the call.
 
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
@@ -52,7 +53,7 @@ use super::cross_module_helper_refs::{
     CrossModuleTsHelperRefs,
 };
 use super::decl_utils::{fresh_binding_ident, fresh_specifier_name};
-use super::helper_matcher::{binding_key, static_member_prop_name, BindingKey};
+use super::helper_matcher::{binding_key, BindingKey};
 use super::rename_utils::{collect_module_names, collect_unresolved_reference_names};
 use super::transpiler_helper_utils::TranspilerHelperKind;
 use crate::facts::{ExportKind, ModuleFacts, ModuleFactsMap, TypeScriptHelperKind};

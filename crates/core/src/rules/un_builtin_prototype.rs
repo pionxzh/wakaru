@@ -1,3 +1,4 @@
+use crate::utils::matchers::static_member_prop_name;
 use swc_core::common::{Mark, SyntaxContext, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, CallExpr, Callee, Expr, FnExpr, Ident, IdentName, Lit, MemberExpr, MemberProp,
@@ -7,7 +8,6 @@ use swc_core::ecma::utils::ExprFactory;
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
 use super::eval_utils::module_blocks_global_reference;
-use super::helper_matcher::static_member_prop_name;
 use super::rename_utils::module_declares_binding_named;
 use super::RewriteLevel;
 use crate::utils::paren::strip_parens;

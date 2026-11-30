@@ -33,7 +33,7 @@ use crate::unpacker::{
     span_byte_range, BundleFormat, DetectedBundle, DetectedModuleFailure, MappedCode,
     SourcePositions, UnpackResult, UnpackedModule,
 };
-use crate::utils::member::static_member_name;
+use crate::utils::matchers::static_member_name;
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
 

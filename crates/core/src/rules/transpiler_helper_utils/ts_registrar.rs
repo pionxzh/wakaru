@@ -8,6 +8,7 @@
 //! can attribute registered helper exports.
 
 use crate::collections::HashSet;
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, Callee, Expr, Function,
@@ -16,8 +17,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::rules::helper_matcher::{
-    binding_key, binding_key_from_ident_pat, expr_matches_binding, static_member_prop_name,
-    BindingKey,
+    binding_key, binding_key_from_ident_pat, expr_matches_binding, BindingKey,
 };
 use crate::utils::paren::strip_parens;
 

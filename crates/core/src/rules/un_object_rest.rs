@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::atoms::Atom;
 use swc_core::common::util::take::Take;
@@ -27,8 +28,7 @@ use super::helper_matcher::{
     binding_key, for_each_initialized_declarator, member_prop_name,
     removable_without_remaining_refs, remove_fn_decls_from_body_by_binding,
     remove_import_specifiers_by_binding, remove_unused_helper_declarations,
-    remove_var_declarators_by_binding, static_member_prop_name, var_declarator_binding_key,
-    NumericRequireNamespaces,
+    remove_var_declarators_by_binding, var_declarator_binding_key, NumericRequireNamespaces,
 };
 use super::transpiler_helper_utils::{
     remove_unused_helper_imports, BindingKey, LocalHelperContext, TranspilerHelperKind,

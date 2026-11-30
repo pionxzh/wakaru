@@ -1,5 +1,6 @@
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,7 +28,6 @@ use super::eval_utils::{
 };
 use super::expr_utils::is_unresolved_ident;
 use super::extract_inlined_function::SharedExtractedFunctionNames;
-use super::helper_matcher::static_member_prop_name;
 use super::rename_utils::{
     collect_exported_binding_ids, collect_jsx_tag_bindings, collect_module_names,
     starts_with_lowercase, BindingId, BindingRename, BindingRenamer, JsxTagCollector,

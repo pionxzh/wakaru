@@ -27,7 +27,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::rules::expr_utils::is_unresolved_ident;
-use crate::utils::member::static_member_name;
+use crate::utils::matchers::static_member_name;
 use crate::utils::paren::strip_parens;
 
 /// Whether `module`, with no import or export declaration, assigns the whole

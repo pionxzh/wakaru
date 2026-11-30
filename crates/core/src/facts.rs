@@ -11,6 +11,7 @@
 //! `unpack()` path. Single-file `decompile()` does not use them.
 
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::{static_member_str, KeyParens};
 use std::fmt;
 
 use swc_core::atoms::Atom;
@@ -1324,7 +1325,7 @@ fn body_returns_cjs_namespace(stmts: &[Stmt]) -> bool {
                         && !declared_bindings.iter().any(|(name, _)| name == &id.sym))
             }
             Expr::Member(member) => {
-                static_member_prop_name(&member.prop) == Some("exports")
+                static_member_str(&member.prop, KeyParens::Strip) == Some("exports")
                     && matches!(strip_parens(member.obj.as_ref()), Expr::Ident(id)
                         if module_objects.contains(&binding_key(id))
                             || (id.sym.as_ref() == "module"
@@ -1710,17 +1711,6 @@ fn collect_registered_ts_helper_exports(
         helper_exports,
     };
     module.visit_with(&mut collector);
-}
-
-fn static_member_prop_name(prop: &MemberProp) -> Option<&str> {
-    match prop {
-        MemberProp::Ident(id) => Some(id.sym.as_ref()),
-        MemberProp::Computed(computed) => match strip_parens(&computed.expr) {
-            Expr::Lit(Lit::Str(value)) => value.value.as_str(),
-            _ => None,
-        },
-        MemberProp::PrivateName(_) => None,
-    }
 }
 
 fn push_ts_helper_export(

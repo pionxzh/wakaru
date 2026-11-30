@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::atoms::Atom;
 use swc_core::ecma::ast::{
@@ -8,7 +9,7 @@ use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::facts::{HelperKind, ModuleFactsMap, TypeScriptHelperKind};
 
-use super::helper_matcher::{binding_key, static_member_prop_name, BindingKey};
+use super::helper_matcher::{binding_key, BindingKey};
 use super::transpiler_helper_utils::TranspilerHelperKind;
 
 #[derive(Default)]

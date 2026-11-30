@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Span, Spanned, SyntaxContext, DUMMY_SP};
@@ -16,7 +17,7 @@ use crate::analysis::binding_uses::BindingUseIndex;
 use crate::facts::{ModuleFactsMap, TypeScriptHelperKind};
 
 use super::eval_utils::{js_source_mentions_binding, module_has_with_stmt, DirectEvalAnalyzer};
-use super::helper_matcher::{binding_key, static_member_prop_name, BindingKey};
+use super::helper_matcher::{binding_key, BindingKey};
 use super::rename_utils::{rename_bindings, BindingRename};
 use super::transpiler_helper_utils::{
     tslib_member_ts_helper_kind, tslib_require_ts_helper_kind, LocalHelperContext, TsHelperKind,

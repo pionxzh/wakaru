@@ -1,3 +1,4 @@
+use crate::utils::matchers::static_member_prop_name;
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrayLit, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp,
@@ -16,7 +17,7 @@ use crate::collections::{HashMap, HashSet};
 
 use super::arg_rest::find_rest_array_copy_proof;
 use super::eval_utils::{has_dynamic_scope_construct, node_has_dynamic_scope_construct};
-use super::helper_matcher::{binding_key, static_member_prop_name, BindingKey};
+use super::helper_matcher::{binding_key, BindingKey};
 use super::un_for_of::{collect_closure_jscomp_namespaces, strip_closure_indirect_call};
 use super::RewriteLevel;
 use crate::utils::paren::strip_parens;

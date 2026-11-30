@@ -149,9 +149,14 @@ pub(crate) fn static_member_str(prop: &MemberProp, key_parens: KeyParens) -> Opt
     }
 }
 
+/// [`static_member_str`] with the key read as written.
+pub(crate) fn static_member_prop_name(prop: &MemberProp) -> Option<&str> {
+    static_member_str(prop, KeyParens::Keep)
+}
+
 /// [`static_member_str`] as an atom, with the key read as written.
 pub(crate) fn static_member_name(prop: &MemberProp) -> Option<Atom> {
-    static_member_str(prop, KeyParens::Keep).map(Atom::from)
+    static_member_prop_name(prop).map(Atom::from)
 }
 
 /// Whether a property-key matcher accepts a computed string key `["k"]`.

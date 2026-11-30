@@ -53,7 +53,7 @@ use crate::rules::transpiler_helper_utils::{
     classify_interop_helper_expr, classify_interop_helper_function, TranspilerHelperKind,
 };
 use crate::rules::{analyze_export_storage_without_markers, ExportStorage, ExportStorageReport};
-use crate::utils::member::static_member_name;
+use crate::utils::matchers::static_member_name;
 use crate::utils::paren::strip_parens;
 
 /// The interop helpers one module exports.

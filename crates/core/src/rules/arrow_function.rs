@@ -1,6 +1,6 @@
 use crate::analysis::binding_uses::{BindingId, BindingUseIndex, UseKind};
 use crate::collections::{HashMap, HashSet};
-use crate::utils::member::static_member_name;
+use crate::utils::matchers::static_member_name;
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, SyntaxContext, DUMMY_SP};
 

@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 #[cfg(test)]
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -14,7 +15,7 @@ use super::helper_matcher::{
     remaining_refs_outside_declarations, remaining_refs_outside_var_declarators,
     removable_without_remaining_refs, removable_without_remaining_var_declarator_refs,
     remove_fn_decls_from_body_by_binding, remove_import_specifiers_by_binding,
-    remove_var_declarators_by_binding, static_member_prop_name,
+    remove_var_declarators_by_binding,
 };
 use crate::js_names::is_likely_generated_alias;
 use crate::provider_helpers::ProviderHelpers;

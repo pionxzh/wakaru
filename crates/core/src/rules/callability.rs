@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::utils::matchers::static_member_prop_name;
 
 use swc_core::atoms::Atom;
 use swc_core::ecma::ast::{
@@ -11,9 +12,7 @@ use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::utils::paren::strip_parens;
 
-use super::helper_matcher::{
-    binding_key, expr_binding_key, member_prop_name, static_member_prop_name, BindingKey,
-};
+use super::helper_matcher::{binding_key, expr_binding_key, member_prop_name, BindingKey};
 
 /// Bindings whose current uses still require an ordinary function's
 /// `[[Call]]`. Function-to-class rules must not recover these bindings until
