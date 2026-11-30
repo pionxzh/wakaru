@@ -16,7 +16,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::facts::{ModuleFactsMap, TypeScriptHelperKind};
-use crate::utils::matchers::static_prop_name;
+use crate::utils::matchers::{global_ident, static_prop_name};
 use crate::utils::paren::strip_parens;
 
 use super::cross_module_helper_refs::{
@@ -1976,7 +1976,9 @@ fn reattach_elided_object_rest_in_module_items(
     }
 
     for rest_idx in 0..items.len() {
-        let Some(rest_binding) = module_item_single_undefined_binding(&items[rest_idx]) else {
+        let Some(rest_binding) =
+            module_item_single_undefined_binding(&items[rest_idx], unresolved_mark)
+        else {
             continue;
         };
         let preceding: Vec<Stmt> = items[..rest_idx]
@@ -2041,7 +2043,8 @@ fn reattach_elided_object_rest_in_stmts(
     }
 
     for rest_idx in 0..stmts.len() {
-        let Some(rest_binding) = stmt_single_undefined_binding(&stmts[rest_idx]) else {
+        let Some(rest_binding) = stmt_single_undefined_binding(&stmts[rest_idx], unresolved_mark)
+        else {
             continue;
         };
         let preceding = stmts[..rest_idx].to_vec();
@@ -2161,7 +2164,8 @@ fn reattach_elided_object_rest_in_stmt(
     };
 
     for rest_idx in 0..var.decls.len() {
-        let Some(rest_binding) = undefined_ident_declarator(&var.decls[rest_idx]) else {
+        let Some(rest_binding) = undefined_ident_declarator(&var.decls[rest_idx], unresolved_mark)
+        else {
             continue;
         };
 
@@ -2241,29 +2245,32 @@ impl VisitMut for ElidedRestSpreadReplacer<'_> {
     }
 }
 
-fn module_item_single_undefined_binding(item: &ModuleItem) -> Option<BindingIdent> {
+fn module_item_single_undefined_binding(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+) -> Option<BindingIdent> {
     let ModuleItem::Stmt(stmt) = item else {
         return None;
     };
-    stmt_single_undefined_binding(stmt)
+    stmt_single_undefined_binding(stmt, unresolved_mark)
 }
 
-fn stmt_single_undefined_binding(stmt: &Stmt) -> Option<BindingIdent> {
+fn stmt_single_undefined_binding(stmt: &Stmt, unresolved_mark: Mark) -> Option<BindingIdent> {
     let Stmt::Decl(Decl::Var(var)) = stmt else {
         return None;
     };
     let [decl] = var.decls.as_slice() else {
         return None;
     };
-    undefined_ident_declarator(decl)
+    undefined_ident_declarator(decl, unresolved_mark)
 }
 
-fn undefined_ident_declarator(decl: &VarDeclarator) -> Option<BindingIdent> {
+fn undefined_ident_declarator(decl: &VarDeclarator, unresolved_mark: Mark) -> Option<BindingIdent> {
     let Pat::Ident(binding) = &decl.name else {
         return None;
     };
     match &decl.init {
-        Some(init) if is_undefined_expr(init) => Some(binding.clone()),
+        Some(init) if global_ident(init, "undefined", unresolved_mark) => Some(binding.clone()),
         None => Some(binding.clone()),
         _ => None,
     }
@@ -2283,10 +2290,6 @@ fn set_stmt_single_decl_init(stmt: &mut Stmt, init: Box<Expr>) {
         return;
     };
     decl.init = Some(init);
-}
-
-fn is_undefined_expr(expr: &Expr) -> bool {
-    matches!(strip_parens(expr), Expr::Ident(id) if id.sym.as_ref() == "undefined")
 }
 
 /// Extracted info from a preceding statement that accesses the same source object.

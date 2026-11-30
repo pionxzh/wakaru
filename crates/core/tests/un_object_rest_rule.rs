@@ -1455,6 +1455,35 @@ use(out);
 }
 
 #[test]
+fn elided_rest_needs_the_global_undefined() {
+    // `undefined` is a parameter here, so `rest_info` holds the caller's
+    // value; it is not an elided rest binding waiting for its initializer.
+    let input = r#"
+var __getOwnPropSymbols = Object.getOwnPropertySymbols;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __propIsEnum = Object.prototype.propertyIsEnumerable;
+var __objRest = (source, exclude) => {
+    var target = {};
+    for (var prop in source)
+        if (__hasOwnProp.call(source, prop) && exclude.indexOf(prop) < 0)
+            target[prop] = source[prop];
+    if (source != null && __getOwnPropSymbols)
+        for (var prop of __getOwnPropSymbols(source))
+            if (exclude.indexOf(prop) < 0 && __propIsEnum.call(source, prop))
+                target[prop] = source[prop];
+    return target;
+};
+function read_app(app_info, undefined) {
+    const _a = app_info, { name } = _a, rest_info = undefined, out = { ...__objRest(_a, ["name"]), name };
+    return [out, rest_info];
+}
+use(read_app);
+"#;
+    let output = render(input);
+    assert!(output.contains("rest_info = undefined"), "{output}");
+}
+
+#[test]
 fn named_owp_helper_for_in_requires_guarded_copy() {
     let input = r#"
 function m(e, t) {
