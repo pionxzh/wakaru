@@ -1616,3 +1616,31 @@ var lib = ((Object) => {{
     let output = render_rule(&input, UnObjectSpread::new_with_mark);
     assert_eq_normalized(&output, &input);
 }
+
+const ARGUMENTS_COPY_CALLEE: &str = r#"(function(target) {
+        for (var i = 1; i < arguments.length; i++) {
+            var source = arguments[i];
+            for (var key in source) {
+                Object.defineProperty(target, key, Object.getOwnPropertyDescriptor(source, key));
+            }
+        }
+        return target;
+    })"#;
+
+#[test]
+fn inline_arguments_copy_with_global_object_becomes_spread() {
+    let input =
+        format!("function make(a, b) {{\n    return {ARGUMENTS_COPY_CALLEE}({{}}, a, b);\n}}\n");
+    let output = render_rule(&input, UnObjectSpread::new_with_mark);
+    assert!(output.contains("...a"), "{output}");
+}
+
+#[test]
+fn inline_arguments_copy_with_local_object_is_kept() {
+    // `Object` is a parameter, so the loop may do anything but copy.
+    let input = format!(
+        "function make(Object, a, b) {{\n    return {ARGUMENTS_COPY_CALLEE}({{}}, a, b);\n}}\n"
+    );
+    let output = render_rule(&input, UnObjectSpread::new_with_mark);
+    assert!(!output.contains("...a"), "{output}");
+}

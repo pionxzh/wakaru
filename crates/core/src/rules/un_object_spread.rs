@@ -25,6 +25,7 @@ use super::transpiler_helper_utils::{
 };
 use crate::analysis::binding_uses::BindingUseIndex;
 
+use crate::utils::matchers::is_unresolved_or_unguarded_ident;
 use crate::utils::paren::strip_parens;
 
 /// Detects and replaces `_extends` and `_objectSpread2` helper calls with
@@ -306,6 +307,9 @@ struct EsbuildObjectBuiltinAliases {
     /// once an alias was found. Neither the aliases above nor a helper built
     /// on them may be one of these.
     written: HashSet<BindingKey>,
+    /// The mark the aliases were collected with; the helper bodies read
+    /// `Object` through it too.
+    unresolved_mark: Option<Mark>,
 }
 
 impl EsbuildObjectBuiltinAliases {
@@ -408,7 +412,10 @@ fn collect_esbuild_object_builtin_aliases(
     module: &Module,
     unresolved_mark: Option<Mark>,
 ) -> EsbuildObjectBuiltinAliases {
-    let mut aliases = EsbuildObjectBuiltinAliases::default();
+    let mut aliases = EsbuildObjectBuiltinAliases {
+        unresolved_mark,
+        ..Default::default()
+    };
 
     for_each_initialized_declarator(module, |binding, init, _| {
         let key = binding_key(binding);
@@ -456,14 +463,11 @@ fn collect_esbuild_object_builtin_aliases(
 }
 
 fn object_builtin_alias_kind(expr: &Expr, unresolved_mark: Option<Mark>) -> Option<&'static str> {
-    let is_global_object = |obj: &Ident| {
-        obj.sym.as_ref() == "Object" && unresolved_mark.is_none_or(|mark| obj.ctxt.outer() == mark)
-    };
     let Expr::Member(member) = strip_parens(expr) else {
         return None;
     };
     if let Expr::Ident(obj) = member.obj.as_ref() {
-        if is_global_object(obj) {
+        if is_unresolved_or_unguarded_ident(obj, "Object", unresolved_mark) {
             match static_member_prop_name(&member.prop) {
                 Some("defineProperty") => return Some("defineProperty"),
                 Some("defineProperties") => return Some("defineProperties"),
@@ -480,7 +484,9 @@ fn object_builtin_alias_kind(expr: &Expr, unresolved_mark: Option<Mark>) -> Opti
     let Expr::Ident(obj) = proto_member.obj.as_ref() else {
         return None;
     };
-    if !is_global_object(obj) || !member_prop_name(&proto_member.prop, "prototype") {
+    if !is_unresolved_or_unguarded_ident(obj, "Object", unresolved_mark)
+        || !member_prop_name(&proto_member.prop, "prototype")
+    {
         return None;
     }
     match static_member_prop_name(&member.prop) {
@@ -518,6 +524,7 @@ fn esbuild_define_normal_prop_helper_matches(
         key,
         value,
         define_property_aliases: &aliases.define_property,
+        unresolved_mark: aliases.unresolved_mark,
         saw_define_property: false,
         saw_fallback_assign: false,
     };
@@ -686,6 +693,7 @@ fn spread_props_expr_matches(
         &call.callee,
         &aliases.define_properties,
         "defineProperties",
+        aliases.unresolved_mark,
     ) || !is_binding_ref(&call.args[0].expr, target)
     {
         return false;
@@ -701,6 +709,7 @@ fn spread_props_expr_matches(
             &descs_call.callee,
             &aliases.get_own_property_descriptors,
             "getOwnPropertyDescriptors",
+            aliases.unresolved_mark,
         )
 }
 
@@ -709,6 +718,7 @@ struct DefineNormalPropMarker<'a> {
     key: &'a Ident,
     value: &'a Ident,
     define_property_aliases: &'a HashSet<BindingKey>,
+    unresolved_mark: Option<Mark>,
     saw_define_property: bool,
     saw_fallback_assign: bool,
 }
@@ -724,6 +734,7 @@ impl Visit for DefineNormalPropMarker<'_> {
                 &call.callee,
                 self.define_property_aliases,
                 "defineProperty",
+                self.unresolved_mark,
             )
         {
             self.saw_define_property = true;
@@ -836,6 +847,7 @@ fn callee_matches_alias_or_object_member(
     callee: &Callee,
     aliases: &HashSet<BindingKey>,
     member_name: &str,
+    unresolved_mark: Option<Mark>,
 ) -> bool {
     let Callee::Expr(expr) = callee else {
         return false;
@@ -843,7 +855,7 @@ fn callee_matches_alias_or_object_member(
     match strip_parens(expr) {
         Expr::Ident(id) => aliases.contains(&binding_key(id)),
         Expr::Member(member) => {
-            matches!(member.obj.as_ref(), Expr::Ident(obj) if obj.sym.as_ref() == "Object")
+            matches!(member.obj.as_ref(), Expr::Ident(obj) if is_unresolved_or_unguarded_ident(obj, "Object", unresolved_mark))
                 && member_prop_name(&member.prop, member_name)
         }
         _ => false,
@@ -1158,7 +1170,10 @@ fn is_inline_object_spread_helper(
                 &fn_expr.function,
                 esbuild_aliases,
                 esbuild_define_normal_prop_helpers,
-            ) || function_matches_arguments_object_spread(&fn_expr.function)
+            ) || function_matches_arguments_object_spread(
+                &fn_expr.function,
+                esbuild_aliases.unresolved_mark,
+            )
         }
         Expr::Arrow(arrow) => {
             let Some((target, source)) = arrow_param_pair(&arrow.params) else {
@@ -1229,7 +1244,10 @@ fn block_single_return_expr(stmts: &[Stmt]) -> Option<&Expr> {
     Some(arg)
 }
 
-fn function_matches_arguments_object_spread(function: &Function) -> bool {
+fn function_matches_arguments_object_spread(
+    function: &Function,
+    unresolved_mark: Option<Mark>,
+) -> bool {
     let Some(body) = &function.body else {
         return false;
     };
@@ -1253,13 +1271,14 @@ fn function_matches_arguments_object_spread(function: &Function) -> bool {
         return false;
     }
 
-    let mut marker = ArgumentsSpreadMarker::new(&target.id);
+    let mut marker = ArgumentsSpreadMarker::new(&target.id, unresolved_mark);
     copy_stmt.visit_with(&mut marker);
     marker.is_match()
 }
 
 struct ArgumentsSpreadMarker<'a> {
     target: &'a Ident,
+    unresolved_mark: Option<Mark>,
     saw_arguments_ref: bool,
     saw_target_write: bool,
     saw_unsafe_target_write: bool,
@@ -1268,9 +1287,10 @@ struct ArgumentsSpreadMarker<'a> {
 }
 
 impl<'a> ArgumentsSpreadMarker<'a> {
-    fn new(target: &'a Ident) -> Self {
+    fn new(target: &'a Ident, unresolved_mark: Option<Mark>) -> Self {
         Self {
             target,
+            unresolved_mark,
             saw_arguments_ref: false,
             saw_target_write: false,
             saw_unsafe_target_write: false,
@@ -1307,7 +1327,7 @@ impl Visit for ArgumentsSpreadMarker<'_> {
         if let Callee::Expr(callee) = &call.callee {
             if let Expr::Member(member) = strip_parens(callee.as_ref()) {
                 if let Expr::Ident(obj) = member.obj.as_ref() {
-                    if obj.sym.as_ref() == "Object" {
+                    if is_unresolved_or_unguarded_ident(obj, "Object", self.unresolved_mark) {
                         match static_member_prop_name(&member.prop) {
                             Some("defineProperty" | "defineProperties") => {
                                 self.saw_object_define_property = true;
