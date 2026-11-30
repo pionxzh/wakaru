@@ -7981,6 +7981,50 @@ log(exports.Mode.None);
     assert_valid_esm(&output);
 }
 
+/// An exported enum is left for `UnEnum` only when `UnEnum` folds it. A
+/// function defined before the IIFE that reads the export keeps `UnEnum`
+/// from folding, so the export is recovered here instead of leaving
+/// `exports.Mode` in ES module output.
+#[test]
+fn enum_initializer_un_enum_declines_is_recovered_here() {
+    // shape: producer typescript@5.9.3 module=CommonJS (enum emit), with a
+    // hypothetical earlier reader.
+    let input = r#"
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.readMode = exports.Mode = void 0;
+function readMode() { return exports.Mode; }
+exports.readMode = readMode;
+var Mode;
+(function (Mode) {
+  Mode[Mode["On"] = 0] = "On";
+})(Mode || (exports.Mode = Mode = {}));
+"#;
+    let output = render_pipeline(input);
+    assert!(!output.contains("exports"), "{output}");
+    // `readMode` and the export read the binding the IIFE argument writes.
+    assert!(output.contains("export { _Mode as Mode }"), "{output}");
+    assert!(output.contains("return _Mode;"), "{output}");
+    assert!(output.contains("(_Mode = Mode = {})"), "{output}");
+    assert_valid_esm(&output);
+
+    // The older `L = exports.x || (exports.x = {})` argument.
+    let input = r#"
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.readMode = exports.Mode = void 0;
+function readMode() { return exports.Mode; }
+exports.readMode = readMode;
+var Mode;
+(function (Mode) {
+  Mode[Mode["On"] = 0] = "On";
+})(Mode = exports.Mode || (exports.Mode = {}));
+"#;
+    let output = render_pipeline(input);
+    assert!(!output.contains("exports"), "{output}");
+    assert_valid_esm(&output);
+}
+
 #[test]
 fn namespace_initializer_does_not_hide_a_shadowed_read() {
     // A read under a parameter with the local's name cannot become that

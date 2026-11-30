@@ -110,36 +110,18 @@ fn process_module_items_for_enum(items: &mut Vec<ModuleItem>, unresolved_mark: O
                             continue;
                         }
 
-                        if let Some((public_name, members)) = unresolved_mark
-                            .and_then(|mark| {
-                                parse_exported_enum_iife(next_stmt, &bare_var_ident, mark)
-                            })
-                            .filter(|(public_name, _)| !exported_names.contains(public_name))
-                            .filter(|_| {
-                                let (front, back) = remaining.as_slices();
-                                local_is_written_only_by_enum_arg(
-                                    &[items, &[ModuleItem::Stmt(stmt.clone())], &front[1..], back],
-                                    &bare_var_ident,
-                                )
-                            })
-                            .filter(|(public_name, _)| {
-                                // Earlier items matter too: a function defined
-                                // before the IIFE can defer a read of
-                                // `exports.X` until after the fold removed its
-                                // only write.
-                                !module_items_reference_public_export(
-                                    items.iter().chain(remaining.iter().skip(1)),
-                                    public_name,
-                                    unresolved_mark.expect("exported enum parsing requires a mark"),
-                                    enclosing_cc_rf_push_span(
-                                        items.iter(),
-                                        remaining.iter().skip(1),
-                                        unresolved_mark
-                                            .expect("exported enum parsing requires a mark"),
-                                    ),
-                                )
-                            })
-                        {
+                        if let Some((public_name, members)) = unresolved_mark.and_then(|mark| {
+                            let (front, back) = remaining.as_slices();
+                            bare_var_exported_enum_fold(
+                                items,
+                                &ModuleItem::Stmt(stmt.clone()),
+                                &bare_var_ident,
+                                next_stmt,
+                                &[&front[1..], back],
+                                &exported_names,
+                                mark,
+                            )
+                        }) {
                             remaining.pop_front();
                             let new_stmt = build_enum_var_decl(&bare_var_ident, members, &stmt);
                             items.push(ModuleItem::Stmt(new_stmt));
@@ -158,54 +140,14 @@ fn process_module_items_for_enum(items: &mut Vec<ModuleItem>, unresolved_mark: O
                 }
 
                 if let Some((local_ident, public_name, members, arg_kind)) = unresolved_mark
-                    .and_then(|mark| parse_exported_enum_iife_standalone(&stmt, mark))
-                    .filter(|(_, public_name, _, _)| !exported_names.contains(public_name))
-                    .filter(|(local_ident, public_name, _, arg_kind)| {
-                        if *arg_kind == ExportedEnumArgKind::Collapsed {
-                            // Collapsed `exports.X || (exports.X = {})` has no
-                            // local assignment and no `var Local`. Synthesize
-                            // the public name only when it is legal as a
-                            // binding and appears nowhere else in the module
-                            // (no declaration to collide with, no global
-                            // reference to capture) — including inside
-                            // direct eval sources, which the AST scan
-                            // cannot see.
-                            is_valid_identifier_name(&local_ident.sym)
-                                && !is_reserved_binding_name(&local_ident.sym)
-                                && !module_items_use_name(
-                                    items.iter().chain(remaining.iter()),
-                                    &local_ident.sym,
-                                )
-                                && !module_items_direct_eval_can_observe(
-                                    items.iter().chain(remaining.iter()),
-                                    &local_ident.sym,
-                                )
-                        } else {
-                            let (front, back) = remaining.as_slices();
-                            has_safe_prior_bare_var(
-                                items,
-                                local_ident,
-                                public_name,
-                                unresolved_mark.expect("exported enum parsing requires a mark"),
-                            ) && local_is_written_only_by_enum_arg(
-                                &[items, front, back],
-                                local_ident,
-                            )
-                        }
-                    })
-                    .filter(|(_, public_name, _, _)| {
-                        // Earlier items matter too: a function defined
-                        // before the IIFE can defer a read of `exports.X`
-                        // until after the fold removed its only write.
-                        !module_items_reference_public_export(
-                            items.iter().chain(remaining.iter()),
-                            public_name,
-                            unresolved_mark.expect("exported enum parsing requires a mark"),
-                            enclosing_cc_rf_push_span(
-                                items.iter(),
-                                remaining.iter(),
-                                unresolved_mark.expect("exported enum parsing requires a mark"),
-                            ),
+                    .and_then(|mark| {
+                        let (front, back) = remaining.as_slices();
+                        standalone_exported_enum_fold(
+                            items,
+                            &stmt,
+                            &[front, back],
+                            &exported_names,
+                            mark,
                         )
                     })
                 {
@@ -261,6 +203,146 @@ fn process_module_items_for_enum(items: &mut Vec<ModuleItem>, unresolved_mark: O
             }
         }
     }
+}
+
+/// Whether `UnEnum` folds the exported enum IIFE `items[index]`,
+/// `(function (e) { … })(L || (exports.X = L = {}))` and the other
+/// argument forms, into an ES module export of `X`, by the checks it makes
+/// when it meets the statement in `items`.
+///
+/// `UnEsm`'s export storage calls this to decide whether it may leave
+/// `exports.X` for this rule; when the fold is declined, `UnEsm` recovers
+/// the export itself.
+pub(crate) fn folds_exported_enum(
+    items: &[ModuleItem],
+    index: usize,
+    unresolved_mark: Mark,
+) -> bool {
+    let ModuleItem::Stmt(stmt) = &items[index] else {
+        return false;
+    };
+    let exported_names = collect_exported_names(items);
+    let after: &[&[ModuleItem]] = &[&items[index + 1..]];
+    if let Some(ModuleItem::Stmt(previous)) = index.checked_sub(1).map(|previous| &items[previous])
+    {
+        if let Some(bare_var_ident) = get_bare_var_decl_ident(previous) {
+            if parse_enum_iife(stmt, &bare_var_ident).is_some() {
+                return false;
+            }
+            if bare_var_exported_enum_fold(
+                &items[..index - 1],
+                &items[index - 1],
+                &bare_var_ident,
+                stmt,
+                after,
+                &exported_names,
+                unresolved_mark,
+            )
+            .is_some()
+            {
+                return true;
+            }
+        }
+    }
+    if parse_enum_iife_standalone(stmt).is_some() {
+        return false;
+    }
+    let before = &items[..index];
+    standalone_exported_enum_fold(before, stmt, after, &exported_names, unresolved_mark).is_some()
+        || kept_exported_enum_iife(before, stmt, after, &exported_names, unresolved_mark).is_some()
+}
+
+/// The public name `exports.X` of the exported enum IIFE `stmt`, whether or
+/// not [`folds_exported_enum`] holds for it.
+pub(crate) fn exported_enum_public_name(stmt: &Stmt, unresolved_mark: Mark) -> Option<Atom> {
+    parse_exported_enum_iife_standalone(stmt, unresolved_mark)
+        .map(|(_, public_name, _, _)| public_name)
+}
+
+/// `var Local;` (`bare_var`, after the items `before`) followed by the
+/// exported enum IIFE `iife` (followed by the items `after`): its public
+/// name and members when the fold keeps the module's behavior.
+fn bare_var_exported_enum_fold(
+    before: &[ModuleItem],
+    bare_var: &ModuleItem,
+    bare_var_ident: &Ident,
+    iife: &Stmt,
+    after: &[&[ModuleItem]],
+    exported_names: &HashSet<Atom>,
+    unresolved_mark: Mark,
+) -> Option<(Atom, Vec<EnumMember>)> {
+    let (public_name, members) = parse_exported_enum_iife(iife, bare_var_ident, unresolved_mark)?;
+    if exported_names.contains(&public_name) {
+        return None;
+    }
+    let mut parts = vec![before, std::slice::from_ref(bare_var)];
+    parts.extend_from_slice(after);
+    if !local_is_written_only_by_enum_arg(&parts, bare_var_ident) {
+        return None;
+    }
+    // Earlier items matter too: a function defined before the IIFE can defer
+    // a read of `exports.X` until after the fold removed its only write.
+    let after_items = || after.iter().flat_map(|part| part.iter());
+    if module_items_reference_public_export(
+        before.iter().chain(after_items()),
+        &public_name,
+        unresolved_mark,
+        enclosing_cc_rf_push_span(before.iter(), after_items(), unresolved_mark),
+    ) {
+        return None;
+    }
+    Some((public_name, members))
+}
+
+/// The exported enum IIFE `stmt` without a `var Local;` right before it,
+/// between the items `before` and `after`: its local, public name, members,
+/// and argument form when the fold keeps the module's behavior.
+fn standalone_exported_enum_fold(
+    before: &[ModuleItem],
+    stmt: &Stmt,
+    after: &[&[ModuleItem]],
+    exported_names: &HashSet<Atom>,
+    unresolved_mark: Mark,
+) -> Option<(Ident, Atom, Vec<EnumMember>, ExportedEnumArgKind)> {
+    let (local_ident, public_name, members, arg_kind) =
+        parse_exported_enum_iife_standalone(stmt, unresolved_mark)?;
+    if exported_names.contains(&public_name) {
+        return None;
+    }
+    let after_items = || after.iter().flat_map(|part| part.iter());
+    let local_safe = if arg_kind == ExportedEnumArgKind::Collapsed {
+        // Collapsed `exports.X || (exports.X = {})` has no local assignment
+        // and no `var Local`. Synthesize the public name only when it is
+        // legal as a binding and appears nowhere else in the module (no
+        // declaration to collide with, no global reference to capture) —
+        // including inside direct eval sources, which the AST scan cannot
+        // see.
+        is_valid_identifier_name(&local_ident.sym)
+            && !is_reserved_binding_name(&local_ident.sym)
+            && !module_items_use_name(before.iter().chain(after_items()), &local_ident.sym)
+            && !module_items_direct_eval_can_observe(
+                before.iter().chain(after_items()),
+                &local_ident.sym,
+            )
+    } else {
+        let mut parts = vec![before];
+        parts.extend_from_slice(after);
+        has_safe_prior_bare_var(before, &local_ident, &public_name, unresolved_mark)
+            && local_is_written_only_by_enum_arg(&parts, &local_ident)
+    };
+    // Earlier items matter too: a function defined before the IIFE can defer
+    // a read of `exports.X` until after the fold removed its only write.
+    if !local_safe
+        || module_items_reference_public_export(
+            before.iter().chain(after_items()),
+            &public_name,
+            unresolved_mark,
+            enclosing_cc_rf_push_span(before.iter(), after_items(), unresolved_mark),
+        )
+    {
+        return None;
+    }
+    Some((local_ident, public_name, members, arg_kind))
 }
 
 fn module_items_reference_public_export<'a>(
@@ -1342,33 +1424,12 @@ fn keep_enum_iife_assign_of_exports(
     exported_names: &mut HashSet<Atom>,
     unresolved_mark: Mark,
 ) -> bool {
-    let Some((local_ident, public_name, members, arg_kind)) =
-        parse_exported_enum_iife_standalone(stmt, unresolved_mark)
+    let (front, back) = remaining.as_slices();
+    let Some((local_ident, public_name)) =
+        kept_exported_enum_iife(items, stmt, &[front, back], exported_names, unresolved_mark)
     else {
         return false;
     };
-    if arg_kind != ExportedEnumArgKind::AssignOfExports {
-        return false;
-    }
-    // The IIFE body stays verbatim, so any member kind is safe.
-    if exported_names.contains(&public_name) || members.is_empty() {
-        return false;
-    }
-    if prior_bare_var_index(items, &local_ident).is_none() {
-        return false;
-    }
-    let (front, back) = remaining.as_slices();
-    if !local_is_written_only_by_enum_arg(&[items, front, back], &local_ident) {
-        return false;
-    }
-    if module_items_reference_public_export(
-        items.iter().chain(remaining.iter()),
-        &public_name,
-        unresolved_mark,
-        enclosing_cc_rf_push_span(items.iter(), remaining.iter(), unresolved_mark),
-    ) {
-        return false;
-    }
     if !rewrite_enum_call_arg_to_local_empty(stmt, &local_ident) {
         return false;
     }
@@ -1381,6 +1442,43 @@ fn keep_enum_iife_assign_of_exports(
     );
     exported_names.insert(public_name);
     true
+}
+
+/// The local and public name of the exported enum IIFE `stmt` (between the
+/// items `before` and `after`) whose `L = exports.X || (exports.X = {})`
+/// argument [`keep_enum_iife_assign_of_exports`] rewrites to `L = {}`.
+fn kept_exported_enum_iife(
+    before: &[ModuleItem],
+    stmt: &Stmt,
+    after: &[&[ModuleItem]],
+    exported_names: &HashSet<Atom>,
+    unresolved_mark: Mark,
+) -> Option<(Ident, Atom)> {
+    let (local_ident, public_name, members, arg_kind) =
+        parse_exported_enum_iife_standalone(stmt, unresolved_mark)?;
+    if arg_kind != ExportedEnumArgKind::AssignOfExports {
+        return None;
+    }
+    // The IIFE body stays verbatim, so any member kind is safe.
+    if exported_names.contains(&public_name) || members.is_empty() {
+        return None;
+    }
+    prior_bare_var_index(before, &local_ident)?;
+    let mut parts = vec![before];
+    parts.extend_from_slice(after);
+    if !local_is_written_only_by_enum_arg(&parts, &local_ident) {
+        return None;
+    }
+    let after_items = || after.iter().flat_map(|part| part.iter());
+    if module_items_reference_public_export(
+        before.iter().chain(after_items()),
+        &public_name,
+        unresolved_mark,
+        enclosing_cc_rf_push_span(before.iter(), after_items(), unresolved_mark),
+    ) {
+        return None;
+    }
+    Some((local_ident, public_name))
 }
 
 /// `parts` hold every module item except the enum IIFE, so the bare
@@ -1410,14 +1508,18 @@ fn local_is_written_only_by_enum_arg(parts: &[&[ModuleItem]], local_ident: &Iden
         )
 }
 
+/// The item that declares `local_ident` without an initializer, alone or
+/// beside other declarators: `var L;` or Terser's hoisted `var L, M;`.
 fn prior_bare_var_index(items: &[ModuleItem], local_ident: &Ident) -> Option<usize> {
     items.iter().rposition(|item| {
-        let ModuleItem::Stmt(stmt) = item else {
+        let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
             return false;
         };
-        get_bare_var_decl_ident(stmt)
-            .as_ref()
-            .is_some_and(|ident| same_binding(ident, local_ident))
+        var.decls.iter().any(|declarator| {
+            declarator.init.is_none()
+                && matches!(&declarator.name, Pat::Ident(BindingIdent { id, .. })
+                    if same_binding(id, local_ident))
+        })
     })
 }
 

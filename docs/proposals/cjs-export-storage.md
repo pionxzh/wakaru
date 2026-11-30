@@ -547,10 +547,13 @@ How B was placed and where it differs from the design above:
   name is an ordinary mirror instead. The `exports.x` read in
   `L = exports.x || (…)` runs in the scope of that write of `L`, so a
   namespace IIFE parameter named `L` does not shadow it. A minifier that
-  drops the unused local leaves `exports.x || (exports.x = {})`; that name
-  stays for `UnEnum` only when the initializer is its only access and no
-  identifier in the module has its name, the conditions under which `UnEnum`
-  folds it. Otherwise property storage recovers it.
+  drops the unused local leaves `exports.x || (exports.x = {})`. Any of
+  these names stays for `UnEnum` only when `un_enum::folds_exported_enum`,
+  the check `UnEnum` itself makes, holds on the module without the
+  `__esModule` marker and the `exports.x = void 0` sentinel statements, which
+  the conversion drops. Otherwise (for example, a function defined earlier
+  reads `exports.x`) the mirror or property storage rewrite recovers it, so
+  a declined fold cannot leave `exports.x` in ES module output.
 - **`UnAssignmentMerging`.** A chain with an `exports` property target and a
   resolved local target stays whole, including inside functions. A chain
   that also writes another export name, whose names no model owns (for

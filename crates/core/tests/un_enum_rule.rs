@@ -1408,6 +1408,33 @@ exports.getMode = function () {
 }
 
 #[test]
+fn exported_commonjs_enum_keeps_iife_after_a_hoisted_multi_var() {
+    // Terser hoists every enum local into one `var Mode, Num;`. `UnEsm`
+    // asks this rule whether it folds the enum before a later pass splits
+    // that declaration, so the keep-IIFE path takes it either way.
+    let input = r#"
+var Mode, Num;
+exports.getMode = function () {
+  return Mode.Dev;
+};
+(function (e) {
+  e.Dev = "dev";
+})(Mode = exports.Mode || (exports.Mode = {}));
+"#;
+    let expected = r#"
+var Mode, Num;
+export { Mode };
+exports.getMode = function () {
+  return Mode.Dev;
+};
+(function (e) {
+  e.Dev = "dev";
+})(Mode = {});
+"#;
+    assert_eq_normalized(&apply_resolved(input), expected);
+}
+
+#[test]
 fn pipeline_recovers_string_enum_after_terser_hoists_its_var() {
     let input = r#""use strict";var Mode,Num;Object.defineProperty(exports,"__esModule",{value:!0}),exports.Num=exports.getNum=exports.Mode=exports.getMode=void 0,exports.getMode=function(){return Mode.Dev},function(e){e.Dev="dev"}(Mode=exports.Mode||(exports.Mode={})),exports.getNum=function(){return Num.A},function(e){e[e.A=0]="A"}(Num=exports.Num||(exports.Num={}));"#;
     let expected = r#"

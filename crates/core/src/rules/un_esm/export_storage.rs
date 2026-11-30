@@ -49,7 +49,7 @@ use crate::rules::decl_utils::{collect_decl_names, fresh_binding_ident};
 use crate::analysis::BindingId;
 use crate::rules::cocos_rf::framed_cc_rf_push_calls;
 use crate::rules::eval_utils::{module_has_with_stmt, DirectEvalPresence};
-use crate::rules::un_enum::is_enum_iife_callee;
+use crate::rules::un_enum::{exported_enum_public_name, folds_exported_enum, is_enum_iife_callee};
 use crate::rules::un_esmodule_flag::is_marker_stmt;
 use crate::utils::member::static_member_name;
 use crate::utils::paren::strip_parens;
@@ -1903,6 +1903,11 @@ fn storage_candidates<'a>(
         }
     }
     let existing_exports = existing_export_names(module);
+    let enum_folds = if decisions.iter().any(|decision| decision.enum_initializer) {
+        enum_exports_un_enum_folds(module, unresolved_mark)
+    } else {
+        HashSet::default()
+    };
     let mut candidates = StorageCandidates {
         property: Vec::new(),
         mirror: Vec::new(),
@@ -1922,9 +1927,7 @@ fn storage_candidates<'a>(
         let count = |counts: &HashMap<Atom, usize>| counts.get(&decision.name).copied();
         match decision.storage {
             ExportStorage::Property => {
-                if decision.enum_initializer
-                    && un_enum_folds_collapsed_initializer(decision, identifier_counts)
-                {
+                if decision.enum_initializer && enum_folds.contains(&decision.name) {
                     continue;
                 }
                 if !(only_top_level_writes
@@ -1938,7 +1941,7 @@ fn storage_candidates<'a>(
                 let Some(mirror) = &decision.mirror else {
                     continue;
                 };
-                if mirror.enum_initializer
+                if (mirror.enum_initializer && enum_folds.contains(&decision.name))
                     || (only_top_level_writes
                         && accesses.writes == 1
                         && count(&standalone_copies) == Some(1))
@@ -2232,29 +2235,59 @@ fn seed_aliases(
     seeds
 }
 
-/// Occurrences of every identifier, binding and reference alike.
-/// A collapsed `exports.x || (exports.x = {})` enum argument is left for
-/// `UnEnum` only when its fold preconditions hold: the initializer is the
-/// name's only read and write, and the public name is a legal binding that no
-/// identifier in the module uses. Otherwise `UnEnum` declines and the
-/// property storage rewrite recovers the name instead.
-fn un_enum_folds_collapsed_initializer(
-    decision: &ExportStorageDecision,
-    identifier_counts: &HashMap<BindingId, usize>,
-) -> bool {
-    let accesses = &decision.accesses;
-    accesses.reads == 1
-        && accesses.writes == 1
-        && accesses.calls == 0
-        && accesses.other_writes == 0
-        && accesses.getters == 0
-        && is_valid_identifier_name(&decision.name)
-        && !is_reserved_binding_name(&decision.name)
-        && !identifier_counts
-            .keys()
-            .any(|(sym, _)| *sym == decision.name)
+/// The names of the exported enum IIFEs `UnEnum` folds after this
+/// conversion, by its own checks ([`folds_exported_enum`]), run on the
+/// module as `UnEnum` meets it: without the top-level `__esModule` marker
+/// and `exports.x = void 0` sentinel statements, which the conversion
+/// drops. Export storage leaves only these names for `UnEnum` and recovers
+/// every other enum export itself, since a declined fold would leave
+/// `exports.x` in ES module output.
+fn enum_exports_un_enum_folds(module: &Module, unresolved_mark: Mark) -> HashSet<Atom> {
+    let items: Vec<ModuleItem> = module
+        .body
+        .iter()
+        .filter(|item| {
+            !matches!(item, ModuleItem::Stmt(stmt)
+                if is_marker_stmt(stmt, unresolved_mark)
+                    || is_void_export_sentinel(stmt, unresolved_mark))
+        })
+        .cloned()
+        .collect();
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let ModuleItem::Stmt(stmt) = item else {
+                return None;
+            };
+            let name = exported_enum_public_name(stmt, unresolved_mark)?;
+            folds_exported_enum(&items, index, unresolved_mark).then_some(name)
+        })
+        .collect()
 }
 
+/// `exports.a = exports.b = void 0;`, TypeScript's declaration of its
+/// export names.
+fn is_void_export_sentinel(stmt: &Stmt, unresolved_mark: Mark) -> bool {
+    let Stmt::Expr(statement) = stmt else {
+        return false;
+    };
+    let mut value = strip_parens(&statement.expr);
+    let mut targets = 0;
+    while let Expr::Assign(assign) = value {
+        if assign.op != AssignOp::Assign
+            || !matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Member(member))
+                if is_cjs_export_object_expr(&member.obj, unresolved_mark))
+        {
+            return false;
+        }
+        targets += 1;
+        value = strip_parens(&assign.right);
+    }
+    targets > 0 && is_void_or_undefined(value, unresolved_mark)
+}
+
+/// Occurrences of every identifier, binding and reference alike.
 fn count_identifiers(module: &Module) -> HashMap<BindingId, usize> {
     struct Counter(HashMap<BindingId, usize>);
     impl Visit for Counter {
