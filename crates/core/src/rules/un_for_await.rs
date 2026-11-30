@@ -34,7 +34,7 @@
 use crate::collections::HashSet;
 
 use swc_core::atoms::Atom;
-use swc_core::common::{Spanned, DUMMY_SP};
+use swc_core::common::{Mark, Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp, BlockStmt, Bool, CallExpr, Callee, Decl,
     Expr, ExprOrSpread, ExprStmt, ForHead, ForOfStmt, ForStmt, Ident, IdentName, Lit, MemberExpr,
@@ -45,6 +45,7 @@ use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::analysis::binding_uses::BindingUseIndex;
+use crate::utils::matchers::is_unresolved_or_unguarded_ident;
 use crate::utils::paren::strip_parens;
 
 use super::helper_matcher::{binding_key, remove_unused_helper_declarations, BindingKey};
@@ -1452,6 +1453,7 @@ fn declares_lexical_name_in(stmt: &Stmt, names: &HashSet<Atom>) -> bool {
 /// matched by body shape so the mangled forms are found too.
 pub(super) fn collect_esbuild_for_await_helpers(
     module: &Module,
+    unresolved_mark: Option<Mark>,
 ) -> (HashSet<BindingKey>, HashSet<BindingKey>) {
     let mut for_await = HashSet::default();
     let mut known_symbol = HashSet::default();
@@ -1469,7 +1471,10 @@ pub(super) fn collect_esbuild_for_await_helpers(
             let Some(param_len) = callable_param_len(init) else {
                 continue;
             };
-            let mut finder = EsbuildHelperFinder::default();
+            let mut finder = EsbuildHelperFinder {
+                unresolved_mark,
+                ..Default::default()
+            };
             init.visit_with(&mut finder);
             if param_len == 3 && finder.is_for_await() {
                 for_await.insert(binding_key(&binding.id));
@@ -1491,6 +1496,9 @@ fn callable_param_len(expr: &Expr) -> Option<usize> {
 
 #[derive(Default)]
 struct EsbuildHelperFinder {
+    /// Reads `Promise` and `Symbol` as the globals. Without a mark (a caller
+    /// that runs no resolver) they are matched by name.
+    unresolved_mark: Option<Mark>,
     async_iterator_str: bool,
     iterator_str: bool,
     new_promise: bool,
@@ -1527,7 +1535,8 @@ impl Visit for EsbuildHelperFinder {
     }
 
     fn visit_new_expr(&mut self, new_expr: &NewExpr) {
-        if matches!(new_expr.callee.as_ref(), Expr::Ident(id) if id.sym.as_ref() == "Promise") {
+        if matches!(new_expr.callee.as_ref(), Expr::Ident(id) if is_unresolved_or_unguarded_ident(id, "Promise", self.unresolved_mark))
+        {
             self.new_promise = true;
         }
         new_expr.visit_children_with(self);
@@ -1538,7 +1547,9 @@ impl Visit for EsbuildHelperFinder {
             if let Expr::Member(member) = strip_parens(callee) {
                 match member_prop(&member.prop) {
                     Some("call") => self.method_call = true,
-                    Some("for") if is_symbol_ident(&member.obj) => self.symbol_for = true,
+                    Some("for") if is_symbol_ident(&member.obj, self.unresolved_mark) => {
+                        self.symbol_for = true
+                    }
                     _ => {}
                 }
             }
@@ -1547,15 +1558,17 @@ impl Visit for EsbuildHelperFinder {
     }
 
     fn visit_member_expr(&mut self, member: &MemberExpr) {
-        if matches!(member.prop, MemberProp::Computed(_)) && is_symbol_ident(&member.obj) {
+        if matches!(member.prop, MemberProp::Computed(_))
+            && is_symbol_ident(&member.obj, self.unresolved_mark)
+        {
             self.symbol_computed = true;
         }
         member.visit_children_with(self);
     }
 }
 
-fn is_symbol_ident(expr: &Expr) -> bool {
-    matches!(strip_parens(expr), Expr::Ident(id) if id.sym.as_ref() == "Symbol")
+fn is_symbol_ident(expr: &Expr, unresolved_mark: Option<Mark>) -> bool {
+    matches!(strip_parens(expr), Expr::Ident(id) if is_unresolved_or_unguarded_ident(id, "Symbol", unresolved_mark))
 }
 
 /// Remove adapter helpers whose every call site was folded into `for await`.

@@ -1548,3 +1548,40 @@ async function consume(stream) {
 "#;
     assert_eq_normalized(&render(&input), expected);
 }
+
+const ESBUILD_FOR_AWAIT_CONSUMER: &str = r#"
+async function consume(stream) {
+  const output = [];
+  try {
+    for (var iter = __forAwait(stream), more, temp, error; more = !(temp = await iter.next()).done; more = false) {
+      const item = temp.value;
+      output.push(await normalize(item));
+    }
+  } catch (temp) {
+    error = [temp];
+  } finally {
+    try {
+      more && (temp = iter.return) && (await temp.call(iter));
+    } finally {
+      if (error)
+        throw error[0];
+    }
+  }
+  return output;
+}
+"#;
+
+#[test]
+fn esbuild_for_await_helper_needs_the_global_promise() {
+    let global = render(&with_helper(ESBUILD_FOR_AWAIT, ESBUILD_FOR_AWAIT_CONSUMER));
+    assert!(
+        global.contains("for await (const item of stream)"),
+        "{global}"
+    );
+
+    // A module binding named `Promise` is not the global, so the adapter is
+    // not esbuild's `__forAwait` and the loop stays as written.
+    let helper = format!("import {{ Promise }} from \"promise-lib\";\n{ESBUILD_FOR_AWAIT}");
+    let local = render(&with_helper(&helper, ESBUILD_FOR_AWAIT_CONSUMER));
+    assert!(!local.contains("for await"), "{local}");
+}

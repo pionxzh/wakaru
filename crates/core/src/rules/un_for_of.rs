@@ -168,7 +168,7 @@ impl ForOfHelperContext {
         let mut eval = DirectEvalAnalyzer::default();
         module.visit_with(&mut eval);
         let (esbuild_for_await_helpers, esbuild_known_symbol_helpers) =
-            un_for_await::collect_esbuild_for_await_helpers(module);
+            un_for_await::collect_esbuild_for_await_helpers(module, unresolved_mark);
         Self {
             values_helpers,
             async_values_helpers: local_helpers.ts_helpers_of_kind(TsHelperKind::AsyncValues),
