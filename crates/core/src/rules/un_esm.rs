@@ -64,6 +64,7 @@ pub(crate) use export_getters::{
 };
 use export_star::rewrite_commonjs_export_stars;
 pub(crate) use harmony_requires::is_webpack_harmony_module;
+pub(crate) use whole_value_assignments::keeps_whole_value_commonjs;
 
 use export_storage::{property_storage_plan, recover_export_storage};
 
@@ -322,6 +323,14 @@ impl UnEsm {
             return;
         }
         let was_commonjs = !has_module_decl(module);
+        // A whole-value `module.exports` assignment in a top-level branch,
+        // loop, `switch`, or `try` would stay in the ESM output (see the
+        // fallback below). Unpack's plan predicts these modules stay
+        // CommonJS for their consumers, so they skip the conversion.
+        if whole_value_assignments::keeps_whole_value_commonjs(module, self.unresolved_mark) {
+            self.keep_commonjs(module);
+            return;
+        }
         // A consumer writes to the `exports` object, which ESM does not
         // have. A webpack harmony module's exports are getters the runtime
         // defined, which take no write in the bundle either.
@@ -7707,6 +7716,51 @@ fn rename_export_kind(kind: &mut CjsExportKind, renames: &[BindingRename]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unpack's plan tells consumers that a module stays CommonJS when
+    /// [`keeps_whole_value_commonjs`] holds; `UnEsm` must then leave it
+    /// CommonJS, and a module outside the class may still convert.
+    #[test]
+    fn whole_value_prediction_agrees_with_the_conversion() {
+        let run = |source: &str| -> (bool, bool) {
+            swc_core::common::GLOBALS.set(&Default::default(), || {
+                let mut module =
+                    crate::unpacker::parse_es_module(source, "provider.js", Default::default())
+                        .unwrap();
+                let unresolved_mark = Mark::new();
+                module.visit_mut_with(&mut swc_core::ecma::transforms::base::resolver(
+                    unresolved_mark,
+                    Mark::new(),
+                    false,
+                ));
+                let predicted = keeps_whole_value_commonjs(&module, unresolved_mark);
+                module.visit_mut_with(&mut UnEsm::new(unresolved_mark, RewriteLevel::Standard));
+                (predicted, has_module_decl(&module))
+            })
+        };
+        for source in [
+            "var p = require('./p'); if (c) { module.exports = p.a; } else { module.exports = 1; }",
+            "if (c) module.exports = f; module.exports.tag = 1;",
+            "var p = require('./p'); c ? module.exports = p.a : module.exports = {}; exports.x = 1;",
+            "var p = require('./p'); c && (module.exports = p.a);",
+            "for (var k in o) { module.exports = o[k]; } exports.y = 2;",
+            "try { module.exports = require('./native'); } catch (e) { module.exports = {}; }",
+            "switch (m) { case 1: module.exports = 1; break; default: module.exports = 2; }",
+        ] {
+            assert_eq!(run(source), (true, false), "{source}");
+        }
+        for source in [
+            // Top-level, an IIFE body, a value read from `exports`, and a
+            // literal branch are outside the class.
+            "var p = require('./p'); module.exports = p.a;",
+            "var p = require('./p'); (function () { module.exports = p.a; })();",
+            "exports.default = 1; if (exports.default) { module.exports = exports.default; }",
+            "exports.a = 1; 0 && (module.exports = { a });",
+            "import x from './x'; if (c) { module.exports = x; }",
+        ] {
+            assert!(!run(source).0, "{source}");
+        }
+    }
 
     #[test]
     fn unmatched_commonjs_prepasses_do_not_build_binding_use_indexes() {

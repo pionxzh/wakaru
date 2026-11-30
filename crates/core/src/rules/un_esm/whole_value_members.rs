@@ -7,7 +7,10 @@
 //! `require(p).name` reads `name` of the default export, whether or not `v`
 //! has `name` and whether or not the provider ends ESM. The classification
 //! below would otherwise make `import { name } from "p"`, which fails to
-//! link against a default-only module.
+//! link against a default-only module. A provider `UnEsm` keeps CommonJS
+//! for a branched whole-value assignment is listed too, with no names: its
+//! default import is its `module.exports`, and a named import fails to link
+//! when Node's cjs-module-lexer cannot see the name.
 //!
 //! A provider may also add a name to `v` with a top-level
 //! `module.exports.name = e`, which `UnEsm` exports by name, not on the

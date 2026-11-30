@@ -47,7 +47,11 @@
 //! module never exports. That fact ([`required_whole_value`]) is wider than
 //! the one for writes: the provider may read its own `module.exports`, mark
 //! the `exports` object the assignment orphans `__esModule`, and call a
-//! direct eval, none of which moves a name of `v` out of the default.
+//! direct eval, none of which moves a name of `v` out of the default. A
+//! module `UnEsm` keeps CommonJS for a branched whole-value assignment
+//! ([`crate::rules::keeps_whole_value_commonjs`], the same function both
+//! read) is listed too, with no names: `require(source)` returns its
+//! `module.exports`, which the default import holds, names included.
 //!
 //! The plan also carries the interop helpers each provider exports
 //! ([`ProviderHelpers`]), so that `UnEsm` proves a helper a consumer reaches
@@ -111,7 +115,10 @@ pub(crate) struct PlanModule<'a> {
     pub(crate) exports_whole_value: bool,
     /// Requiring the module returns the `v` of its one top-level
     /// `module.exports = v`, its default export, with the names the module
-    /// adds to `v` ([`required_whole_value`]).
+    /// adds to `v` ([`required_whole_value`]). Also `Some` with no names for
+    /// a module `UnEsm` keeps CommonJS for a branched whole-value assignment
+    /// ([`crate::rules::keeps_whole_value_commonjs`]): requiring it returns
+    /// its `module.exports`, its default import.
     pub(crate) required_whole_value: Option<Vec<Atom>>,
     /// The module is a CommonJS passthrough of this source
     /// ([`passthrough_source`]).

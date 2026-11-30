@@ -8435,6 +8435,22 @@ if (typeof window !== "undefined") {
 }
 
 #[test]
+fn whole_value_in_a_conditional_expression_statement_keeps_the_module_commonjs() {
+    // The minified form of the branch, before `UnConditionals` turns it into
+    // an `if`.
+    let input = r#"
+var provider = require("./provider.js");
+typeof window !== "undefined" ? module.exports = provider.default : module.exports = { a: provider.answer };
+module.exports.tag = "cond";
+"#;
+    let output = un_esm_standard(input);
+    assert_eq_normalized(&output, input);
+    let output = apply(input);
+    assert!(!output.contains("import "), "{output}");
+    assert!(!output.contains("export "), "{output}");
+}
+
+#[test]
 fn other_residual_module_uses_do_not_keep_the_module_commonjs() {
     // Only a whole-value assignment keeps the module CommonJS: a `module.hot`
     // guard, and an assignment to a local `module`, do not.

@@ -833,6 +833,36 @@ fn webpack5_branched_whole_value_providers_stay_commonjs_for_their_esm_importer(
 }
 
 #[test]
+fn webpack5_commonjs_consumer_reads_branched_whole_value_providers_through_the_default() {
+    // The bundle above with a CommonJS consumer (5) that reads a name of each
+    // provider: `r(4).tag` and a destructuring of `r(2)`. Both providers stay
+    // CommonJS, so their names are not named exports: the consumer reads them
+    // through the default import, which holds `module.exports`.
+    let source = r#"(()=>{var e={1(e,t,r){"use strict";r.r(t);var n=r(2),o=r.n(n),u=r(4),i=r.n(u),c=r(5);console.log(o()("w"),i()(),u.tag,c.show())},2(e,t,r){var n=r(3);if("undefined"==typeof window){e.exports=function(e){return n.default(e)}}else{e.exports={a:n.answer,label:"x"}}},3(e,t,r){"use strict";r.r(t),r.d(t,{answer:()=>o,default:()=>n});const n=function(e){return"hi "+e},o=42},4(e){"undefined"==typeof window?e.exports=function(){return 1}:e.exports={a:1},e.exports.tag="cond"},5(e,t,r){var n=r(4).tag,{length:o}=r(2);t.show=function(){return n+o}}},t={};function r(n){var o=t[n];if(void 0!==o)return o.exports;var u=t[n]={exports:{}};return e[n](u,u.exports,r),u.exports}r.n=e=>{var t=e&&e.__esModule?()=>e.default:()=>e;return r.d(t,{a:t}),t},r.d=(e,t)=>{for(var n in t)r.o(t,n)&&!r.o(e,n)&&Object.defineProperty(e,n,{enumerable:!0,get:t[n]})},r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),r.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})};r(1)})();"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    let consumer = output
+        .modules
+        .iter()
+        .find(|(name, _)| name == "module-5.js")
+        .map(|(_, code)| code.clone())
+        .expect("module should exist");
+    for present in [
+        r#"import module4 from "./module-4.js";"#,
+        "module4.tag",
+        r#"from "./module-2.js";"#,
+        "export const show",
+    ] {
+        assert!(
+            consumer.contains(present),
+            "missing `{present}`:\n{consumer}"
+        );
+    }
+    for absent in ["import {", "* as", "require("] {
+        assert!(!consumer.contains(absent), "kept `{absent}`:\n{consumer}");
+    }
+}
+
+#[test]
 fn webpack5_bundled_swc_external_interop_helpers_become_imports() {
     // shape: producer @swc/core@1.16.2 module=commonjs externalHelpers, bundled
     // with @swc/helpers@0.5.18 by webpack@5.111.1 mode=production (Terser);

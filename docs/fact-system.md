@@ -430,6 +430,14 @@ source, a `.default` read keeps the default-member classification, and a
 read in a function or a condition keeps its `require`. Single-file decompile and `--raw` have no
 plan.
 
+The same list holds, with no names, each module that assigns the whole
+`module.exports` in a top-level branch, loop, `switch`, or `try`, or in a
+top-level conditional or logical expression statement
+(`keeps_whole_value_commonjs`, read on the AST `UnEsm` sees). `UnEsm` keeps
+exactly those modules CommonJS by the same function, so `require(p)`
+returns their `module.exports`, which the default import holds, and every
+name is read through it.
+
 The plan also names, for each consumer, the module at the end of every
 CommonJS passthrough chain it requires (`passthrough_sources`): requiring
 the passthrough returns what requiring that module returns, the same

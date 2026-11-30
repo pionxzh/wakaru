@@ -71,7 +71,6 @@ use crate::rules::cross_module_interop_import::{
 };
 use crate::rules::eval_utils::DirectEvalAnalyzer;
 use crate::rules::expr_utils::is_unresolved_ident;
-use crate::rules::is_webpack_harmony_module;
 use crate::rules::lowered_dynamic_import::run_cross_module_lowered_dynamic_imports;
 use crate::rules::run_cross_module_ts_spread_helpers;
 use crate::rules::transpiler_helper_utils::LocalHelperContext;
@@ -83,6 +82,7 @@ use crate::rules::{
     UnConditionalsAssignmentOnly, UnEsbuildKeepNames, UnImportRename, UnOptionalChaining,
     VarDeclToLetConst,
 };
+use crate::rules::{is_webpack_harmony_module, keeps_whole_value_commonjs};
 use crate::sourcemap_rename::{apply_sourcemap_renames, parse_sourcemap};
 use crate::synthetic_import_cleanup::downgrade_unused_synthetic_imports;
 use crate::unpacker::{
@@ -231,7 +231,10 @@ struct Phase1aModule {
     exports_whole_value: bool,
     /// Requiring the module returns that `v`, its default export, with the
     /// names the module adds to it, read on the input
-    /// (`required_whole_value`).
+    /// (`required_whole_value`); or, with no names, its kept
+    /// `module.exports`, when `UnEsm` keeps it CommonJS for a branched
+    /// whole-value assignment, read on the AST `UnEsm` will see
+    /// (`keeps_whole_value_commonjs`).
     required_whole_value: Option<Vec<swc_core::atoms::Atom>>,
     /// The module is a CommonJS passthrough of this source, on the AST
     /// `UnEsm` will see.
@@ -980,7 +983,16 @@ pub(super) fn unpack_multi_module_with_plan(
             // assigned value as its default.
             let lowers_namespace = lowers_to_commonjs_namespace(&module, unresolved_mark);
             let exports_whole_value = exports_whole_value && !lowers_namespace;
-            let required_whole_value = required_whole_value.filter(|_| !lowers_namespace);
+            // `UnEsm` keeps a module with a whole-value assignment in a
+            // top-level branch CommonJS: requiring it returns its
+            // `module.exports`, which its default import holds, names
+            // included.
+            let required_whole_value =
+                if keeps_whole_value_commonjs(&module, unresolved_mark) {
+                    Some(Vec::new())
+                } else {
+                    required_whole_value.filter(|_| !lowers_namespace)
+                };
             let passthrough = exports_object_writable
                 .then(|| passthrough_source(&module, unresolved_mark))
                 .flatten();
@@ -3784,7 +3796,7 @@ module.exports = [parse("value"), new Rule()];
     }
 
     #[test]
-    fn a_conditionally_rewritten_callable_default_keeps_the_named_import() {
+    fn a_conditionally_rewritten_callable_default_is_read_through_the_kept_provider() {
         let modules = || {
             vec![
                 UnpackedModule {
@@ -3804,7 +3816,8 @@ if (globalThis.legacy) { module.exports = globalThis.wrap(api); }
                     is_entry: true,
                     code: r#"
 var parse = require("./provider.js").parse;
-module.exports = function(value) { return parse(value); };
+var { parse: measure } = require("./provider.js");
+module.exports = function(value) { return parse(value) + measure(value); };
 "#
                     .to_string(),
                     filename: "consumer.js".to_string(),
@@ -3835,21 +3848,30 @@ module.exports = function(value) { return parse(value); };
                 "a branch-assigned `module.exports` must keep the provider CommonJS:\n{provider}"
             );
 
-            // The consumer reads the name `require` returned without knowing
-            // which value the provider leaves, so it does not read it through
-            // the default import of the provider's first value. Known gap:
-            // it imports the name, which Node's cjs-module-lexer does not
-            // find on `module.exports = api`.
+            // The barrier-0 plan predicts that, so the consumer reads each
+            // name through the default import, the provider's
+            // `module.exports`, whichever value the branch leaves. A named
+            // import would fail to link: Node's cjs-module-lexer does not
+            // find `parse` on `module.exports = api`.
             let consumer = output
                 .modules
                 .iter()
                 .find(|module| module.filename == "consumer.js")
                 .map(|module| module.code.as_str())
                 .expect("expected consumer module");
-            assert!(
-                consumer.contains("import { parse } from \"./provider.js\""),
-                "a provider that is not one whole value must keep the named import:\n{consumer}"
-            );
+            for present in [
+                "import provider from \"./provider.js\"",
+                "provider.parse",
+                "} = provider",
+            ] {
+                assert!(
+                    consumer.contains(present),
+                    "missing `{present}`: a kept provider is read through its default import:\n{consumer}"
+                );
+            }
+            assert!(!consumer.contains("import {"), "{consumer}");
+            let findings = validate_prepared_output(&output);
+            assert!(findings.is_empty(), "{findings:#?}");
         }
     }
 
