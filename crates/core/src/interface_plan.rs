@@ -48,9 +48,9 @@
 //! the one for writes: the provider may read its own `module.exports`, mark
 //! the `exports` object the assignment orphans `__esModule`, and call a
 //! direct eval, none of which moves a name of `v` out of the default. A
-//! module `UnEsm` keeps CommonJS for a branched whole-value assignment
-//! ([`crate::rules::keeps_whole_value_commonjs`], the same function both
-//! read) is listed too, with no names: `require(source)` returns its
+//! module `UnEsm` keeps CommonJS for a whole-value assignment it cannot
+//! convert ([`crate::rules::keeps_whole_value_commonjs`], the same function
+//! both read) is listed too, with no names: `require(source)` returns its
 //! `module.exports`, which the default import holds, names included.
 //!
 //! The plan also carries the interop helpers each provider exports
@@ -116,9 +116,9 @@ pub(crate) struct PlanModule<'a> {
     /// Requiring the module returns the `v` of its one top-level
     /// `module.exports = v`, its default export, with the names the module
     /// adds to `v` ([`required_whole_value`]). Also `Some` with no names for
-    /// a module `UnEsm` keeps CommonJS for a branched whole-value assignment
-    /// ([`crate::rules::keeps_whole_value_commonjs`]): requiring it returns
-    /// its `module.exports`, its default import.
+    /// a module `UnEsm` keeps CommonJS for a whole-value assignment it
+    /// cannot convert ([`crate::rules::keeps_whole_value_commonjs`]):
+    /// requiring it returns its `module.exports`, its default import.
     pub(crate) required_whole_value: Option<Vec<Atom>>,
     /// The module is a CommonJS passthrough of this source
     /// ([`passthrough_source`]).
@@ -126,6 +126,11 @@ pub(crate) struct PlanModule<'a> {
     /// The sources whose required value may become the module's
     /// `module.exports` ([`exports_from_requires`]).
     pub(crate) exports_from_requires: Vec<Atom>,
+    /// `UnEsm` keeps the module CommonJS for a whole-value `module.exports`
+    /// assignment it cannot convert ([`crate::rules::keeps_whole_value_commonjs`],
+    /// read on the AST `UnEsm` will see). The plan holds every later `UnEsm`
+    /// run to that ([`InterfacePlan::keeps_commonjs`]).
+    pub(crate) keeps_whole_value_commonjs: bool,
 }
 
 /// The sources `s` of the `require("s")` calls whose value may become the
@@ -679,7 +684,8 @@ pub(crate) struct InterfacePlan {
     /// consumer that writes to each.
     written: HashMap<String, String>,
     /// The written providers that stay CommonJS: all but a whole-value
-    /// provider whose every write lands on that value.
+    /// provider whose every write lands on that value. Also every module
+    /// [`PlanModule::keeps_whole_value_commonjs`] marks.
     kept: HashSet<String>,
     /// Modules whose required value was not a writable `exports` object.
     closed: HashSet<String>,
@@ -801,7 +807,11 @@ impl InterfacePlan {
             (source, provider)
         };
         let mut written: HashMap<String, String> = HashMap::default();
-        let mut kept: HashSet<String> = HashSet::default();
+        let mut kept: HashSet<String> = modules
+            .iter()
+            .filter(|module| module.keeps_whole_value_commonjs)
+            .map(|module| canonical_module_key(module.filename))
+            .collect();
         for module in &modules {
             for edge in module.edges.iter() {
                 let Some(uses) = edge.uses.as_ref().filter(|uses| uses.writes()) else {
@@ -926,7 +936,11 @@ impl InterfacePlan {
     }
 
     /// Whether `UnEsm` keeps the module CommonJS because a consumer in the
-    /// input writes to its `exports` object.
+    /// input writes to its `exports` object, or because barrier 0 found a
+    /// whole-value `module.exports` assignment `UnEsm` cannot convert
+    /// ([`PlanModule::keeps_whole_value_commonjs`]). Every `UnEsm` run that
+    /// reads the plan, the late recoveries included, keeps it so, whatever
+    /// a pass after barrier 0 does to the assignment's function.
     pub(crate) fn keeps_commonjs(&self, filename: &str) -> bool {
         self.kept.contains(&canonical_module_key(filename))
     }
@@ -1101,6 +1115,7 @@ mod tests {
             exports_whole_value: false,
             required_whole_value: None,
             passthrough: None,
+            keeps_whole_value_commonjs: false,
             exports_from_requires: Vec::new(),
         }];
         for (name, filename) in providers.iter().zip(&names) {
@@ -1112,10 +1127,34 @@ mod tests {
                 exports_whole_value: whole.contains(name),
                 required_whole_value: whole.contains(name).then(Vec::new),
                 passthrough: None,
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: Vec::new(),
             });
         }
         InterfacePlan::build(modules)
+    }
+
+    #[test]
+    fn a_whole_value_commonjs_provider_is_kept_without_a_write() {
+        // No consumer writes to it: barrier 0's own finding holds every
+        // later `UnEsm` run to CommonJS.
+        let empty = RequireEdges::default();
+        let module = |filename, keeps_whole_value_commonjs: bool| PlanModule {
+            filename,
+            edges: &empty,
+            exports_object_writable: true,
+            helpers: None,
+            exports_whole_value: false,
+            required_whole_value: keeps_whole_value_commonjs.then(Vec::new),
+            passthrough: None,
+            keeps_whole_value_commonjs,
+            exports_from_requires: Vec::new(),
+        };
+        let plan =
+            InterfacePlan::build([module("src/kept.js", true), module("src/free.js", false)]);
+        assert!(plan.keeps_commonjs("src/kept.js"));
+        assert!(!plan.is_written("src/kept.js"));
+        assert!(!plan.keeps_commonjs("src/free.js"));
     }
 
     #[test]
@@ -1246,6 +1285,7 @@ h(require("./other.js"));"#,
                 exports_whole_value: false,
                 required_whole_value: None,
                 passthrough: None,
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: Vec::new(),
             },
             PlanModule {
@@ -1256,6 +1296,7 @@ h(require("./other.js"));"#,
                 exports_whole_value: false,
                 required_whole_value: None,
                 passthrough: None,
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: Vec::new(),
             },
             PlanModule {
@@ -1266,6 +1307,7 @@ h(require("./other.js"));"#,
                 exports_whole_value: false,
                 required_whole_value: None,
                 passthrough: None,
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: Vec::new(),
             },
         ]);
@@ -1515,6 +1557,7 @@ h.patched = true;"#,
                 exports_whole_value: false,
                 required_whole_value: None,
                 passthrough: None,
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: Vec::new(),
             },
             PlanModule {
@@ -1525,6 +1568,7 @@ h.patched = true;"#,
                 exports_whole_value: true,
                 required_whole_value: Some(Vec::new()),
                 passthrough: None,
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: Vec::new(),
             },
         ]);
@@ -1643,6 +1687,7 @@ h.patched = true;"#,
             exports_whole_value: false,
             required_whole_value,
             passthrough: None,
+            keeps_whole_value_commonjs: false,
             exports_from_requires: Vec::new(),
         };
         let plan = InterfacePlan::build([
@@ -1671,6 +1716,7 @@ r.flag = 1;"#,
             exports_whole_value: false,
             required_whole_value,
             passthrough: None,
+            keeps_whole_value_commonjs: false,
             exports_from_requires: Vec::new(),
         };
         let plan = InterfacePlan::build([
@@ -1705,6 +1751,7 @@ module.exports = make();"#,
             exports_whole_value,
             required_whole_value: exports_whole_value.then(Vec::new),
             passthrough: None,
+            keeps_whole_value_commonjs: false,
             exports_from_requires: Vec::new(),
         };
         let plan = InterfacePlan::build([
@@ -1784,6 +1831,7 @@ module.exports = make();"#,
             exports_whole_value: false,
             required_whole_value: None,
             passthrough: None,
+            keeps_whole_value_commonjs: false,
             exports_from_requires: Vec::new(),
         }];
         for ((_, passthrough, whole), (filename, edges)) in modules.iter().zip(&module_edges) {
@@ -1795,6 +1843,7 @@ module.exports = make();"#,
                 exports_whole_value: *whole,
                 required_whole_value: whole.then(Vec::new),
                 passthrough: passthrough.map(Atom::from),
+                keeps_whole_value_commonjs: false,
                 exports_from_requires: passthrough
                     .iter()
                     .map(|source| Atom::from(*source))
@@ -1896,6 +1945,7 @@ p.f = 1;"#,
             exports_whole_value: false,
             required_whole_value: None,
             passthrough: None,
+            keeps_whole_value_commonjs: false,
             exports_from_requires: exports_from_requires
                 .iter()
                 .map(|s| Atom::from(*s))
@@ -1982,6 +2032,7 @@ var w = require("./whole-pass.js").size;"#,
             exports_whole_value: whole,
             required_whole_value: whole.then(Vec::new),
             passthrough: passthrough.map(Atom::from),
+            keeps_whole_value_commonjs: false,
             exports_from_requires: passthrough
                 .iter()
                 .map(|source| Atom::from(*source))

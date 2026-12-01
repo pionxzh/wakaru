@@ -863,6 +863,70 @@ fn webpack5_commonjs_consumer_reads_branched_whole_value_providers_through_the_d
 }
 
 #[test]
+fn webpack5_inlinable_iife_whole_value_providers_still_become_esm() {
+    // Hand-written webpack-5-shaped bundle. An arrow IIFE with an expression
+    // body (2) and a function IIFE that only returns (3) are left out of the
+    // stays-CommonJS prediction: the late recovery inlines each one
+    // (`ArrowReturn`, then `UnIife`), and the assignment then converts.
+    let source = r#"(()=>{var e={1(e,t,r){"use strict";r.r(t);var n=r(2);console.log(n.parse("abc"))},2(e){(()=>e.exports={parse:function(e){return e.length}})()},3(e){!function(){return e.exports={parse:function(e){return e.length}}}()}},t={};function r(n){var o=t[n];if(void 0!==o)return o.exports;var u=t[n]={exports:{}};return e[n](u,u.exports,r),u.exports}r.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})};r(1),r(3)})();"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    for name in ["module-2.js", "module-3.js"] {
+        let provider = output
+            .modules
+            .iter()
+            .find(|(filename, _)| filename == name)
+            .map(|(_, code)| code.clone())
+            .expect("module should exist");
+        assert!(provider.contains("export default {"), "{provider}");
+        assert!(!provider.contains("module.exports"), "{provider}");
+    }
+}
+
+#[test]
+fn webpack5_commonjs_consumer_reads_function_body_whole_value_providers_through_the_default() {
+    // Hand-written webpack-5-shaped bundle. Three CommonJS providers assign
+    // `module.exports` in a function body: an IIFE (2), a function called at
+    // the top level (3), and a function only a consumer may call later (4).
+    // Each stays CommonJS, so the consumer (5) reads `r(2).parse`, a
+    // destructuring of `r(3)`, and `r(4).parse` through default imports,
+    // which hold `module.exports`; named imports of names Node's
+    // cjs-module-lexer cannot see would fail to link.
+    let source = r#"(()=>{var e={1(e,t,r){"use strict";r.r(t);var n=r(5);console.log(n.show("abc"))},2(e){!function(){function t(e){return e}t.parse=function(e){return e.length},e.exports=t}()},3(e){function t(e){return e}function n(t){e.exports=t}t.parse=function(e){return e.length+1},n(t)},4(e,t){function n(e){return e}n.parse=function(e){return e.length+2},t.install=function(){e.exports=n},t.parse=function(){return-1}},5(e,t,r){var n=r(2).parse,{parse:o}=r(3),u=r(4).parse;t.show=function(e){return[n(e),o(e),u(e)]}}},t={};function r(n){var o=t[n];if(void 0!==o)return o.exports;var u=t[n]={exports:{}};return e[n](u,u.exports,r),u.exports}r.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})};r(1)})();"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    let module = |filename: &str| {
+        output
+            .modules
+            .iter()
+            .find(|(name, _)| name == filename)
+            .map(|(_, code)| code.clone())
+            .expect("module should exist")
+    };
+    for name in ["module-2.js", "module-3.js", "module-4.js"] {
+        let provider = module(name);
+        assert!(provider.contains("module.exports = "), "{provider}");
+        assert!(!provider.contains("import "), "{provider}");
+        assert!(!provider.contains("export "), "{provider}");
+    }
+    let consumer = module("module-5.js");
+    for present in [
+        r#"import module2 from "./module-2.js";"#,
+        r#"from "./module-3.js";"#,
+        r#"import module4 from "./module-4.js";"#,
+        "module2.parse",
+        "module4.parse",
+        "export const show",
+    ] {
+        assert!(
+            consumer.contains(present),
+            "missing `{present}`:\n{consumer}"
+        );
+    }
+    for absent in ["import {", "* as", "require("] {
+        assert!(!consumer.contains(absent), "kept `{absent}`:\n{consumer}");
+    }
+}
+
+#[test]
 fn webpack5_bundled_swc_external_interop_helpers_become_imports() {
     // shape: producer @swc/core@1.16.2 module=commonjs externalHelpers, bundled
     // with @swc/helpers@0.5.18 by webpack@5.111.1 mode=production (Terser);

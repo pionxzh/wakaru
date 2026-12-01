@@ -236,6 +236,10 @@ struct Phase1aModule {
     /// whole-value assignment, read on the AST `UnEsm` will see
     /// (`keeps_whole_value_commonjs`).
     required_whole_value: Option<Vec<swc_core::atoms::Atom>>,
+    /// `UnEsm` keeps the module CommonJS for a whole-value assignment it
+    /// cannot convert, on the AST `UnEsm` will see
+    /// (`keeps_whole_value_commonjs`).
+    keeps_whole_value: bool,
     /// The module is a CommonJS passthrough of this source, on the AST
     /// `UnEsm` will see.
     passthrough: Option<swc_core::atoms::Atom>,
@@ -983,12 +987,13 @@ pub(super) fn unpack_multi_module_with_plan(
             // assigned value as its default.
             let lowers_namespace = lowers_to_commonjs_namespace(&module, unresolved_mark);
             let exports_whole_value = exports_whole_value && !lowers_namespace;
-            // `UnEsm` keeps a module with a whole-value assignment in a
-            // top-level branch CommonJS: requiring it returns its
-            // `module.exports`, which its default import holds, names
-            // included.
+            // `UnEsm` keeps a module with a whole-value assignment it cannot
+            // convert CommonJS, and the plan holds every later run to that:
+            // requiring it returns its `module.exports`, which its default
+            // import holds, names included.
+            let keeps_whole_value = keeps_whole_value_commonjs(&module, unresolved_mark);
             let required_whole_value =
-                if keeps_whole_value_commonjs(&module, unresolved_mark) {
+                if keeps_whole_value {
                     Some(Vec::new())
                 } else {
                     required_whole_value.filter(|_| !lowers_namespace)
@@ -1011,6 +1016,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers,
                 exports_whole_value,
                 required_whole_value,
+                keeps_whole_value,
                 passthrough,
                 exports_from_requires,
                 warnings,
@@ -1028,6 +1034,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers,
                 exports_whole_value,
                 required_whole_value,
+                keeps_whole_value,
                 passthrough,
                 exports_from_requires,
                 warnings,
@@ -1045,6 +1052,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers,
                 exports_whole_value,
                 required_whole_value,
+                keeps_whole_value,
                 passthrough,
                 exports_from_requires,
                 warnings,
@@ -1078,6 +1086,7 @@ pub(super) fn unpack_multi_module_with_plan(
             helpers: _,
             exports_whole_value: _,
             required_whole_value: _,
+            keeps_whole_value: _,
             passthrough: _,
             exports_from_requires: _,
             warnings,
@@ -1259,6 +1268,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers: pending.helpers.as_ref(),
                 exports_whole_value: pending.exports_whole_value,
                 required_whole_value: pending.required_whole_value.clone(),
+                keeps_whole_value_commonjs: pending.keeps_whole_value,
                 passthrough: pending.passthrough.clone(),
                 exports_from_requires: pending.exports_from_requires.clone(),
             }),

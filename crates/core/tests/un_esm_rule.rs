@@ -8451,6 +8451,34 @@ module.exports.tag = "cond";
 }
 
 #[test]
+fn whole_value_in_function_bodies_keeps_the_module_commonjs() {
+    // An IIFE body, a function called at the top level, and a function
+    // called only later.
+    for input in [
+        r#"
+var provider = require("./provider.js");
+(function () { var api = provider.make(); module.exports = api; })();
+"#,
+        r#"
+var provider = require("./provider.js");
+function install(value) { module.exports = value; }
+install(provider.make());
+"#,
+        r#"
+var provider = require("./provider.js");
+exports.install = function () { module.exports = provider.make(); };
+exports.tag = 1;
+"#,
+    ] {
+        let output = un_esm_standard(input);
+        assert_eq_normalized(&output, input);
+        let output = apply(input);
+        assert!(!output.contains("import "), "{output}");
+        assert!(!output.contains("export "), "{output}");
+    }
+}
+
+#[test]
 fn other_residual_module_uses_do_not_keep_the_module_commonjs() {
     // Only a whole-value assignment keeps the module CommonJS: a `module.hot`
     // guard, and an assignment to a local `module`, do not.

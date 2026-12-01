@@ -323,10 +323,11 @@ impl UnEsm {
             return;
         }
         let was_commonjs = !has_module_decl(module);
-        // A whole-value `module.exports` assignment in a top-level branch,
-        // loop, `switch`, or `try` would stay in the ESM output (see the
-        // fallback below). Unpack's plan predicts these modules stay
-        // CommonJS for their consumers, so they skip the conversion.
+        // A whole-value `module.exports` assignment `UnEsm` cannot convert
+        // (in a top-level branch or a function body) would stay in the ESM
+        // output (see the fallback below). Unpack's plan predicts these
+        // modules stay CommonJS for their consumers, so they skip the
+        // conversion.
         if whole_value_assignments::keeps_whole_value_commonjs(module, self.unresolved_mark) {
             self.keep_commonjs(module);
             return;
@@ -7746,14 +7747,26 @@ mod tests {
             "for (var k in o) { module.exports = o[k]; } exports.y = 2;",
             "try { module.exports = require('./native'); } catch (e) { module.exports = {}; }",
             "switch (m) { case 1: module.exports = 1; break; default: module.exports = 2; }",
+            // Function bodies: an IIFE, a function called at the top level,
+            // and one called only later.
+            "var p = require('./p'); (function () { module.exports = p.a; })();",
+            "var p = require('./p'); (function () { var v = p.a; module.exports = v; }).call(this);",
+            "function install(v) { module.exports = v; } install(require('./p').a);",
+            "exports.install = function () { module.exports = api; }; exports.x = 1;",
         ] {
             assert_eq!(run(source), (true, false), "{source}");
         }
         for source in [
-            // Top-level, an IIFE body, a value read from `exports`, and a
-            // literal branch are outside the class.
+            // A top-level assignment, a value read from `exports`, a literal
+            // branch, a body that only returns, an arrow's expression body,
+            // a lazy default helper, and a webpack harmony module are
+            // outside the class.
             "var p = require('./p'); module.exports = p.a;",
-            "var p = require('./p'); (function () { module.exports = p.a; })();",
+            "(function () { return module.exports = f; })();",
+            "(() => module.exports = f)();",
+            "function helper(v) { module.exports = helper = g; module.exports.default = module.exports; return helper(v); } module.exports = helper; module.exports.default = module.exports;",
+            "function sp(o, p) { return module.exports = sp = Object.setPrototypeOf || f, module.exports.__esModule = true, module.exports.default = module.exports, sp(o, p); } module.exports = sp, module.exports.__esModule = true, module.exports.default = module.exports;",
+            "require.r(exports); function later() { module.exports = f; }",
             "exports.default = 1; if (exports.default) { module.exports = exports.default; }",
             "exports.a = 1; 0 && (module.exports = { a });",
             "import x from './x'; if (c) { module.exports = x; }",

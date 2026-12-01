@@ -1221,12 +1221,12 @@ would have no default export. A module that would become ESM with such an
 assignment left in it stays CommonJS too (`un_esm/whole_value_assignments.rs`).
 Only whole-value assignments count: other uses of `module` or `exports` that
 remain (a `module.hot` guard, a `typeof module` probe) do not keep a module
-CommonJS. One part of this class is decided before converting: an
-assignment in a top-level branch, loop, `switch`, or `try`, or in a
-top-level conditional or logical expression statement (one whose value
-reads `exports` or `module`, or whose condition is a literal, aside). Such
-a module stays CommonJS without a conversion attempt, and unpack's
-barrier-0 plan reads the same function, so its consumers read
+CommonJS. Most of this class is decided before converting: an assignment
+in a top-level branch, loop, `switch`, or `try`, a top-level conditional or
+logical expression statement, or a function body, aside from the shapes
+`keeps_whole_value_commonjs` lists. Such a module stays CommonJS without a
+conversion attempt. In unpack, barrier 0 reads the same function, marks
+the module kept for every later `UnEsm` run, and its consumers read
 `require(p).name` through the default import, which is `module.exports`
 (see [fact-system.md](fact-system.md)).
 

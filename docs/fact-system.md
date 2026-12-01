@@ -431,12 +431,15 @@ read in a function or a condition keeps its `require`. Single-file decompile and
 plan.
 
 The same list holds, with no names, each module that assigns the whole
-`module.exports` in a top-level branch, loop, `switch`, or `try`, or in a
-top-level conditional or logical expression statement
-(`keeps_whole_value_commonjs`, read on the AST `UnEsm` sees). `UnEsm` keeps
-exactly those modules CommonJS by the same function, so `require(p)`
-returns their `module.exports`, which the default import holds, and every
-name is read through it.
+`module.exports` where `UnEsm` cannot convert it: in a top-level branch,
+loop, `switch`, or `try`, a top-level conditional or logical expression
+statement, or a function body (`keeps_whole_value_commonjs`, read on the
+AST `UnEsm` sees; its doc comment lists the shapes left out). The plan also
+marks each one kept (`keeps_commonjs`), so every `UnEsm` run that reads the
+plan, the late recoveries included, keeps it CommonJS even after a later
+pass moves the assignment out of its function. `require(p)` then returns
+its `module.exports`, which the default import holds, and every name is
+read through it.
 
 The plan also names, for each consumer, the module at the end of every
 CommonJS passthrough chain it requires (`passthrough_sources`): requiring
