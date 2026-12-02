@@ -8,7 +8,9 @@ use swc_core::ecma::ast::{Decl, ModuleItem, Stmt};
 use crate::collections::{HashMap, HashSet};
 use crate::unpacker::{BindingId, UnpackedModule};
 
-use super::bindings::{atom_binding_map_from_keys, atom_to_filename_binding_map, ExternalImport};
+use super::bindings::{
+    atom_binding_map_from_keys, atom_to_filename_binding_map, ident_atoms_in, ExternalImport,
+};
 use super::factories::CjsFactoryParams;
 use super::synthesis::{
     entry_link_imported_name, factory_owned_export_names, relative_import_path,
@@ -862,6 +864,7 @@ pub(super) fn apply_demotion(
 /// same declaration may still occupy an entry slot. Every relocated binding
 /// is recorded so entry emission drops the duplicate and re-imports the
 /// owner's single mutable copy instead of silently forking the state.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_merged_modules(
     modules: &[UnpackedModule],
     mut merged_factories: HashMap<String, Vec<MergedFactory>>,
@@ -869,6 +872,7 @@ pub(super) fn plan_merged_modules(
     module_already_imports: &HashMap<String, HashSet<BindingId>>,
     module_local_atoms: &HashMap<String, HashSet<Atom>>,
     module_referenced_atoms: &HashMap<String, HashSet<Atom>>,
+    module_mentioned_atoms: &HashMap<String, HashSet<Atom>>,
     ownership: &mut FactoryOwnership,
 ) -> Vec<MergedModulePlan> {
     if merged_factories.is_empty() {
@@ -882,6 +886,7 @@ pub(super) fn plan_merged_modules(
         module_already_imports,
         module_local_atoms,
         module_referenced_atoms,
+        module_mentioned_atoms,
         pre_merge_binding_filename_by_atom: &binding_filename_by_atom,
     };
     let mut plans = Vec::new();
@@ -998,6 +1003,9 @@ pub(super) struct MergedPlanContext<'a> {
     pub(super) module_already_imports: &'a HashMap<String, HashSet<BindingId>>,
     pub(super) module_local_atoms: &'a HashMap<String, HashSet<Atom>>,
     pub(super) module_referenced_atoms: &'a HashMap<String, HashSet<Atom>>,
+    /// Every identifier name each scope module mentions; see
+    /// `ScopeExtractionResult::module_mentioned_atoms`.
+    pub(super) module_mentioned_atoms: &'a HashMap<String, HashSet<Atom>>,
     /// Binding owners by atom as they stood before any merged module adopted
     /// declarations. Existing-source import augmentation reads this snapshot.
     pub(super) pre_merge_binding_filename_by_atom: &'a HashMap<Atom, (BindingId, String)>,
@@ -1018,7 +1026,8 @@ pub(super) struct MergedModulePlan {
     /// modules only add to their own owned sets, so this stays final.
     pub(super) export_names: Vec<Atom>,
     pub(super) init_bodies: Vec<InitBody>,
-    /// Names the synthesized init helpers must not shadow.
+    /// Names the synthesized init helpers must not take: every name the
+    /// module and the merged init bodies mention.
     pub(super) helper_reserved_atoms: HashSet<Atom>,
 }
 
@@ -1226,8 +1235,22 @@ pub(super) fn plan_merged_module(
     let mut owned_items: Vec<(usize, HashSet<Atom>)> = owned_atoms_by_index.into_iter().collect();
     owned_items.sort_by_key(|(index, _)| *index);
 
+    // A helper joins the scope module's top level, so a free reference
+    // anywhere in the module or in any merged body would observe it if it
+    // took that name; reserve them all before the first helper is named.
     let mut helper_reserved_atoms = local_atoms;
-    helper_reserved_atoms.extend(init_bodies.iter().map(|body| body.name.clone()));
+    helper_reserved_atoms.extend(
+        context
+            .module_mentioned_atoms
+            .get(filename)
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
+    for body in &init_bodies {
+        helper_reserved_atoms.insert(body.name.clone());
+        helper_reserved_atoms.extend(ident_atoms_in(&body.stmts));
+    }
 
     MergedModulePlan {
         module_index,

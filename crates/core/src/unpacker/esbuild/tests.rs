@@ -770,6 +770,7 @@ fn merged_module_plans_publish_adopted_declarations_to_later_modules() {
         module_already_imports: &empty_imports,
         module_local_atoms: &empty_local_atoms,
         module_referenced_atoms: &empty_referenced,
+        module_mentioned_atoms: &empty_referenced,
         pre_merge_binding_filename_by_atom: &empty_owners,
     };
     let mut ownership = FactoryOwnership::new(HashMap::default());

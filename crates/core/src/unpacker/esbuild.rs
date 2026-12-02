@@ -499,6 +499,7 @@ fn detect_from_prepared_factories(
         module_already_imports,
         module_local_atoms,
         module_referenced_atoms,
+        module_mentioned_atoms,
         scope_claimed_factory_bindings,
         entry_link_export_names,
     } = {
@@ -590,6 +591,7 @@ fn detect_from_prepared_factories(
         &module_already_imports,
         &module_local_atoms,
         &module_referenced_atoms,
+        &module_mentioned_atoms,
         &mut ownership,
     );
     ownership.debug_assert_consistent("planning");

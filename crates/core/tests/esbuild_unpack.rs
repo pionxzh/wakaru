@@ -3124,6 +3124,37 @@ record(load()); init();
     }
 }
 
+/// A factory merged into a scope module must not take a name the module
+/// reads as a free (global) reference: after the first call the read would
+/// observe the helper instead of the global.
+#[test]
+fn merged_factory_helpers_avoid_scope_module_free_references() {
+    let bundle = format!(
+        r#"{SCOPE_HELPERS}
+var ns = {{}}; __export(ns, {{ get: () => get }});
+function get() {{ ready = 5; return [alpha(), typeof __wakaru_alpha_cache]; }}
+var ready = 0;
+var alpha = __commonJS((exports, module) => {{ ready = 1; module.exports = 2; }});
+record(ns.get()); record(typeof __wakaru_alpha_cache);
+export {{ ns }};
+"#
+    );
+    let pairs = expect_unpack_raw(&bundle);
+    let ns = &pairs.iter().find(|(name, _)| name == "ns.js").unwrap().1;
+    assert!(
+        ns.contains("function alpha()")
+            && ns.contains("var __wakaru_alpha_cache$2")
+            && ns.contains("typeof __wakaru_alpha_cache\n")
+            && !ns.contains("__wakaru_alpha_cache ="),
+        "the helper must not take the module's free reference: {ns}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+    assert_eq!(
+        validate_output_modules(&expect_unpack(&bundle, "bundle.js")),
+        vec![]
+    );
+}
+
 /// In a factory group module, a later factory body that reads an earlier
 /// factory's helper name as a free reference keeps reading the global: the
 /// earlier helper is named only after every body in the group is reserved.

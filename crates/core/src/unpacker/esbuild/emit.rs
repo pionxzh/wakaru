@@ -11,7 +11,7 @@ use swc_core::ecma::ast::{
     Number, ObjectLit, Pat, Prop, PropName, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt,
     ThrowStmt, TryStmt, VarDecl, VarDeclKind, VarDeclarator,
 };
-use swc_core::ecma::visit::{Visit, VisitWith};
+use swc_core::ecma::visit::VisitWith;
 
 use crate::collections::{HashMap, HashSet};
 use crate::rules::rename_utils::{rename_bindings, BindingRename};
@@ -22,8 +22,8 @@ use crate::unpacker::{
 };
 
 use super::bindings::{
-    atom_to_filename_binding_map, filter_item_excluding_bindings, module_item_import_binding_ids,
-    AtomRefCollector, ExternalImport,
+    atom_to_filename_binding_map, filter_item_excluding_bindings, ident_atoms_in,
+    module_item_import_binding_ids, AtomRefCollector, ExternalImport,
 };
 use super::factories::CjsFactoryParams;
 use super::lazy_import::resolve_lazy_import_placeholders;
@@ -493,6 +493,9 @@ pub(super) fn emit_merged_module_plan(
         }))
         .chain(export_items(&export_names))
         .collect();
+    // The plan reserves what the module and the init bodies mention; the
+    // items appended here join the same scope.
+    helper_reserved_atoms.extend(ident_atoms_in(&body_items));
     let extra_code = emit_items(body_items, module.filename.clone(), cm.clone(), positions);
     module.code.push('\n');
     module.append_mapped(extra_code);
@@ -829,28 +832,6 @@ fn synthesize_entry_cjs_items(
     })));
 
     vec![(span.lo.0, cache_decl), (span.lo.0, factory_fn)]
-}
-
-/// Every identifier name mentioned in `nodes`, at any depth: declarations,
-/// imports, parameters, and references (free ones included) alike.
-fn ident_atoms_in<N: VisitWith<IdentAtomCollector>>(nodes: &[N]) -> HashSet<Atom> {
-    let mut collector = IdentAtomCollector {
-        atoms: HashSet::default(),
-    };
-    for node in nodes {
-        node.visit_with(&mut collector);
-    }
-    collector.atoms
-}
-
-struct IdentAtomCollector {
-    atoms: HashSet<Atom>,
-}
-
-impl Visit for IdentAtomCollector {
-    fn visit_ident(&mut self, ident: &Ident) {
-        self.atoms.insert(ident.sym.clone());
-    }
 }
 
 /// Emit a factory as an exported callable: a CommonJS factory becomes a

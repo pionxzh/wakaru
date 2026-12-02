@@ -23,8 +23,9 @@ use crate::utils::paren::strip_parens;
 use super::bindings::{
     add_factory_atom_import, atom_to_filename_binding_map, atom_to_module_binding_map,
     build_item_binding_infos, collect_external_imports, exact_write_bindings_for_item,
-    filter_item_excluding_bindings, item_binding_info_for, module_item_import_binding_ids,
-    scope_write_atoms_for_item, AtomRefCollector, ExternalImport, ItemBindingInfo,
+    filter_item_excluding_bindings, ident_atoms_in, item_binding_info_for,
+    module_item_import_binding_ids, scope_write_atoms_for_item, AtomRefCollector, ExternalImport,
+    ItemBindingInfo,
 };
 use super::lazy_import::LazyModule;
 use super::scope_boundaries::{
@@ -269,6 +270,9 @@ pub(super) struct ScopeExtractionResult {
     pub(super) module_already_imports: HashMap<String, HashSet<BindingId>>,
     pub(super) module_local_atoms: HashMap<String, HashSet<Atom>>,
     pub(super) module_referenced_atoms: HashMap<String, HashSet<Atom>>,
+    /// Every identifier name each emitted module mentions, free references
+    /// included: names a helper later synthesized into the module must avoid.
+    pub(super) module_mentioned_atoms: HashMap<String, HashSet<Atom>>,
     pub(super) scope_claimed_factory_bindings: HashMap<BindingId, String>,
     /// Entry bindings imported from the entry under another name; see
     /// `synthesis::entry_link_imported_name`.
@@ -410,6 +414,7 @@ struct ScopeEmittedModules {
     pub(super) modules: Vec<UnpackedModule>,
     pub(super) module_local_atoms: HashMap<String, HashSet<Atom>>,
     pub(super) module_referenced_atoms: HashMap<String, HashSet<Atom>>,
+    pub(super) module_mentioned_atoms: HashMap<String, HashSet<Atom>>,
 }
 
 pub(super) fn extract_scope_hoisted_modules(
@@ -459,6 +464,7 @@ pub(super) fn extract_scope_hoisted_modules(
         module_already_imports,
         module_local_atoms: emitted.module_local_atoms,
         module_referenced_atoms: emitted.module_referenced_atoms,
+        module_mentioned_atoms: emitted.module_mentioned_atoms,
         scope_claimed_factory_bindings: ie.scope_claimed_factory_bindings,
         entry_link_export_names: ie.entry_link_export_names,
     }
@@ -1654,6 +1660,7 @@ fn emit_scope_modules(
     let mut module_local_atoms: HashMap<String, HashSet<Atom>> = HashMap::default();
     let mut modules = Vec::new();
     let mut module_referenced_atoms: HashMap<String, HashSet<Atom>> = HashMap::default();
+    let mut module_mentioned_atoms: HashMap<String, HashSet<Atom>> = HashMap::default();
 
     for (mi, meta) in metas.iter().enumerate() {
         let mut module_items: Vec<ModuleItem> = Vec::new();
@@ -1996,6 +2003,7 @@ fn emit_scope_modules(
                 })
                 .collect();
         module_items.splice(body_start..body_start, owned_namespace_items);
+        module_mentioned_atoms.insert(meta.filename.clone(), ident_atoms_in(&module_items));
         let mut code = emit_items(
             module_items,
             meta.filename.clone(),
@@ -2041,6 +2049,7 @@ fn emit_scope_modules(
         modules,
         module_local_atoms,
         module_referenced_atoms,
+        module_mentioned_atoms,
     }
 }
 

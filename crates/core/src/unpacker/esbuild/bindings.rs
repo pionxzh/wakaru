@@ -300,6 +300,29 @@ pub(super) struct TopLevelRefCollector<'a> {
     pub(super) references: HashSet<BindingId>,
 }
 
+/// Every identifier name mentioned in `nodes`, at any depth: declarations,
+/// imports, parameters, and references (free ones included) alike. A name a
+/// synthesized helper takes must avoid all of them.
+pub(super) fn ident_atoms_in<N: VisitWith<IdentAtomCollector>>(nodes: &[N]) -> HashSet<Atom> {
+    let mut collector = IdentAtomCollector {
+        atoms: HashSet::default(),
+    };
+    for node in nodes {
+        node.visit_with(&mut collector);
+    }
+    collector.atoms
+}
+
+pub(super) struct IdentAtomCollector {
+    atoms: HashSet<Atom>,
+}
+
+impl Visit for IdentAtomCollector {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.atoms.insert(ident.sym.clone());
+    }
+}
+
 pub(super) struct AtomRefCollector<'a> {
     pub(super) candidate_atoms: &'a HashSet<Atom>,
     pub(super) references: HashSet<Atom>,
