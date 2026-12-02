@@ -82,9 +82,6 @@ pub struct UnEsm {
     /// their one `module.exports = v`, each with the names its module adds
     /// to `v` (the unpack plan).
     whole_value_sources: HashMap<String, Vec<Atom>>,
-    /// The last conversion attempt kept a webpack harmony module CommonJS
-    /// because ESM would keep a getter of an inlined function.
-    kept_export_definitions: bool,
 }
 
 impl UnEsm {
@@ -99,7 +96,6 @@ impl UnEsm {
             import_tags: ImportTags::default(),
             written_exports: false,
             whole_value_sources: HashMap::default(),
-            kept_export_definitions: false,
         }
     }
 
@@ -450,27 +446,31 @@ impl UnEsm {
     /// CommonJS.
     fn keep_commonjs(&mut self, module: &mut Module) {
         self.lowered_esbuild_namespace = false;
-        if harmony_requires::is_webpack_harmony_module(module, self.unresolved_mark) {
-            // The split output has no webpack runtime: define the exports
-            // and the marker the runtime calls would have, in a form an ES
-            // module importer sees.
-            lower_webpack_export_definitions(module, self.unresolved_mark);
-            export_getters::lower_webpack_esmodule_marker(module, self.unresolved_mark);
-            export_getters::lexer_visible_export_getters(module, self.unresolved_mark);
+        self.lower_webpack_runtime_calls(module);
+        self.finish(module);
+    }
+
+    /// Finishes `module` after a conversion attempt. An attempt that left
+    /// the module CommonJS (a module gate kept it, such as for an aliased
+    /// `exports` or a getter of an inlined function) restored webpack's
+    /// runtime calls with it, which the split output does not define: they
+    /// are lowered as in [`Self::keep_commonjs`].
+    fn finish_attempt(&mut self, module: &mut Module) {
+        if !has_module_decl(module) {
+            self.lower_webpack_runtime_calls(module);
         }
         self.finish(module);
     }
 
-    /// Finishes `module` after a conversion attempt. An attempt that kept a
-    /// webpack harmony module CommonJS because a getter of an inlined
-    /// function would be left in ESM finishes as [`Self::keep_commonjs`] does: the
-    /// attempt restored the runtime calls, which the split output does not
-    /// define.
-    fn finish_attempt(&mut self, module: &mut Module) {
-        if std::mem::take(&mut self.kept_export_definitions) && !has_module_decl(module) {
-            self.keep_commonjs(module);
-        } else {
-            self.finish(module);
+    /// Lowers the `require.d`/`require.r` calls of a webpack harmony module
+    /// that stays CommonJS. The split output has no webpack runtime: define
+    /// the exports and the marker the runtime calls would have, in a form an
+    /// ES module importer sees.
+    fn lower_webpack_runtime_calls(&self, module: &mut Module) {
+        if harmony_requires::is_webpack_harmony_module(module, self.unresolved_mark) {
+            lower_webpack_export_definitions(module, self.unresolved_mark);
+            export_getters::lower_webpack_esmodule_marker(module, self.unresolved_mark);
+            export_getters::lexer_visible_export_getters(module, self.unresolved_mark);
         }
     }
 
@@ -503,7 +503,6 @@ impl UnEsm {
     /// One conversion attempt.
     fn convert_module(&mut self, module: &mut Module, attempt: Attempt) {
         let harmony = attempt == Attempt::Harmony;
-        self.kept_export_definitions = false;
         // Read before the lowering below removes webpack's `require.d` calls.
         let calls_bundler_helper = calls_bundler_require_helper(module, self.unresolved_mark);
         let harmony_module = calls_bundler_helper
@@ -1340,7 +1339,7 @@ impl UnEsm {
             //
             // A webpack harmony module keeps CommonJS too when a getter of a
             // function a minifier inlined is left at the top level: ESM would
-            // throw on load, while `keep_commonjs` defines the getters on the
+            // throw on load, while `finish_attempt` defines the getters on the
             // real `exports`.
             if unrecovered_commonjs_export_names(module, self.unresolved_mark)
                 .iter()
@@ -1352,7 +1351,6 @@ impl UnEsm {
                 if !calls_bundler_helper || keeps_definition {
                     *module = original;
                     self.import_tags = tags_before;
-                    self.kept_export_definitions = keeps_definition;
                 }
             }
         }

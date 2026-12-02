@@ -3933,18 +3933,28 @@ var effects = require(11111);
 }
 
 #[test]
-fn module_that_stays_commonjs_keeps_webpack_definitions_as_written() {
-    // The lowered getter definitions are only an intermediate form for
-    // conversion; an aliased `exports` keeps the module CommonJS.
+fn webpack_module_that_stays_commonjs_defines_its_exports_without_the_runtime() {
+    // An aliased `exports` keeps the module CommonJS inside the conversion
+    // attempt. The split output has no webpack runtime, so the getters and
+    // the marker become definitions on the real `exports`.
     let input = r#"
+require.r(exports);
 require.d(exports, { a: () => a });
 var alias = exports;
 alias.extra = 1;
 const a = 1;
 "#;
     let output = apply(input);
-    assert!(output.contains("require.d(exports, {"), "{output}");
-    assert!(!output.contains("defineProperty"), "{output}");
+    assert!(!output.contains("require."), "{output}");
+    assert!(!output.contains("export "), "{output}");
+    assert!(
+        output.contains(r#"Object.defineProperty(exports, "__esModule", {"#),
+        "{output}"
+    );
+    assert!(
+        output.contains(r#"Object.defineProperty(exports, "a", {"#),
+        "{output}"
+    );
 }
 
 #[test]

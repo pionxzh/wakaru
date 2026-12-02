@@ -6288,3 +6288,48 @@ fn webpack5_bundled_tslib_spread_array_is_proven_by_its_body() {
         assert!(!consumer.contains(absent), "kept `{absent}`:\n{consumer}");
     }
 }
+
+// A webpack 5 harmony module (module 200) that also writes its `exports`
+// object outside the `require.d` getters. The split output has no webpack
+// runtime, so whatever the module becomes, its `require.r`/`require.d`
+// calls must not survive.
+fn unpack_webpack5_harmony_provider(provider_body: &str) -> String {
+    let source = format!(
+        r#"(()=>{{"use strict";var t={{100(e,r,t){{var n=t(200);globalThis.sink=[n.alpha,n.beta(),n.gamma]}},200(e,r,t){{t.r(r);t.d(r,{{alpha:()=>a,beta:()=>b}});const a="alpha";function b(){{return"beta"}}{provider_body}}}}};const o={{}};function i(e){{var r=o[e];return void 0!==r||(r=o[e]={{exports:{{}}}},t[e](r,r.exports,i)),r.exports}}i.d=(e,r)=>{{for(var t in r)i.o(r,t)&&!i.o(e,t)&&Object.defineProperty(e,t,{{enumerable:!0,get:r[t]}})}},i.o=(e,r)=>Object.prototype.hasOwnProperty.call(e,r),i.r=e=>{{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{{value:"Module"}}),Object.defineProperty(e,"__esModule",{{value:!0}})}};i(100)}})();"#
+    );
+    let output = unpack(&source, DecompileOptions::default()).expect("bundle should unpack");
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let provider = unpacked_module(&output, "module-200.js");
+    assert!(!provider.contains("require.d"), "{provider}");
+    assert!(!provider.contains("require.r"), "{provider}");
+    provider
+}
+
+#[test]
+fn webpack5_harmony_module_kept_commonjs_lowers_its_runtime_calls() {
+    // The alias keeps the module CommonJS (`exports` escapes), so the getters
+    // and the marker become definitions on the real `exports`.
+    let provider = unpack_webpack5_harmony_provider("var s=r;s.gamma=3");
+    assert!(!provider.contains("export "), "{provider}");
+    assert!(provider.contains("const s = exports;"), "{provider}");
+    for name in ["__esModule", "alpha", "beta"] {
+        assert!(
+            provider.contains(&format!(r#"Object.defineProperty(exports, "{name}", {{"#)),
+            "missing the `{name}` definition:\n{provider}"
+        );
+    }
+}
+
+#[test]
+fn webpack5_harmony_module_with_nested_exports_write_loses_its_runtime_calls() {
+    // The first conversion keeps the module CommonJS (a nested `exports`
+    // write); once its runtime calls are lowered, the unpack's later pass
+    // converts it.
+    let provider = unpack_webpack5_harmony_provider("if(globalThis.flag!==0)r.gamma=3");
+    assert!(!provider.contains("exports"), "{provider}");
+    assert!(provider.contains("export let gamma;"), "{provider}");
+    assert!(
+        provider.contains(r#"export const alpha = "alpha";"#),
+        "{provider}"
+    );
+}
