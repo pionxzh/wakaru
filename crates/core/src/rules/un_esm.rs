@@ -794,6 +794,18 @@ impl UnEsm {
                         span: DUMMY_SP,
                         expr: write,
                     }))));
+                } else if matches!(expr.as_ref(), Expr::Ident(id) if {
+                    let id = binding_id(id);
+                    binding_uses.has_single_declaration(&id) && !binding_uses.has_direct_write(&id)
+                }) {
+                    // A binding declared once and never written holds the
+                    // written value for good: write it on the default where
+                    // the input did, and export the binding itself, which
+                    // the export renames can then name after the export.
+                    classified.push(Classified::Keep(ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+                        span: DUMMY_SP,
+                        expr: write,
+                    }))));
                 } else {
                     *expr = write;
                     // Even an undefined sentinel writes an observable property.

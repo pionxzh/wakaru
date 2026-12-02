@@ -1477,6 +1477,39 @@ module.exports.beta = 1;
 }
 
 #[test]
+fn an_added_name_of_a_stable_binding_exports_the_binding() {
+    // A local declared once and never written: the write on the default
+    // stays in place, and the export renames name the local after the
+    // export, as without the whole value.
+    let input = r#"
+var t = function () { return 1; };
+module.exports = t();
+module.exports.alpha = t;
+"#;
+    let expected = r#"
+export const alpha = function() {
+    return 1;
+};
+const _default = alpha();
+export default _default;
+_default.alpha = alpha;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+    // A local written later keeps the export of the written value.
+    let input = r#"
+var t = 1;
+module.exports = { beta: 2 };
+module.exports.alpha = t;
+t = 3;
+"#;
+    let output = apply(input);
+    assert!(
+        output.contains("export const alpha = _default.alpha = t;"),
+        "{output}"
+    );
+}
+
+#[test]
 fn exports_named_const() {
     let input = "exports.foo = 1;";
     let expected = "export const foo = 1;";
