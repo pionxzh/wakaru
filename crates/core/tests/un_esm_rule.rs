@@ -1325,14 +1325,23 @@ module.exports = { alpha: { beta() { return module.exports.gamma; } }.beta() };
 
 #[test]
 fn a_write_through_the_exported_value_keeps_its_self_reads() {
-    // The statement-level rewrites own written shapes: a named write, a
-    // value passed to a callee that may define properties, a second
-    // assignment, a `module` alias, a direct call, whose receiver is
-    // `module`, and a direct eval.
+    // The statement-level rewrites own written shapes: a named write that
+    // may run before the assignment or outside the top level, a value passed
+    // to a callee that may define properties, a second assignment, a
+    // `module` alias, a direct call, whose receiver is `module`, and a
+    // direct eval.
     for input in [
         r#"
 module.exports = { alpha() { return module.exports.beta; } };
-module.exports.beta = 1;
+function set() { module.exports.beta = 1; }
+"#,
+        r#"
+module.exports = { alpha() { return module.exports.beta; } };
+if (ready) module.exports.beta = 1;
+"#,
+        r#"
+module.exports = { alpha() { return module.exports.beta; } };
+module.exports.default = 1;
 "#,
         r#"
 module.exports = { alpha() { return module.exports.beta; } };
@@ -1358,6 +1367,40 @@ eval("module.exports.beta = 1");
         let output = apply(input);
         assert!(!output.contains("_default"), "{input}\n{output}");
     }
+}
+
+#[test]
+fn a_name_added_to_the_exported_value_stays_on_the_default() {
+    // `require` returned the value with `beta` on it: the named export
+    // keeps its last write, and the default carries every write.
+    let input = r#"
+module.exports = { alpha: 1 };
+module.exports.beta = 2;
+module.exports.beta = 3;
+module.exports.gamma = module.exports.alpha;
+"#;
+    let expected = r#"
+const _default = {
+    alpha: 1
+};
+export default _default;
+_default.beta = 2;
+export const beta = _default.beta = 3;
+export const gamma = _default.gamma = _default.alpha;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+    // A self-read in the value reads the binding that holds the name.
+    let input = r#"
+module.exports = { alpha() { return module.exports.beta; } };
+module.exports.beta = 1;
+"#;
+    let output = apply(input);
+    assert!(output.contains("return _default.beta;"), "{output}");
+    assert!(
+        output.contains("export const beta = _default.beta = 1;"),
+        "{output}"
+    );
+    assert!(!output.contains("module.exports"), "{output}");
 }
 
 #[test]
@@ -4636,10 +4679,14 @@ module.exports.runtime = function() {
     return marker;
 };
 "#;
+    // The default carries `runtime` too, as the required function did.
     let expected = r#"
 const marker = typeof runtime !== "undefined" && runtime.pid ? runtime.pid : "";
-export default function() { return marker; };
-const _runtime = function() {
+const _default = function() {
+    return marker;
+};
+export default _default;
+const _runtime = _default.runtime = function() {
     return marker;
 };
 export { _runtime as runtime };
@@ -8426,8 +8473,12 @@ module.exports = function () { return 1; };
 module.exports.tag = "cond";
 "#;
     let output = apply(input);
-    assert!(output.contains("export default function"), "{output}");
-    assert!(output.contains(r#"export const tag = "cond""#), "{output}");
+    assert!(output.contains("export default _default;"), "{output}");
+    // The default carries `tag` too, as the required function did.
+    assert!(
+        output.contains(r#"export const tag = _default.tag = "cond""#),
+        "{output}"
+    );
     assert!(!output.contains("module.exports"), "{output}");
 }
 

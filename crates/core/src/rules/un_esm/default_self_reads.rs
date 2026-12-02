@@ -24,13 +24,22 @@
 //! CommonJS reads the original `exports` object and ESM would read an
 //! uninitialized binding, so one such read leaves the module as it is.
 //!
-//! The pass also leaves the module alone when anything may change what
+//! A top-level statement after the assignment may add a name to the value,
+//! `module.exports.name = e` (`name` neither `default` nor `__esModule`).
+//! The pass binds the value for such a write even without a read, and keeps
+//! the write as written: with the value bound, the statement path exports
+//! `name` and writes it on the binding too
+//! (`export const name = _default.name = e`), so the default carries the
+//! name as `module.exports` did.
+//!
+//! The pass also leaves the module alone when anything else may change what
 //! `module.exports` holds or which properties it has: a second assignment,
-//! a write, update, or `delete` through `module.exports`, `module.exports`
-//! passed as a call argument (`Object.defineProperty(module.exports, …)`),
-//! a use of `module` other than a static member, or a direct `eval`. A call
-//! of `module.exports` itself keeps it too, since `module` is its receiver.
-//! The statement-level rewrites own the written shapes.
+//! another write, update, or `delete` through `module.exports`,
+//! `module.exports` passed as a call argument
+//! (`Object.defineProperty(module.exports, …)`), a use of `module` other
+//! than a static member, or a direct `eval`. A call of `module.exports`
+//! itself keeps it too, since `module` is its receiver. The
+//! statement-level rewrites own the written shapes.
 
 use swc_core::ecma::ast::{FnDecl, NewExpr};
 
@@ -53,10 +62,11 @@ pub(super) fn bind_default_self_reads(module: &mut Module, unresolved_mark: Mark
         in_value_function: false,
         function_decls: 0,
         reads: 0,
+        added_names: 0,
         rejected: false,
     };
     reads.visit_module(module);
-    if reads.rejected || reads.reads == 0 {
+    if reads.rejected || reads.reads + reads.added_names == 0 {
         return;
     }
 
@@ -76,6 +86,16 @@ pub(super) fn bind_default_self_reads(module: &mut Module, unresolved_mark: Mark
             };
             let Expr::Assign(assign) = statement.expr.as_mut() else {
                 unreachable!("the assignment index names an assignment");
+            };
+            assign.right.visit_mut_with(&mut rewriter);
+        } else if item_index > index && added_name_write(item, unresolved_mark).is_some() {
+            // The write keeps its `module.exports` target for the
+            // statement path.
+            let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+                unreachable!("an added-name write is an expression statement");
+            };
+            let Expr::Assign(assign) = statement.expr.as_mut() else {
+                unreachable!("an added-name write is an assignment");
             };
             assign.right.visit_mut_with(&mut rewriter);
         } else {
@@ -151,6 +171,27 @@ fn default_assignment_index(module: &Module, unresolved_mark: Mark) -> Option<us
     Some(index)
 }
 
+/// A top-level `module.exports.name = e;` that adds `name` to the value:
+/// `name` is static and neither `default` nor `__esModule`.
+fn added_name_write(item: &ModuleItem, unresolved_mark: Mark) -> Option<&AssignExpr> {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return None;
+    };
+    let Expr::Assign(assign) = statement.expr.as_ref() else {
+        return None;
+    };
+    is_added_name_write(assign, unresolved_mark).then_some(assign)
+}
+
+fn is_added_name_write(assign: &AssignExpr, unresolved_mark: Mark) -> bool {
+    assign.op == AssignOp::Assign
+        && matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Member(target))
+            if matches!(target.obj.as_ref(), Expr::Member(object)
+                if is_module_exports_member(object, unresolved_mark))
+                && matches!(&target.prop, MemberProp::Ident(name)
+                    if name.sym != "default" && name.sym != "__esModule"))
+}
+
 /// `exports`, `module.exports`, or a member chain on either: a mirror of
 /// another export, not a value of its own.
 fn is_rooted_at_commonjs_exports(expr: &Expr, unresolved_mark: Mark) -> bool {
@@ -187,6 +228,9 @@ struct SelfReads {
     /// Function declarations around the visited node.
     function_decls: usize,
     reads: usize,
+    /// Top-level statements after the assignment that add a name to the
+    /// value ([`is_added_name_write`]).
+    added_names: usize,
     rejected: bool,
 }
 
@@ -280,6 +324,11 @@ impl Visit for SelfReads {
                     unreachable!("the assignment index names an assignment");
                 };
                 self.visit_value(&assign.right);
+            } else if let Some(assign) =
+                added_name_write(item, self.unresolved_mark).filter(|_| index > self.assignment)
+            {
+                self.added_names += 1;
+                assign.right.visit_with(self);
             } else {
                 item.visit_with(self);
             }

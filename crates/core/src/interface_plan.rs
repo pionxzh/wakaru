@@ -397,7 +397,7 @@ pub(crate) fn exports_only_whole_value(module: &Module, unresolved_mark: Mark) -
 /// [`exports_only_whole_value`], which it relaxes for the consumer's side
 /// only: a provider that also reads its value is still kept CommonJS when a
 /// consumer writes to it. Returns the names the module adds to `v`, which
-/// `UnEsm` exports by name instead.
+/// `UnEsm` exports by name as well as on the default.
 ///
 /// The module assigns `module.exports` once, at the top level, and uses the
 /// free `module` only as `module.exports`; `v` is not rooted at a `require`
@@ -977,7 +977,7 @@ impl InterfacePlan {
     /// `UnEsm` makes that module's default export when it converts it, and
     /// which stays its `module.exports` when it does not. Each comes with
     /// the names that module adds to `v` with `module.exports.name = e`,
-    /// which `UnEsm` exports by name instead.
+    /// which `UnEsm` exports by name as well as on the default.
     pub(crate) fn whole_value_sources(&self, filename: &str) -> HashMap<String, Vec<Atom>> {
         self.whole_value_sources
             .get(&canonical_module_key(filename))

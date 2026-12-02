@@ -400,8 +400,10 @@ method call, the bare value) but is never written, updated, deleted, or
 passed to a call, where `Object.defineProperty` may define a name `UnEsm`
 then exports apart from the default. The one write allowed adds a name:
 `module.exports.name = e` in a top-level statement after the assignment
-(`name` neither `default` nor `__esModule`), which `UnEsm` exports by name,
-not on the default. The plan lists such names with the source; a read of
+(`name` neither `default` nor `__esModule`), which `UnEsm` exports by name
+and also writes on a binding of the default
+(`export const name = _default.name = e`,
+`rules/un_esm/default_self_reads.rs`). The plan lists such names with the source; a read of
 one keeps the named import, and so does an object pattern that reads one,
 has a rest element, or has a computed key. The free `exports` appears only in
 `__esModule` marks on it: they mark the object the assignment orphans, not

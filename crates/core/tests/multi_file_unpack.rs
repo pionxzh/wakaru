@@ -5136,7 +5136,8 @@ fn a_member_read_of_a_provider_that_reads_its_own_value_reads_its_default_import
 #[test]
 fn a_name_a_whole_value_provider_adds_stays_a_named_import() {
     // `UnEsm` exports `beta` by name, so its read stays a named import;
-    // every other member is read through the default import.
+    // every other member is read through the default import, which carries
+    // `beta` as well.
     let modules = r#"
     100: function(module) {
       module.exports = makeValue(), module.exports.beta = { gamma: 2 };
@@ -5154,6 +5155,8 @@ fn a_name_a_whole_value_provider_adds_stays_a_named_import() {
         let provider = module_named(&output.modules, "module-100.js");
         assert!(provider.contains("export default"), "{provider}");
         assert!(provider.contains("export const beta"), "{provider}");
+        // The default carries `beta` too, as the required value did.
+        assert!(provider.contains(".beta = {"), "{provider}");
         let consumer = consumer_of(&output);
         assert!(
             consumer.contains("import _alpha, { beta } from \"./module-100.js\""),

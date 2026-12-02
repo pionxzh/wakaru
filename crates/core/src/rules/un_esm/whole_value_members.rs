@@ -13,10 +13,10 @@
 //! fails to link when Node's cjs-module-lexer cannot see the name.
 //!
 //! A provider may also add a name to `v` with a top-level
-//! `module.exports.name = e`, which `UnEsm` exports by name, not on the
-//! default. A read of such a name keeps the ordinary classification, a named
-//! import, and so does an object pattern that reads one, has a rest element,
-//! or has a computed key, as a whole.
+//! `module.exports.name = e`, which `UnEsm` exports by name and writes on
+//! the default too. A read of such a name keeps the ordinary classification,
+//! a named import, and so does an object pattern that reads one, has a rest
+//! element, or has a computed key, as a whole.
 //!
 //! The pass binds the provider's value once and reads the member from that
 //! binding where the input read it:
