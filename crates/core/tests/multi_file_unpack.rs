@@ -5222,6 +5222,46 @@ fn a_member_read_of_a_required_member_provider_reads_its_default_import() {
 }
 
 #[test]
+fn a_default_read_of_an_unmarked_whole_value_reads_its_member() {
+    // CommonJS read `v.default`: 5 from module 100, `undefined` from 110.
+    // An interop helper's `.default` still reads the default import itself.
+    let modules = r#"
+    100: function(module) {
+      module.exports = { alpha: 1, default: 5 };
+    },
+    110: function(module) {
+      module.exports = { alpha: 2 };
+    },
+    400: function(module, exports, __webpack_require__) {
+      "use strict";
+      function _interopRequireDefault(e) { return e && e.__esModule ? e : { default: e }; }
+      var first = __webpack_require__(100).default;
+      var second = __webpack_require__(110).default;
+      var third = _interopRequireDefault(__webpack_require__(110)).default;
+      exports.run = function () { return [first, typeof second, third.alpha]; };
+    }"#;
+    let source = helper_provider_bundle(modules);
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        let consumer = consumer_of(&output);
+        for present in [
+            "import _first from \"./module-100.js\";",
+            "import _second from \"./module-110.js\";",
+            "const first = _first.default;",
+            "const second = _second.default;",
+            "_second.alpha",
+        ] {
+            assert!(
+                consumer.contains(present),
+                "missing `{present}`:
+{consumer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_consumer_with_a_direct_eval_reads_a_whole_value_through_its_default_import() {
     // The rest of `UnEsm` makes the consumer's requires imports under the
     // eval too, so the member read takes the default import rather than a

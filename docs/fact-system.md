@@ -416,7 +416,7 @@ has a rest element, or has a computed key. The free `exports` appears only in
 `export default v`, so `UnEsm` reads a member of it through one binding of
 the value before it classifies the requires
 (`rules/un_esm/whole_value_members.rs`): `var x = require(p).name` (a
-static member chain whose first member is not `default`), an object pattern
+static member chain), an object pattern
 destructuring `require(p)` (defaults and rest included), a direct argument
 of a top-level call, and the right side of a top-level assignment
 (`exports.x = require(p).y`) become `var _p = require(p)` before the
@@ -424,7 +424,11 @@ statement and a read of `_p` in place, and `_p` becomes the default import.
 The member is read where the input read it; only the provider's evaluation
 moves, as for every require that becomes an import. This is the CommonJS
 read whether or not `v` has the member, and whether the provider ends ESM
-or stays CommonJS, where its default import is its `module.exports`. The
+or stays CommonJS, where its default import is its `module.exports`. A
+`.default` read is such a member too (the value is unmarked, so CommonJS
+read `v.default`); those reads are taken before `UnEsm` unwraps interop
+helpers, since an unwrapped `interop(require(p)).default` has the same
+shape and reads the default import itself. The
 binding is an earlier `var L = require(p)` declared once and never written,
 or a fresh one named after the specifier's file stem, else `_` and the
 first read's local (`_x` for `var x = require(p).name`) or member,
@@ -432,7 +436,7 @@ avoiding every name of the module and the names a direct
 eval mentions. A direct eval of unknown code in the consumer does not stop
 the rewrite (`UnEsm` makes its requires imports anyway) but skips the stem,
 a likelier name for that code to read. A self-require is not a whole-value
-source, a `.default` read keeps the default-member classification, and a
+source, and a
 read in a function or a condition keeps its `require`. Single-file decompile and `--raw` have no
 plan.
 

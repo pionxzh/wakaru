@@ -673,6 +673,15 @@ impl UnEsm {
                 self.unresolved_mark,
             ))
         });
+        // A `.default` read on the value of a whole-value provider reads
+        // that member of its default import. Runs before the interop unwrap,
+        // which leaves `require(p).default` for the default import itself.
+        let default_reads = whole_value_members::read_whole_value_members(
+            module,
+            self.unresolved_mark,
+            &self.whole_value_sources,
+            whole_value_members::Reads::Default,
+        );
         UnInteropRequireDefault::run_with_helpers(module, &local_helpers, InteropScope::All);
         UnInteropRequireWildcard::run_with_helpers(module, &local_helpers, InteropScope::All);
         recover_coupled_commonjs_default_binding(module, self.unresolved_mark);
@@ -684,11 +693,13 @@ impl UnEsm {
         // below would move a call argument's read ahead of the arguments
         // before it, and again once the export and compound-declaration
         // pre-passes expose more declarators.
-        let mut whole_value_reads = whole_value_members::read_whole_value_members(
+        let mut whole_value_reads = default_reads;
+        whole_value_reads.extend(whole_value_members::read_whole_value_members(
             module,
             self.unresolved_mark,
             &self.whole_value_sources,
-        );
+            whole_value_members::Reads::Members,
+        ));
         // Phase -1: hoist require() calls out of complex expressions
         hoist_embedded_requires(module, self.unresolved_mark);
         // Parallel to the named-member pass inside hoist_embedded_requires.
@@ -712,6 +723,7 @@ impl UnEsm {
             module,
             self.unresolved_mark,
             &self.whole_value_sources,
+            whole_value_members::Reads::Members,
         ));
         preserve_written_cjs_require_bindings(module, self.unresolved_mark);
         export_getters::snapshot_unresolved_id_require_getters(module, self.unresolved_mark);

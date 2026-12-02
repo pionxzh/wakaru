@@ -34,8 +34,11 @@
 //! declarator's member chain (`var x = require(p).a.b`), any object pattern
 //! destructuring `require(p)` (defaults and rest included), a direct argument
 //! of a top-level call, and the right side of a top-level assignment
-//! (`exports.x = require(p).y`). A `.default` read is left to the
-//! default-member classification. A read inside a function, a condition, or
+//! (`exports.x = require(p).y`). A `.default` read is a member read like
+//! any other, since CommonJS read `v.default`, not `v`; it is taken in a run
+//! of its own before `UnEsm` unwraps interop helpers, whose unwrapped
+//! `interop(require(p)).default` reads the default import itself. A read
+//! inside a function, a condition, or
 //! any other expression keeps its `require`, as it would without the plan.
 //!
 //! A direct eval in the consumer does not stop the pass: the rest of `UnEsm`
@@ -60,6 +63,7 @@ pub(super) fn read_whole_value_members(
     module: &mut Module,
     unresolved_mark: Mark,
     sources: &HashMap<String, Vec<Atom>>,
+    reads: Reads,
 ) -> Vec<(BindingId, Span)> {
     if sources.is_empty() {
         return Vec::new();
@@ -67,7 +71,7 @@ pub(super) fn read_whole_value_members(
     // The first read of each source: its item, and a name hint.
     let mut first_reads: Vec<(String, usize, Option<Atom>)> = Vec::new();
     for (index, item) in module.body.iter_mut().enumerate() {
-        visit_read_slots(item, unresolved_mark, &mut |slot, hint, names| {
+        visit_read_slots(item, unresolved_mark, reads, &mut |slot, hint, names| {
             let Some(source) = slot_source(slot, unresolved_mark) else {
                 return;
             };
@@ -109,7 +113,7 @@ pub(super) fn read_whole_value_members(
     let body = std::mem::take(&mut module.body);
     for (index, mut item) in body.into_iter().enumerate() {
         let mut calls: Vec<(String, CallExpr)> = Vec::new();
-        visit_read_slots(&mut item, unresolved_mark, &mut |slot, _, names| {
+        visit_read_slots(&mut item, unresolved_mark, reads, &mut |slot, _, names| {
             let Some(source) = slot_source(slot, unresolved_mark) else {
                 return;
             };
@@ -257,6 +261,23 @@ fn strip_parens_owned(expr: Box<Expr>) -> Box<Expr> {
     }
 }
 
+/// Which reads a run of [`read_whole_value_members`] takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reads {
+    /// `require(p).default`, before `UnEsm` unwraps interop helpers: an
+    /// unwrapped `interop(require(p)).default` has the same shape and means
+    /// the default import itself.
+    Default,
+    /// Every other member read, and object patterns.
+    Members,
+}
+
+impl Reads {
+    fn takes(self, name: &Atom) -> bool {
+        (name == "default") == (self == Reads::Default)
+    }
+}
+
 /// Calls `f` with each slot of `item` that holds a `require()` call whose
 /// value is read at the top level, with a name hint (the declarator's
 /// binding, the first key of the pattern destructuring the value, or the
@@ -264,6 +285,7 @@ fn strip_parens_owned(expr: Box<Expr>) -> Box<Expr> {
 fn visit_read_slots(
     item: &mut ModuleItem,
     unresolved_mark: Mark,
+    reads: Reads,
     f: &mut impl FnMut(&mut Box<Expr>, Option<Atom>, ReadNames<'_>),
 ) {
     match item {
@@ -275,6 +297,9 @@ fn visit_read_slots(
                 match &declarator.name {
                     Pat::Object(pattern) => {
                         if slot_source(init, unresolved_mark).is_some() {
+                            if reads == Reads::Default {
+                                continue;
+                            }
                             let names = pattern_names(pattern);
                             f(init, first_pattern_key(pattern), names.as_deref());
                             continue;
@@ -282,32 +307,36 @@ fn visit_read_slots(
                     }
                     Pat::Ident(binding) => {
                         let local = binding.id.sym.clone();
-                        if visit_member_chain_slot(init, unresolved_mark, &mut |slot, _, names| {
-                            f(slot, Some(local.clone()), names)
-                        }) {
+                        if visit_member_chain_slot(
+                            init,
+                            unresolved_mark,
+                            reads,
+                            &mut |slot, _, names| f(slot, Some(local.clone()), names),
+                        ) {
                             continue;
                         }
                     }
                     _ => continue,
                 }
-                visit_call_arg_slots(init, unresolved_mark, f);
+                visit_call_arg_slots(init, unresolved_mark, reads, f);
             }
         }
         ModuleItem::Stmt(Stmt::Expr(statement)) => match statement.expr.as_mut() {
             Expr::Assign(assign) if assign.op == AssignOp::Assign => {
-                visit_member_chain_slot(&mut assign.right, unresolved_mark, f);
+                visit_member_chain_slot(&mut assign.right, unresolved_mark, reads, f);
             }
-            expr => visit_call_arg_slots(expr, unresolved_mark, f),
+            expr => visit_call_arg_slots(expr, unresolved_mark, reads, f),
         },
         _ => {}
     }
 }
 
 /// `require(p).a.b`: the slot of the call, when the member read on it is
-/// static and not `default`. Returns whether `expr` was such a chain.
+/// static and `reads` takes it. Returns whether `expr` was such a chain.
 fn visit_member_chain_slot(
     expr: &mut Box<Expr>,
     unresolved_mark: Mark,
+    reads: Reads,
     f: &mut impl FnMut(&mut Box<Expr>, Option<Atom>, ReadNames<'_>),
 ) -> bool {
     let Expr::Member(member) = expr.as_mut() else {
@@ -317,7 +346,7 @@ fn visit_member_chain_slot(
         let Some(name) = static_member_name(&member.prop) else {
             return false;
         };
-        if name == "default" {
+        if !reads.takes(&name) {
             return false;
         }
         f(
@@ -327,7 +356,7 @@ fn visit_member_chain_slot(
         );
         return true;
     }
-    visit_member_chain_slot(&mut member.obj, unresolved_mark, f)
+    visit_member_chain_slot(&mut member.obj, unresolved_mark, reads, f)
 }
 
 /// The direct arguments `require(p).name` of a call that is the whole
@@ -335,6 +364,7 @@ fn visit_member_chain_slot(
 fn visit_call_arg_slots(
     expr: &mut Expr,
     unresolved_mark: Mark,
+    reads: Reads,
     f: &mut impl FnMut(&mut Box<Expr>, Option<Atom>, ReadNames<'_>),
 ) {
     let Expr::Call(call) = expr else {
@@ -351,7 +381,7 @@ fn visit_call_arg_slots(
             if slot_source(&member.obj, unresolved_mark).is_none() {
                 continue;
             }
-            let Some(name) = static_member_name(&member.prop).filter(|name| name != "default")
+            let Some(name) = static_member_name(&member.prop).filter(|name| reads.takes(name))
             else {
                 continue;
             };
@@ -417,7 +447,9 @@ mod tests {
             module.visit_mut_with(&mut resolver(unresolved_mark, Mark::new(), false));
             let added = added.iter().map(|name| Atom::from(*name)).collect();
             let sources = HashMap::from_iter([("./p".to_string(), added)]);
-            read_whole_value_members(&mut module, unresolved_mark, &sources);
+            for reads in [Reads::Default, Reads::Members] {
+                read_whole_value_members(&mut module, unresolved_mark, &sources, reads);
+            }
             crate::unpacker::emit_esm::emit_module_raw(&module, cm).unwrap()
         })
     }
@@ -511,17 +543,33 @@ var { gamma, ...rest } = p;
 
     #[test]
     fn reads_outside_the_top_level_member_positions_keep_their_require() {
-        let source = r#"var a = require("./p").default;
-var b = require("./p")[key];
+        let source = r#"var b = require("./p")[key];
 var c = cond && require("./p").c;
-var d = require("./p")["default"].d;
 function f() {
     return require("./p").f;
 }
-use(require("./p").default, require("./p")[key], require("./p"));
+use(require("./p")[key], require("./p"));
 var e = require("./q").e;
 "#;
         assert_eq!(read(source), source);
+    }
+
+    #[test]
+    fn a_default_read_reads_the_member_of_the_value() {
+        // CommonJS read `v.default` of the unmarked value, not `v`.
+        assert_eq!(
+            read(
+                r#"var a = require("./p").default;
+var d = require("./p")["default"].d;
+use(require("./p").default);
+"#
+            ),
+            r#"var p = require("./p");
+var a = p.default;
+var d = p["default"].d;
+use(p.default);
+"#
+        );
     }
 
     #[test]
