@@ -5262,6 +5262,56 @@ fn a_default_read_of_an_unmarked_whole_value_reads_its_member() {
 }
 
 #[test]
+fn a_getter_of_a_whole_value_member_keeps_the_getter() {
+    // Module 200's getter reads `alpha` of whole-value 100, which exports
+    // only its default: `export { alpha } from` would not link, and a
+    // member of the default import has no live ES form, so 200 stays
+    // CommonJS with its getter. 210's getter reads `beta`, a name 110 adds
+    // and exports by name, so it stays a re-export.
+    let modules = r#"
+    100: function(module) {
+      module.exports = { alpha: 1 };
+    },
+    110: function(module) {
+      module.exports = { alpha: 1 };
+      module.exports.beta = 2;
+    },
+    200: function(module, exports, __webpack_require__) {
+      "use strict";
+      var a = __webpack_require__(100);
+      Object.defineProperty(exports, "alpha", { enumerable: true, get: function () { return a.alpha; } });
+    },
+    210: function(module, exports, __webpack_require__) {
+      "use strict";
+      var a = __webpack_require__(110);
+      Object.defineProperty(exports, "beta", { enumerable: true, get: function () { return a.beta; } });
+    },
+    400: function(module, exports, __webpack_require__) {
+      "use strict";
+      var alpha = __webpack_require__(200).alpha;
+      var beta = __webpack_require__(210).beta;
+      exports.run = function () { return [alpha, beta]; };
+    }"#;
+    let source = helper_provider_bundle(modules);
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        let getter = module_named(&output.modules, "module-200.js");
+        assert!(
+            getter.contains("Object.defineProperty(exports, \"alpha\""),
+            "{getter}"
+        );
+        assert!(getter.contains(".alpha;"), "{getter}");
+        assert!(!getter.contains("export "), "{getter}");
+        let reexport = module_named(&output.modules, "module-210.js");
+        assert!(
+            reexport.contains("export { beta } from \"./module-110.js\";"),
+            "{reexport}"
+        );
+    }
+}
+
+#[test]
 fn a_consumer_with_a_direct_eval_reads_a_whole_value_through_its_default_import() {
     // The rest of `UnEsm` makes the consumer's requires imports under the
     // eval too, so the member read takes the default import rather than a

@@ -985,7 +985,12 @@ out of this pass (see [Getter-loop IIFE](#getter-loop-iife)).
 - **A getter of a member of a local object** (`x: () => cfg.main`) has no
   live ES module form. The name is unrecovered, so a module without bundler
   runtime helpers stays CommonJS under decision 8, and one with them keeps
-  the getter definition in its ESM output. The getter-loop IIFE used to turn
+  the getter definition in its ESM output. In unpack, a getter of a member
+  of a whole-value provider's `require` binding (`x: () => dep.y`, where
+  `dep` exports only `export default v`) is the same case: `export { y as x }
+  from` would not link, and `v.y` is a member of the default import. Only a
+  name the provider adds with `module.exports.y = e`, which it exports by
+  name, keeps the re-export. The getter-loop IIFE used to turn
   it into a snapshot (see [Getter-loop IIFE](#getter-loop-iife)).
 - **rollup `import-then-export`, single-file only.** Without a marker the
   module has no module-level evidence. The two signals left are weak: a

@@ -771,7 +771,12 @@ impl UnEsm {
                         Some(*span) == commonjs_read_recovery.stable_default_assignment_span
                     },
                 );
-            let mut entry = classify_item(item, self.unresolved_mark, &require_bindings);
+            let mut entry = classify_item(
+                item,
+                self.unresolved_mark,
+                &require_bindings,
+                &self.whole_value_sources,
+            );
             if let (
                 Some(write),
                 Classified::CjsExport {
@@ -5686,11 +5691,17 @@ fn classify_item(
     item: ModuleItem,
     unresolved_mark: Mark,
     require_bindings: &HashMap<BindingId, String>,
+    whole_value_sources: &HashMap<String, Vec<Atom>>,
 ) -> Classified {
     match item {
         ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => Classified::ExistingImport(import),
         ModuleItem::Stmt(ref stmt) => {
-            if let Some(kind) = try_classify_cjs_export(stmt, unresolved_mark, require_bindings) {
+            if let Some(kind) = try_classify_cjs_export(
+                stmt,
+                unresolved_mark,
+                require_bindings,
+                whole_value_sources,
+            ) {
                 let span = match stmt {
                     Stmt::Expr(expr_stmt) => expr_stmt.span,
                     _ => DUMMY_SP,
@@ -6969,6 +6980,7 @@ fn try_classify_cjs_export(
     stmt: &Stmt,
     unresolved_mark: Mark,
     require_bindings: &HashMap<BindingId, String>,
+    whole_value_sources: &HashMap<String, Vec<Atom>>,
 ) -> Option<CjsExportKind> {
     let Stmt::Expr(expr_stmt) = stmt else {
         return None;
@@ -6977,6 +6989,7 @@ fn try_classify_cjs_export(
         expr_stmt.expr.as_ref(),
         unresolved_mark,
         require_bindings,
+        whole_value_sources,
     ) {
         return Some(kind);
     }
@@ -7048,6 +7061,7 @@ fn try_classify_define_property_export(
     expr: &Expr,
     unresolved_mark: Mark,
     require_bindings: &HashMap<BindingId, String>,
+    whole_value_sources: &HashMap<String, Vec<Atom>>,
 ) -> Option<CjsExportKind> {
     let Expr::Call(call) = expr else {
         return None;
@@ -7079,6 +7093,15 @@ fn try_classify_define_property_export(
     let (base, imported) = extract_define_property_getter_member(call.args[2].expr.as_ref())?;
     let binding = (base.sym.clone(), base.ctxt);
     let source = require_bindings.get(&binding)?.clone();
+    // A whole-value provider exports by name only the names it adds to its
+    // value; any other member, `default` included, is a member of its
+    // default import, which no live ES form reads. The getter stays.
+    if whole_value_sources
+        .get(&source)
+        .is_some_and(|added| !added.contains(&imported))
+    {
+        return None;
+    }
     Some(CjsExportKind::ReExport {
         name: export_name,
         imported,
