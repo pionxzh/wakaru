@@ -5312,6 +5312,41 @@ fn a_getter_of_a_whole_value_member_keeps_the_getter() {
 }
 
 #[test]
+fn a_callable_whole_value_reads_itself_through_its_binding() {
+    // A function or class value that reads `module.exports` in its own
+    // body reads the value: the binding of its default export, not an
+    // export storage local nothing writes.
+    let modules = r#"
+    100: function(module) {
+      module.exports = function first(a, b) { return module.exports.length; };
+    },
+    110: function(module) {
+      module.exports = class Second { static make() { return module.exports.name; } };
+    },
+    400: function(module, exports, __webpack_require__) {
+      "use strict";
+      var f = __webpack_require__(100);
+      var S = __webpack_require__(110);
+      exports.run = function () { return [f(), S.make()]; };
+    }"#;
+    let source = helper_provider_bundle(modules);
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        for (name, read) in [("module-100.js", ".length;"), ("module-110.js", ".name;")] {
+            let provider = module_named(&output.modules, name);
+            assert!(provider.contains("export default _default;"), "{provider}");
+            assert!(
+                provider.contains(&format!("return _default{read}")),
+                "{provider}"
+            );
+            assert!(!provider.contains("let "), "{provider}");
+            assert!(!provider.contains("module.exports"), "{provider}");
+        }
+    }
+}
+
+#[test]
 fn a_consumer_with_a_direct_eval_reads_a_whole_value_through_its_default_import() {
     // The rest of `UnEsm` makes the consumer's requires imports under the
     // eval too, so the member read takes the default import rather than a

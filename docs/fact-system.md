@@ -594,8 +594,12 @@ module whose one `module.exports = v` assigns any other value gets a binding
 of `v` that becomes the default export
 (`rules/un_esm/default_self_reads.rs`), and its reads of `module.exports`
 read that binding when each sits in a top-level statement after the
-assignment or in a function that is a property value of the object literal
-`v`; a write, update, or `delete` through `module.exports`, a
+assignment, in a function that is a property value of the object literal
+`v`, or in the body of a function or arrow `v` or of a method or the
+constructor of a class `v`. A top-level `module.exports.name = e` after
+the assignment (`name` neither `default` nor `__esModule`) is kept for
+the statement path, which exports `name` and writes it on the binding; any
+other write, update, or `delete` through `module.exports`, a
 `module.exports` passed to a call, a call of `module.exports` itself, or any
 read that may run earlier leaves the module as it was. Direct
 method calls additionally require a receiver-insensitive function. Earlier

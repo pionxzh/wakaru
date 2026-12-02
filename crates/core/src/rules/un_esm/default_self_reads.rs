@@ -18,7 +18,9 @@
 //! `export default _default`. That binding holds `v` from the assignment on,
 //! as `module.exports` did, so only a read that cannot run earlier is
 //! rewritten: one in a function or accessor that is a property value of the
-//! object literal `v` (nothing can call it while the literal is built), or
+//! object literal `v` (nothing can call it while the literal is built), one
+//! in the body or parameters of a function or arrow `v`, or of a method or
+//! the constructor of a class `v` (they run only when called), or
 //! one in a top-level statement after the assignment and outside a function
 //! declaration, which hoisting may call first. Before the assignment,
 //! CommonJS reads the original `exports` object and ESM would read an
@@ -41,7 +43,7 @@
 //! itself keeps it too, since `module` is its receiver. The
 //! statement-level rewrites own the written shapes.
 
-use swc_core::ecma::ast::{FnDecl, NewExpr};
+use swc_core::ecma::ast::{Class, ClassMember, FnDecl, NewExpr};
 
 use super::*;
 
@@ -236,9 +238,26 @@ struct SelfReads {
 
 impl SelfReads {
     fn visit_value(&mut self, value: &Expr) {
-        let Expr::Object(object) = strip_parens(value) else {
-            value.visit_with(self);
-            return;
+        let object = match strip_parens(value) {
+            Expr::Object(object) => object,
+            // The value's own body runs only when it is called, after the
+            // assignment.
+            Expr::Fn(function) => {
+                self.visit_function_body(&function.function);
+                return;
+            }
+            Expr::Arrow(arrow) => {
+                self.in_value_function(|reads| arrow.visit_with(reads));
+                return;
+            }
+            Expr::Class(class) => {
+                self.visit_class_value(&class.class);
+                return;
+            }
+            _ => {
+                value.visit_with(self);
+                return;
+            }
         };
         for prop in &object.props {
             let PropOrSpread::Prop(prop) = prop else {
@@ -256,6 +275,50 @@ impl SelfReads {
                 ValueFunction::Arrow(arrow) => arrow.visit_with(self),
             }
             self.in_value_function = outer;
+        }
+    }
+
+    fn in_value_function(&mut self, visit: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.in_value_function, true);
+        visit(self);
+        self.in_value_function = outer;
+    }
+
+    /// A function's parameters and body run when it is called; its
+    /// decorators run where it is defined.
+    fn visit_function_body(&mut self, function: &Function) {
+        function.decorators.visit_with(self);
+        self.in_value_function(|reads| {
+            function.params.visit_with(reads);
+            function.body.visit_with(reads);
+        });
+    }
+
+    /// A class value: its methods and constructor run when they are called,
+    /// after the assignment. Everything else (the heritage, decorators,
+    /// computed keys, fields, static blocks) may run while the class is
+    /// defined, before it.
+    fn visit_class_value(&mut self, class: &Class) {
+        class.decorators.visit_with(self);
+        class.super_class.visit_with(self);
+        for member in &class.body {
+            match member {
+                ClassMember::Method(method) => {
+                    method.key.visit_with(self);
+                    self.visit_function_body(&method.function);
+                }
+                ClassMember::PrivateMethod(method) => {
+                    self.visit_function_body(&method.function);
+                }
+                ClassMember::Constructor(constructor) => {
+                    constructor.key.visit_with(self);
+                    self.in_value_function(|reads| {
+                        constructor.params.visit_with(reads);
+                        constructor.body.visit_with(reads);
+                    });
+                }
+                member => member.visit_with(self),
+            }
         }
     }
 

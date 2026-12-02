@@ -1283,6 +1283,79 @@ later(function() {
 }
 
 #[test]
+fn a_self_read_in_a_callable_exported_value_reads_its_binding() {
+    // The body of a function, an arrow, or a class method runs only when
+    // it is called, after the assignment.
+    for (input, expected) in [
+        (
+            r#"
+module.exports = function first() { return module.exports.tag; };
+"#,
+            r#"
+const _default = function first() {
+    return _default.tag;
+};
+export default _default;
+"#,
+        ),
+        (
+            r#"
+module.exports = (value = module.exports.fallback) => value;
+"#,
+            r#"
+const _default = (value = _default.fallback)=>value;
+export default _default;
+"#,
+        ),
+        (
+            r#"
+module.exports = class Second {
+  constructor() { this.tag = module.exports.tag; }
+  static make() { return module.exports.name; }
+};
+"#,
+            r#"
+const _default = class Second {
+    constructor(){
+        this.tag = _default.tag;
+    }
+    static make() {
+        return _default.name;
+    }
+};
+export default _default;
+"#,
+        ),
+    ] {
+        assert_eq_normalized(&apply(input), expected);
+    }
+}
+
+#[test]
+fn a_self_read_while_the_exported_class_is_defined_keeps_the_module() {
+    // A heritage clause, a static field, and a computed key run while the
+    // class is defined, before the assignment.
+    for input in [
+        r#"
+module.exports = class Second extends module.exports.Base { make() { return 1; } };
+"#,
+        r#"
+module.exports = class Second { static tag = module.exports.tag; make() { return module.exports.tag; } };
+"#,
+        r#"
+module.exports = class Second { [module.exports.key]() { return 1; } };
+"#,
+    ] {
+        let output = apply(input);
+        assert!(
+            !output.contains("_default"),
+            "{input}
+{output}"
+        );
+    }
+}
+
+#[test]
 fn a_self_read_of_the_exported_value_avoids_taken_names() {
     let input = r#"
 var _default = 1;
