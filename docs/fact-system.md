@@ -394,8 +394,12 @@ written or not (`whole_value_sources`). That fact (`required_whole_value`,
 read on the input with the same `__toCommonJS` check) is wider than
 `exports_only_whole_value`, which still alone decides the written providers
 above. The module assigns `module.exports` once at the top level and uses
-`module` only as `module.exports`; `v` is not rooted at a `require` call or
-at `module.exports`. Every other `module.exports` may be read (a member, a
+`module` only as `module.exports`; `v` is not rooted at `module.exports`,
+and is rooted at a `require` call only as a member chain on the call
+(`module.exports = require(s).x`, not a passthrough or a member of an
+interop call around it): requiring the module returns that member, which
+its default import holds whether `UnEsm` keeps the assignment CommonJS or
+exports it as the default, so no fixpoint over `s` is needed. Every other `module.exports` may be read (a member, a
 method call, the bare value) but is never written, updated, deleted, or
 passed to a call, where `Object.defineProperty` may define a name `UnEsm`
 then exports apart from the default. The one write allowed adds a name:

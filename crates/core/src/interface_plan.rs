@@ -400,8 +400,9 @@ pub(crate) fn exports_only_whole_value(module: &Module, unresolved_mark: Mark) -
 /// `UnEsm` exports by name as well as on the default.
 ///
 /// The module assigns `module.exports` once, at the top level, and uses the
-/// free `module` only as `module.exports`; `v` is not rooted at a `require`
-/// call or at `module.exports`. Every other `module.exports` is read: a
+/// free `module` only as `module.exports`; `v` is not rooted at
+/// `module.exports`, and is rooted at a `require` call only through a member
+/// chain on the call itself ([`is_member_chain_on_require`]). Every other `module.exports` is read: a
 /// member read, a method call, or the bare value, but never the target of
 /// an assignment, update, or `delete` and never an argument of a call
 /// (`Object.defineProperty` may define a name `UnEsm` exports by name). The
@@ -585,7 +586,8 @@ impl Visit for ReadOnlySurface<'_> {
                 MemberForm::DOT_THROUGH_PARENS,
             );
             if whole
-                && (is_rooted_at_require(&assign.right, self.unresolved_mark)
+                && ((is_rooted_at_require(&assign.right, self.unresolved_mark)
+                    && !is_member_chain_on_require(&assign.right, self.unresolved_mark))
                     || is_rooted_at_module_exports(&assign.right, self.unresolved_mark))
             {
                 self.rejected = true;
@@ -659,6 +661,23 @@ pub(crate) fn is_rooted_at_require(expr: &Expr, unresolved_mark: Mark) -> bool {
                 })
         }
         _ => false,
+    }
+}
+
+/// `require(s).x`, a member chain whose root is the `require` call itself.
+/// Requiring a module whose `module.exports` is such a value returns that
+/// value, and its default import holds it whatever form the module ends in:
+/// `UnEsm` keeps the assignment CommonJS, or reads the member through an
+/// import of `s` and exports the result as the default. A passthrough
+/// `require(s)` and a member of a call around it
+/// (`interopDefault(require(s)).default`) are not such chains.
+fn is_member_chain_on_require(expr: &Expr, unresolved_mark: Mark) -> bool {
+    let Expr::Member(member) = strip_parens(expr) else {
+        return false;
+    };
+    match strip_parens(&member.obj) {
+        Expr::Call(call) => require_call_source(call, unresolved_mark).is_some(),
+        object => is_member_chain_on_require(object, unresolved_mark),
     }
 }
 
@@ -1393,6 +1412,28 @@ module.exports = i(require("./a"));"#,
             "module.exports = mk();",
         ] {
             assert!(whole_value(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_member_of_a_require_is_a_required_whole_value() {
+        // Requiring the module returns the member, which its default import
+        // holds whether `UnEsm` keeps it CommonJS or exports it as the
+        // default.
+        for source in [
+            r#"module.exports = require("./a").f;"#,
+            r#"module.exports = (require("./a")).f.g;"#,
+            r#"module.exports = require("./a")[key];"#,
+        ] {
+            assert!(required_whole(source), "{source}");
+        }
+        // A passthrough, and a member of a call around the require.
+        for source in [
+            r#"module.exports = require("./a");"#,
+            r#"function i(e) { return e && e.__esModule ? e : { default: e }; }
+module.exports = i(require("./a")).default;"#,
+        ] {
+            assert!(!required_whole(source), "{source}");
         }
     }
 

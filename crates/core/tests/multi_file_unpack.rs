@@ -5170,6 +5170,58 @@ fn a_name_a_whole_value_provider_adds_stays_a_named_import() {
 }
 
 #[test]
+fn a_member_read_of_a_required_member_provider_reads_its_default_import() {
+    // Module 200's value is a member of whole-value 100, and 300's a member
+    // of 200: each ends `export default` of an import's member. 210's value
+    // is a member of 110, which has named exports; it stays CommonJS. Each
+    // provider's default import holds its value, so the consumer reads
+    // `alpha` there rather than importing a name none of them exports.
+    let modules = r#"
+    100: function(module) {
+      module.exports = { first: { second: { alpha: 1 } } };
+    },
+    110: function(module, exports) {
+      exports.first = { alpha: 2 };
+    },
+    200: function(module, exports, __webpack_require__) {
+      module.exports = __webpack_require__(100).first;
+    },
+    210: function(module, exports, __webpack_require__) {
+      module.exports = __webpack_require__(110).first;
+    },
+    300: function(module, exports, __webpack_require__) {
+      module.exports = __webpack_require__(200).second;
+    },
+    400: function(module, exports, __webpack_require__) {
+      "use strict";
+      var alpha = __webpack_require__(300).alpha;
+      var { second } = __webpack_require__(200);
+      var beta = __webpack_require__(210).alpha;
+      exports.run = function () { return [alpha, second, beta]; };
+    }"#;
+    let source = helper_provider_bundle(modules);
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        for name in ["module-200.js", "module-300.js"] {
+            let provider = module_named(&output.modules, name);
+            assert!(provider.contains("export default"), "{provider}");
+        }
+        let provider = module_named(&output.modules, "module-210.js");
+        assert!(provider.contains("module.exports = "), "{provider}");
+        let consumer = consumer_of(&output);
+        assert!(!consumer.contains("import {"), "{consumer}");
+        assert!(!consumer.contains("require("), "{consumer}");
+        for source in ["200", "210", "300"] {
+            assert!(
+                consumer.contains(&format!("from \"./module-{source}.js\";")),
+                "{consumer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_consumer_with_a_direct_eval_reads_a_whole_value_through_its_default_import() {
     // The rest of `UnEsm` makes the consumer's requires imports under the
     // eval too, so the member read takes the default import rather than a
