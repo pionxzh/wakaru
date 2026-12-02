@@ -2856,6 +2856,56 @@ load(); reset(); record([ready, {helper}]); record(require_dummy());
     }
 }
 
+/// A demoted factory's helper must not take a name the entry reads as a
+/// free (global) reference, at top level or inside another restored body
+/// named after it: the read would observe the helper instead of the global.
+#[test]
+fn demoted_factory_helpers_avoid_entry_free_references() {
+    for (factories, calls, helper) in [
+        (
+            "var alpha = __commonJS((exports, module) => { ready = 1; module.exports = 1; });",
+            "record(typeof __wakaru_alpha_cache); record(alpha()); record(typeof __wakaru_alpha_cache);",
+            "__wakaru_alpha_cache",
+        ),
+        (
+            "var alpha = __esm(() => { ready = 1; });",
+            "record(typeof __wakaru_alpha_initialized); alpha(); record(typeof __wakaru_alpha_initialized);",
+            "__wakaru_alpha_initialized",
+        ),
+        (
+            "var alpha = __commonJS((exports, module) => { ready = 1; module.exports = 1; });\n\
+             var beta = __commonJS((exports, module) => { ready = 3; module.exports = typeof __wakaru_alpha_cache; });",
+            "record(alpha()); record(beta());",
+            "__wakaru_alpha_cache",
+        ),
+    ] {
+        let bundle = format!(
+            r#"
+var __esm = (fn, value) => () => (fn && (value = fn(fn = 0)), value);
+var __commonJS = (cb, mod) => () => (mod || cb((mod = {{ exports: {{}} }}).exports, mod), mod.exports);
+var require_dummy = __commonJS((exports, module) => {{ module.exports = {{}}; }});
+var ready = 0;
+{factories}
+var reset = () => {{ ready = 2; }};
+{calls} reset(); record(ready); record(require_dummy());
+"#
+        );
+        let pairs = expect_unpack_raw(&bundle);
+        let entry = &pairs.iter().find(|(name, _)| name == "entry.js").unwrap().1;
+        assert!(
+            entry.contains("function alpha()")
+                && entry.contains(&format!("var {helper}$2"))
+                && !entry.contains(&format!("{helper} =")),
+            "the helper must not take the free reference's name: {entry}"
+        );
+        assert_eq!(validate_output_modules(&pairs), vec![]);
+        assert_eq!(
+            validate_output_modules(&expect_unpack(&bundle, "bundle.js")),
+            vec![]
+        );
+    }
+}
+
 const SCOPE_HELPERS: &str = r#"
 var __esm = (fn, value) => () => (fn && (value = fn(fn = 0)), value);
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
@@ -3072,6 +3122,38 @@ record(load()); init();
             vec![]
         );
     }
+}
+
+/// In a factory group module, a later factory body that reads an earlier
+/// factory's helper name as a free reference keeps reading the global: the
+/// earlier helper is named only after every body in the group is reserved.
+#[test]
+fn group_factory_helpers_avoid_later_body_free_references() {
+    let bundle = format!(
+        r#"{SCOPE_HELPERS}
+var other = 0;
+var alpha = __commonJS((exports, module) => {{ other = 4; module.exports = () => other; }});
+var beta = __commonJS((exports, module) => {{ other = 5; module.exports = typeof __wakaru_alpha_cache; }});
+record(alpha()()); record(beta());
+"#
+    );
+    let pairs = expect_unpack_raw(&bundle);
+    let (_, owner) = pairs
+        .iter()
+        .find(|(_, code)| code.contains("function alpha()"))
+        .unwrap();
+    assert!(
+        owner.contains("function beta()")
+            && owner.contains("var __wakaru_alpha_cache$2")
+            && owner.contains("typeof __wakaru_alpha_cache;")
+            && !owner.contains("__wakaru_alpha_cache ="),
+        "the helper must not take the later body's free reference: {owner}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+    assert_eq!(
+        validate_output_modules(&expect_unpack(&bundle, "bundle.js")),
+        vec![]
+    );
 }
 
 /// One factory writing top-level state is still a writer group: the entry

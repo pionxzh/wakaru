@@ -43,29 +43,21 @@ pub(super) fn restore_demoted_factories(
     remaining_entry: &mut Vec<ModuleItem>,
     demoted_factories: Vec<PendingFactory>,
 ) {
-    // The synthesized cache/guard joins the entry's top-level scope.
-    // Reserve every name the entry already declares or imports, plus
-    // the restored factory names, so the helper cannot shadow a `var`
-    // (silently skipping the body) or duplicate a lexical binding.
-    let mut reserved_entry_atoms: HashSet<Atom> = remaining_entry
-        .iter()
-        .flat_map(|item| {
-            module_item_declared_binding_ids(item)
-                .into_iter()
-                .chain(module_item_import_binding_ids(item))
-        })
-        .map(|(atom, _)| atom)
-        .collect();
-    reserved_entry_atoms.extend(
-        demoted_factories
-            .iter()
-            .map(|factory| factory.var_name.clone()),
-    );
+    // The synthesized cache/guard joins the entry's top-level scope, so no
+    // name that scope can see may take it: a declaration or import (a `var`
+    // collision silently skips the body, a lexical one is a duplicate
+    // declaration), a free reference anywhere in the entry or in any
+    // restored body (it would observe the helper instead of the global), or
+    // a body local or parameter (it would shadow the helper inside the
+    // callable). Reserve every mentioned name before the first helper is
+    // named; over-reserving only costs a suffix.
+    let mut reserved_entry_atoms = ident_atoms_in(remaining_entry);
+    for factory in &demoted_factories {
+        reserved_entry_atoms.insert(factory.var_name.clone());
+        reserved_entry_atoms.extend(ident_atoms_in(&factory.body_stmts));
+    }
     let mut restored_items: Vec<(u32, ModuleItem)> = Vec::new();
     for factory in demoted_factories {
-        // Body locals, parameters, and free references would
-        // shadow the helper inside the restored callable.
-        reserved_entry_atoms.extend(ident_atoms_in_stmts(&factory.body_stmts));
         restored_items.extend(match &factory.cjs_params {
             Some(cjs_params) => {
                 let cache = reserve_import_atom(
@@ -288,18 +280,16 @@ pub(super) fn emit_standalone_group(
         )))
         .collect();
     rename_bindings(&mut body_items, &import_renames);
-    let mut reserved_helper_atoms: HashSet<Atom> = body_items
-        .iter()
-        .flat_map(|item| {
-            module_item_declared_binding_ids(item)
-                .into_iter()
-                .chain(module_item_import_binding_ids(item))
-        })
-        .map(|(atom, _)| atom)
-        .collect();
+    // As in the entry, every name the module body or any factory body
+    // mentions is visible in the helpers' scope: declarations, imports, and
+    // free references that would observe a helper taking their name.
+    let mut reserved_helper_atoms = ident_atoms_in(&body_items);
     reserved_helper_atoms.extend(owned_export_atoms.iter().cloned());
     reserved_helper_atoms.extend(group_write_bindings.iter().map(|(atom, _)| atom.clone()));
-    reserved_helper_atoms.extend(factories.iter().map(|factory| factory.var_name.clone()));
+    for factory in &factories {
+        reserved_helper_atoms.insert(factory.var_name.clone());
+        reserved_helper_atoms.extend(ident_atoms_in(&factory.body_stmts));
+    }
 
     let mut write_names: Vec<Atom> = group_write_bindings
         .iter()
@@ -640,10 +630,10 @@ fn error_var_decl(error: &Atom) -> ModuleItem {
 /// `if (error) throw error[0];` and `try { body } catch (thrown) { error =
 /// [thrown]; throw thrown; }`: rolldown's `__esmMin` throws an error the
 /// factory threw again on every later call. The catch parameter takes a name
-/// the body does not mention (see [`ident_atoms_in_stmts`]).
+/// the body does not mention (see [`ident_atoms_in`]).
 fn keep_thrown_error(error: &Atom, var_name: &Atom, body_stmts: Vec<Stmt>) -> (Stmt, Stmt) {
     let ident = |sym: &Atom| Ident::new(sym.clone(), DUMMY_SP, SyntaxContext::empty());
-    let mut mentioned = ident_atoms_in_stmts(&body_stmts);
+    let mut mentioned = ident_atoms_in(&body_stmts);
     mentioned.insert(error.clone());
     let thrown = reserve_import_atom(
         &format!("__wakaru_{var_name}_thrown").into(),
@@ -841,24 +831,26 @@ fn synthesize_entry_cjs_items(
     vec![(span.lo.0, cache_decl), (span.lo.0, factory_fn)]
 }
 
-/// Every identifier name mentioned in `stmts`, at any depth: declarations,
-/// parameters, and references alike.
-fn ident_atoms_in_stmts(stmts: &[Stmt]) -> HashSet<Atom> {
-    struct IdentAtomCollector {
-        atoms: HashSet<Atom>,
-    }
-    impl Visit for IdentAtomCollector {
-        fn visit_ident(&mut self, ident: &Ident) {
-            self.atoms.insert(ident.sym.clone());
-        }
-    }
+/// Every identifier name mentioned in `nodes`, at any depth: declarations,
+/// imports, parameters, and references (free ones included) alike.
+fn ident_atoms_in<N: VisitWith<IdentAtomCollector>>(nodes: &[N]) -> HashSet<Atom> {
     let mut collector = IdentAtomCollector {
         atoms: HashSet::default(),
     };
-    for stmt in stmts {
-        stmt.visit_with(&mut collector);
+    for node in nodes {
+        node.visit_with(&mut collector);
     }
     collector.atoms
+}
+
+struct IdentAtomCollector {
+    atoms: HashSet<Atom>,
+}
+
+impl Visit for IdentAtomCollector {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.atoms.insert(ident.sym.clone());
+    }
 }
 
 /// Emit a factory as an exported callable: a CommonJS factory becomes a
@@ -879,7 +871,7 @@ fn emit_factory_function_code(
     // The helper is read inside the callable, so a body local, parameter, or
     // free reference with the same name would shadow it. Reserve every
     // identifier the body mentions; over-reserving only costs a suffix.
-    reserved.extend(ident_atoms_in_stmts(&stmts));
+    reserved.extend(ident_atoms_in(&stmts));
     let body = emit_items(
         stmts.into_iter().map(ModuleItem::Stmt).collect(),
         filename,
