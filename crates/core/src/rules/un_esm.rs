@@ -1384,10 +1384,12 @@ impl UnEsm {
             // there; do it here so the check below sees the final shape.
             remove_dead_named_only_default_compat_blocks(module, self.unresolved_mark);
             // Restoring is worth it only when the original runs as CommonJS
-            // on its own. Unpacked bundler modules still call runtime helpers
-            // such as `require.d`, which no CommonJS loader provides; their
-            // converted form keeps the recovered exports and reports the
-            // leftover use instead.
+            // on its own. A webpack harmony module does once its runtime
+            // calls are lowered: `finish_attempt` defines its `require.d`
+            // getters and its `require.r` marker on the real `exports`. One
+            // that uses any other runtime helper, which no CommonJS loader
+            // provides, cannot; its converted form keeps the recovered
+            // exports and reports the leftover use instead.
             //
             // A webpack harmony module keeps CommonJS too when a getter of a
             // function a minifier inlined is left at the top level: ESM would
@@ -1397,10 +1399,14 @@ impl UnEsm {
                 .iter()
                 .any(|name| name == WHOLE_EXPORTS)
             {
-                let keeps_definition = calls_bundler_helper
-                    && harmony_module
-                    && has_inlined_function_getter_definition(module, self.unresolved_mark);
-                if !calls_bundler_helper || keeps_definition {
+                let runs_as_commonjs = !calls_bundler_helper
+                    || (harmony_module
+                        && (only_lowerable_webpack_runtime_uses(&original, self.unresolved_mark)
+                            || has_inlined_function_getter_definition(
+                                module,
+                                self.unresolved_mark,
+                            )));
+                if runs_as_commonjs {
                     *module = original;
                     self.import_tags = tags_before;
                 }
@@ -1430,6 +1436,47 @@ fn has_inlined_function_getter_definition(module: &Module, unresolved_mark: Mark
             && extract_define_property_getter_expr(&descriptor.expr)
                 .is_some_and(|value| matches!(strip_parens(&value), Expr::Fn(_)))
     })
+}
+
+/// Whether every use of a member of the free `require` in `module`, a webpack
+/// harmony module whose `require.d` calls were lowered, is one that
+/// `lower_webpack_runtime_calls` also removes when the module stays
+/// CommonJS: a top-level `require.r(exports);` statement. A `require.d` call
+/// left after the lowering (nested, or a name defined twice) and any other
+/// helper, read or called, would still need webpack's runtime. Node's own
+/// `require.resolve` is allowed.
+fn only_lowerable_webpack_runtime_uses(module: &Module, unresolved_mark: Mark) -> bool {
+    struct Finder {
+        unresolved_mark: Mark,
+        found: bool,
+    }
+    impl Visit for Finder {
+        fn visit_member_expr(&mut self, member: &MemberExpr) {
+            if matches!(strip_parens(&member.obj), Expr::Ident(object)
+                if is_unresolved_ident(object, "require", self.unresolved_mark))
+                && member
+                    .prop
+                    .as_ident()
+                    .is_none_or(|prop| prop.sym != "resolve")
+            {
+                self.found = true;
+                return;
+            }
+            member.visit_children_with(self);
+        }
+    }
+    let mut finder = Finder {
+        unresolved_mark,
+        found: false,
+    };
+    module
+        .body
+        .iter()
+        .filter(|item| !export_getters::is_webpack_esmodule_marker(item, unresolved_mark))
+        .all(|item| {
+            item.visit_with(&mut finder);
+            !finder.found
+        })
 }
 
 /// Whether `module` calls a member of the free `require` other than Node's

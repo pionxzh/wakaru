@@ -4279,16 +4279,67 @@ fn webpack_getter_of_an_arrow_or_class_keeps_its_getter() {
     // shape: hypothetical. Only a function expression is an inlined function
     // declaration; any other value a getter returns stays in the getter.
     for (getter, kept) in [
-        ("() => (v) => v + 1", "get: ()=>(v)=>v + 1"),
-        ("() => class {}", "get: ()=>class {"),
-        ("() => make()", "get: ()=>make()"),
+        // The getter keeps `exports`, and the module's only runtime calls
+        // lower, so it stays CommonJS with the getter in method form.
+        ("() => (v) => v + 1", "return (v)=>v + 1;"),
+        ("() => class {}", "return class {"),
+        ("() => make()", "return make();"),
     ] {
         let input =
             format!("require.d(exports, {{ G: {getter} }});\nrequire.d(exports, [\"f\", 0, 1]);\n");
         let output = apply(&input);
         assert!(output.contains(kept), "{getter}: {output}");
         assert!(!output.contains("function G"), "{getter}: {output}");
-        assert!(!output.contains("export const G"), "{getter}: {output}");
+        assert!(!output.contains("export "), "{getter}: {output}");
+        assert!(!output.contains("require.d"), "{getter}: {output}");
+    }
+}
+
+#[test]
+fn webpack_module_with_a_leftover_exports_use_and_lowerable_runtime_calls_stays_commonjs() {
+    // shape: hypothetical. `Object.assign` takes the whole `exports`, which
+    // ESM does not have. `require.r` and `require.d` lower to definitions on
+    // the real `exports`, so the module runs as CommonJS.
+    let input = r#"
+require.r(exports);
+require.d(exports, { x: () => x, resolved: () => path });
+const x = 1;
+const path = require.resolve("./dep");
+Object.assign(exports, { y: 2 });
+"#;
+    let output = apply(input);
+    assert!(!output.contains("export "), "{output}");
+    assert!(!output.contains("require.r("), "{output}");
+    assert!(!output.contains("require.d"), "{output}");
+    assert!(
+        output.contains(r#"Object.defineProperty(exports, "__esModule", {"#),
+        "{output}"
+    );
+    assert!(
+        output.contains(r#"Object.defineProperty(exports, "x", {"#),
+        "{output}"
+    );
+    assert!(output.contains("Object.assign(exports, {"), "{output}");
+}
+
+#[test]
+fn webpack_module_with_a_leftover_exports_use_and_another_runtime_helper_stays_esm() {
+    // shape: hypothetical. No CommonJS loader defines `require.p` or
+    // `require.e`, so restoring CommonJS would not make the module run; the
+    // converted form keeps the recovered exports.
+    for helper in [
+        r#"const url = require.p + "a.png";"#,
+        "function load() { return require.e(1); }",
+    ] {
+        let input = format!(
+            "require.r(exports);\nrequire.d(exports, {{ x: () => x }});\nconst x = 1;\n{helper}\nObject.assign(exports, {{ y: 2 }});\n"
+        );
+        let output = apply(&input);
+        assert!(output.contains("export "), "{helper}: {output}");
+        assert!(
+            output.contains("Object.assign(exports, {"),
+            "{helper}: {output}"
+        );
     }
 }
 

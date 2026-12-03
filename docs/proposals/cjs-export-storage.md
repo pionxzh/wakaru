@@ -983,9 +983,11 @@ out of this pass (see [Getter-loop IIFE](#getter-loop-iife)).
   The pre-passes that prepare those statements are all still needed; see
   [Statement-path pre-pass audit](#statement-path-pre-pass-audit).
 - **A getter of a member of a local object** (`x: () => cfg.main`) has no
-  live ES module form. The name is unrecovered, so a module without bundler
-  runtime helpers stays CommonJS under decision 8, and one with them keeps
-  the getter definition in its ESM output. In unpack, a getter of a member
+  live ES module form. The name is unrecovered, so the module stays
+  CommonJS under decision 8, a webpack harmony module included when its
+  only runtime calls are `require.d` and `require.r(exports)`, which are
+  lowered. A module that uses any other bundler runtime helper keeps the
+  getter definition in its ESM output. In unpack, a getter of a member
   of a whole-value provider's `require` binding (`x: () => dep.y`, where
   `dep` exports only `export default v`) is the same case: `export { y as x }
   from` would not link, and `v.y` is a member of the default import. Only a
@@ -1077,12 +1079,18 @@ up front, because the statement path recovers known helpers that make them:
 If such a use is still there after conversion, no helper took it (an
 unknown call, or `__exportStar(require(12345), exports)` with a module id the
 unpacker could not resolve), and the ES module would throw on it. `UnEsm`
-then restores the CommonJS module, unless that module calls bundler runtime
-helpers such as `require.d`: no CommonJS loader provides them, so restoring
-gains nothing, and the converted form keeps the recovered exports and the
-warning. A webpack harmony module whose conversion leaves a top-level getter
-that returns a function expression is the exception: it stays CommonJS, with its
-`require.d` calls lowered to definitions on the real `exports` (see
+then restores the CommonJS module. A webpack harmony module is restored
+too when its only runtime helper uses are top-level `require.d(exports, …)`
+calls with distinct names (or the getter-loop IIFE), top-level
+`require.r(exports)` statements, and Node's `require.resolve`: kept
+CommonJS, it gets those calls lowered to definitions on the real `exports`
+and the `__esModule` marker, and runs without the webpack runtime. A module
+that uses any other runtime helper, called or read (`require.e`,
+`require.p`, a nested `require.d`), is not restored: no CommonJS loader
+provides it, so restoring gains nothing, and the converted form keeps the
+recovered exports and the warning. A webpack harmony module whose
+conversion leaves a top-level getter that returns a function expression
+stays CommonJS whatever helpers it uses (see
 `inlined_export_getter_declaration` in
 [rewrite-assumptions.md](../rewrite-assumptions.md)). Before checking, `UnEsm` removes a default-object compatibility
 block that the converted getters left dead, which unpack used to do only on
@@ -1139,3 +1147,12 @@ Recorded 2026-10-04, after step 1.
    the ESM output would throw on the leftover use. Not for modules that
    call bundler runtime helpers, which cannot run as CommonJS either.
    Per-name leftovers (`exports.x`) still keep decision 1.
+
+   Narrowed 2026-12-04: once a webpack harmony module kept CommonJS had its
+   `require.d` and `require.r` calls lowered to definitions on the real
+   `exports`, such a module runs as CommonJS. The exception now covers only
+   modules with another runtime helper use, called or read; a harmony
+   module whose helpers all lower is restored like any other (see
+   [Reassigned or aliased `exports`](#reassigned-or-aliased-exports)). The
+   lowered `__esModule` marker stays: the output follows Node's semantics,
+   and the marker is what interop consumers read.

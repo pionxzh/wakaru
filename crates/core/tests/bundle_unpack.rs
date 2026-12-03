@@ -3822,15 +3822,10 @@ fn webpack4_reused_loader_normalizes_prewrite_runtime_helpers() {
         "{entry}"
     );
     // The arbitrary post-write runtime value still receives the factory's
-    // original `exports` object. That object has no proven ESM replacement;
-    // keep the residual visible rather than pretending the graph is clean.
-    let findings = validate_output_modules(&output.modules);
-    assert_eq!(findings.len(), 1, "unexpected findings: {findings:#?}");
-    assert_eq!(
-        findings[0].kind,
-        wakaru_core::OutputFindingKind::EsmCommonJsResidual
-    );
-    assert_eq!(findings[0].filename, "entry.js");
+    // original `exports` object, which has no ESM replacement. The module's
+    // webpack runtime calls lower, so it stays CommonJS.
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    assert!(!entry.contains("export "), "{entry}");
 }
 
 #[test]
@@ -6330,6 +6325,25 @@ fn webpack5_harmony_module_with_nested_exports_write_loses_its_runtime_calls() {
     assert!(provider.contains("export let gamma;"), "{provider}");
     assert!(
         provider.contains(r#"export const alpha = "alpha";"#),
+        "{provider}"
+    );
+}
+
+#[test]
+fn webpack5_harmony_getter_of_a_whole_value_member_stays_commonjs() {
+    // `alpha` re-exports a member of a whole-value provider, which has no
+    // live ES module form. The getter stays, so the module is restored to
+    // CommonJS with its runtime calls lowered instead of becoming ESM that
+    // throws on `exports`.
+    let source = r#"(()=>{"use strict";var t={100(e,r,t){var n=t(200);globalThis.sink=[n.alpha,n.beta]},200(e,r,t){t.r(r);t.d(r,{alpha:()=>a.alpha,beta:()=>b});var a=t(300);const b="beta"},300(e){function m(){return{alpha:"A"}}e.exports=m()}};const o={};function i(e){var r=o[e];return void 0!==r||(r=o[e]={exports:{}},t[e](r,r.exports,i)),r.exports}i.d=(e,r)=>{for(var t in r)i.o(r,t)&&!i.o(e,t)&&Object.defineProperty(e,t,{enumerable:!0,get:r[t]})},i.o=(e,r)=>Object.prototype.hasOwnProperty.call(e,r),i.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})};i(100)})();"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let provider = unpacked_module(&output, "module-200.js");
+    assert!(!provider.contains("export "), "{provider}");
+    assert!(!provider.contains("require.d"), "{provider}");
+    assert!(!provider.contains("require.r"), "{provider}");
+    assert!(
+        provider.contains(r#"Object.defineProperty(exports, "alpha", {"#),
         "{provider}"
     );
 }

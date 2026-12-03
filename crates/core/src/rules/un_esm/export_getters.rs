@@ -1680,25 +1680,12 @@ fn member_read(object: Ident, name: &Atom) -> Expr {
 /// runtime also defines only names the object, so it is left out.
 pub(super) fn lower_webpack_esmodule_marker(module: &mut Module, unresolved_mark: Mark) {
     for item in &mut module.body {
+        if !is_webpack_esmodule_marker(item, unresolved_mark) {
+            continue;
+        }
         let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
             continue;
         };
-        let Expr::Call(call) = strip_parens(&statement.expr) else {
-            continue;
-        };
-        let Callee::Expr(callee) = &call.callee else {
-            continue;
-        };
-        let is_marker = matches!(strip_parens(callee), Expr::Member(member)
-            if matches!(strip_parens(&member.obj), Expr::Ident(object)
-                if is_unresolved_ident(object, "require", unresolved_mark))
-                && member.prop.as_ident().is_some_and(|prop| prop.sym == "r"))
-            && matches!(call.args.as_slice(), [arg]
-                if arg.spread.is_none() && matches!(strip_parens(&arg.expr), Expr::Ident(exports)
-                    if is_unresolved_ident(exports, "exports", unresolved_mark)));
-        if !is_marker {
-            continue;
-        }
         let descriptor = Expr::Object(ObjectLit {
             span: DUMMY_SP,
             props: vec![key_value("value", bool_lit(true))],
@@ -1713,6 +1700,27 @@ pub(super) fn lower_webpack_esmodule_marker(module: &mut Module, unresolved_mark
             unresolved_mark,
         );
     }
+}
+
+/// Whether `item` is a top-level `require.r(exports);` statement, which
+/// [`lower_webpack_esmodule_marker`] lowers.
+pub(super) fn is_webpack_esmodule_marker(item: &ModuleItem, unresolved_mark: Mark) -> bool {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return false;
+    };
+    let Expr::Call(call) = strip_parens(&statement.expr) else {
+        return false;
+    };
+    let Callee::Expr(callee) = &call.callee else {
+        return false;
+    };
+    matches!(strip_parens(callee), Expr::Member(member)
+        if matches!(strip_parens(&member.obj), Expr::Ident(object)
+            if is_unresolved_ident(object, "require", unresolved_mark))
+            && member.prop.as_ident().is_some_and(|prop| prop.sym == "r"))
+        && matches!(call.args.as_slice(), [arg]
+            if arg.spread.is_none() && matches!(strip_parens(&arg.expr), Expr::Ident(exports)
+                if is_unresolved_ident(exports, "exports", unresolved_mark)))
 }
 
 /// Rewrites the arrow getters of the top-level `Object.defineProperty(exports,
