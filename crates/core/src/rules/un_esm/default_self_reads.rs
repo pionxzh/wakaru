@@ -32,7 +32,10 @@
 //! the write as written: with the value bound, the statement path exports
 //! `name` and writes it on the binding too
 //! (`export const name = _default.name = e`), so the default carries the
-//! name as `module.exports` did.
+//! name as `module.exports` did. In a module with no `__esModule` mark,
+//! `module.exports.default = e` there is a plain property of the value too,
+//! not the default export: the pass writes it on the binding
+//! (`_default.default = e`), which the statement path keeps as written.
 //!
 //! The pass also leaves the module alone when anything else may change what
 //! `module.exports` holds or which properties it has: a second assignment,
@@ -48,7 +51,14 @@ use swc_core::ecma::ast::{Class, ClassMember, FnDecl, NewExpr};
 use super::*;
 
 /// Rewrites the reads of `module.exports` as described in the module docs.
-pub(super) fn bind_default_self_reads(module: &mut Module, unresolved_mark: Mark) {
+///
+/// `default_writes`: the module carries no `__esModule` mark, so a later
+/// `module.exports.default = e` writes a plain property of the value.
+pub(super) fn bind_default_self_reads(
+    module: &mut Module,
+    unresolved_mark: Mark,
+    default_writes: bool,
+) {
     let Some(index) = default_assignment_index(module, unresolved_mark) else {
         return;
     };
@@ -65,6 +75,7 @@ pub(super) fn bind_default_self_reads(module: &mut Module, unresolved_mark: Mark
         function_decls: 0,
         reads: 0,
         added_names: 0,
+        default_writes,
         rejected: false,
     };
     reads.visit_module(module);
@@ -90,7 +101,14 @@ pub(super) fn bind_default_self_reads(module: &mut Module, unresolved_mark: Mark
                 unreachable!("the assignment index names an assignment");
             };
             assign.right.visit_mut_with(&mut rewriter);
-        } else if item_index > index && added_name_write(item, unresolved_mark).is_some() {
+        } else if item_index > index
+            && property_write(item, unresolved_mark, default_writes) == Some(PropertyWrite::Default)
+        {
+            // A plain property of the value: written on the binding.
+            item.visit_mut_with(&mut rewriter);
+        } else if item_index > index
+            && property_write(item, unresolved_mark, default_writes) == Some(PropertyWrite::Added)
+        {
             // The write keeps its `module.exports` target for the
             // statement path.
             let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
@@ -173,25 +191,47 @@ fn default_assignment_index(module: &Module, unresolved_mark: Mark) -> Option<us
     Some(index)
 }
 
-/// A top-level `module.exports.name = e;` that adds `name` to the value:
-/// `name` is static and neither `default` nor `__esModule`.
-fn added_name_write(item: &ModuleItem, unresolved_mark: Mark) -> Option<&AssignExpr> {
+/// A top-level `module.exports.name = e;` the pass accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropertyWrite {
+    /// Adds `name`, static and neither `default` nor `__esModule`, which
+    /// the statement path also exports by name.
+    Added,
+    /// `module.exports.default = e` in a module with no `__esModule` mark:
+    /// a plain property of the value, written on the binding.
+    Default,
+}
+
+fn property_write(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+    default_writes: bool,
+) -> Option<PropertyWrite> {
     let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
         return None;
     };
     let Expr::Assign(assign) = statement.expr.as_ref() else {
         return None;
     };
-    is_added_name_write(assign, unresolved_mark).then_some(assign)
-}
-
-fn is_added_name_write(assign: &AssignExpr, unresolved_mark: Mark) -> bool {
-    assign.op == AssignOp::Assign
-        && matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Member(target))
-            if matches!(target.obj.as_ref(), Expr::Member(object)
-                if is_module_exports_member(object, unresolved_mark))
-                && matches!(&target.prop, MemberProp::Ident(name)
-                    if name.sym != "default" && name.sym != "__esModule"))
+    if assign.op != AssignOp::Assign {
+        return None;
+    }
+    let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left else {
+        return None;
+    };
+    if !matches!(target.obj.as_ref(), Expr::Member(object)
+        if is_module_exports_member(object, unresolved_mark))
+    {
+        return None;
+    }
+    let MemberProp::Ident(name) = &target.prop else {
+        return None;
+    };
+    match name.sym.as_ref() {
+        "__esModule" => None,
+        "default" => default_writes.then_some(PropertyWrite::Default),
+        _ => Some(PropertyWrite::Added),
+    }
 }
 
 /// `exports`, `module.exports`, or a member chain on either: a mirror of
@@ -230,9 +270,11 @@ struct SelfReads {
     /// Function declarations around the visited node.
     function_decls: usize,
     reads: usize,
-    /// Top-level statements after the assignment that add a name to the
-    /// value ([`is_added_name_write`]).
+    /// Top-level statements after the assignment that write a name of the
+    /// value ([`property_write`]).
     added_names: usize,
+    /// Whether a `module.exports.default = e` is such a write.
+    default_writes: bool,
     rejected: bool,
 }
 
@@ -387,9 +429,15 @@ impl Visit for SelfReads {
                     unreachable!("the assignment index names an assignment");
                 };
                 self.visit_value(&assign.right);
-            } else if let Some(assign) =
-                added_name_write(item, self.unresolved_mark).filter(|_| index > self.assignment)
+            } else if index > self.assignment
+                && property_write(item, self.unresolved_mark, self.default_writes).is_some()
             {
+                let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+                    unreachable!("a property write is an expression statement");
+                };
+                let Expr::Assign(assign) = statement.expr.as_ref() else {
+                    unreachable!("a property write is an assignment");
+                };
                 self.added_names += 1;
                 assign.right.visit_with(self);
             } else {

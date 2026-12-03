@@ -595,6 +595,10 @@ impl UnEsm {
         // Read before the pre-passes below turn interop-wrapped requires into
         // imports.
         let had_module_decl = has_module_decl(module);
+        // Read before the markers are removed below: without one, a
+        // `module.exports.default = e` after a whole-value assignment
+        // writes a plain property of that value.
+        let default_writes = !crate::facts::collect_marks_es_module(module, self.unresolved_mark);
         // UnAssignmentMerging owns safe chain splitting. UnEsm recovers the
         // remaining top-level named-export chains as whole operations. If a
         // chain still remains, keep the CommonJS boundary before any
@@ -687,7 +691,7 @@ impl UnEsm {
         recover_coupled_commonjs_default_binding(module, self.unresolved_mark);
         // A read of `module.exports` after its one assignment reads a
         // binding of the assigned value, which `export default` keeps.
-        default_self_reads::bind_default_self_reads(module, self.unresolved_mark);
+        default_self_reads::bind_default_self_reads(module, self.unresolved_mark, default_writes);
         // A member read on the value of a whole-value provider reads its
         // default import, where the input read it. Runs before the hoisting
         // below would move a call argument's read ahead of the arguments
@@ -777,6 +781,25 @@ impl UnEsm {
                 &require_bindings,
                 &self.whole_value_sources,
             );
+            let mut property_write = property_write;
+            if default_writes
+                && matches!(
+                    &entry,
+                    Classified::CjsExport {
+                        kind: CjsExportKind::NamedDefault { .. } | CjsExportKind::SelfRef,
+                        ..
+                    }
+                )
+            {
+                // `module.exports.default = e` after the stable default is a
+                // plain property of that value, not the default export.
+                if let Some(write) = property_write.take() {
+                    entry = Classified::Keep(ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+                        span: DUMMY_SP,
+                        expr: write,
+                    })));
+                }
+            }
             if let (
                 Some(write),
                 Classified::CjsExport {

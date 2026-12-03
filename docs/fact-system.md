@@ -402,12 +402,20 @@ its default import holds whether `UnEsm` keeps the assignment CommonJS or
 exports it as the default, so no fixpoint over `s` is needed. Every other `module.exports` may be read (a member, a
 method call, the bare value) but is never written, updated, deleted, or
 passed to a call, where `Object.defineProperty` may define a name `UnEsm`
-then exports apart from the default. The one write allowed adds a name:
-`module.exports.name = e` in a top-level statement after the assignment
-(`name` neither `default` nor `__esModule`), which `UnEsm` exports by name
-and also writes on a binding of the default
-(`export const name = _default.name = e`,
-`rules/un_esm/default_self_reads.rs`). The plan lists such names with the source; a read of
+then exports apart from the default. Two writes are allowed, each in a
+top-level statement after the assignment. `module.exports.name = e`
+(`name` neither `default` nor `__esModule`) adds a name, which `UnEsm`
+exports by name and also writes on a binding of the default
+(`export const name = _default.name = e`, or `_default.name = t` and an
+export of `t` when `t` is a binding declared once and never written;
+`rules/un_esm/default_self_reads.rs`). `module.exports.default = e`, as a
+statement of its own in a module with no `__esModule` mark, is a plain
+property of `v`: `UnEsm` keeps `v` the default export and writes
+`_default.default = e` on its binding, so `require(p).default` reads that
+member through the default import like any other name, while an interop
+helper's `.default` still reads the default import itself. With a mark,
+`UnEsm` makes the write the default export, so the provider is not listed.
+The plan lists the added names with the source; a read of
 one keeps the named import, and so does an object pattern that reads one,
 has a rest element, or has a computed key. The free `exports` appears only in
 `__esModule` marks on it: they mark the object the assignment orphans, not
@@ -598,8 +606,11 @@ assignment, in a function that is a property value of the object literal
 `v`, or in the body of a function or arrow `v` or of a method or the
 constructor of a class `v`. A top-level `module.exports.name = e` after
 the assignment (`name` neither `default` nor `__esModule`) is kept for
-the statement path, which exports `name` and writes it on the binding; any
-other write, update, or `delete` through `module.exports`, a
+the statement path, which exports `name` and writes it on the binding; in
+a module with no `__esModule` mark, a top-level
+`module.exports.default = e` after the assignment is written on the
+binding and exports nothing (with an identifier value, the stable-default
+path keeps it as `X.default = e` the same way); any other write, update, or `delete` through `module.exports`, a
 `module.exports` passed to a call, a call of `module.exports` itself, or any
 read that may run earlier leaves the module as it was. Direct
 method calls additionally require a receiver-insensitive function. Earlier

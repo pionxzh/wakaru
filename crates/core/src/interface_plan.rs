@@ -402,13 +402,17 @@ pub(crate) fn exports_only_whole_value(module: &Module, unresolved_mark: Mark) -
 /// The module assigns `module.exports` once, at the top level, and uses the
 /// free `module` only as `module.exports`; `v` is not rooted at
 /// `module.exports`, and is rooted at a `require` call only through a member
-/// chain on the call itself ([`is_member_chain_on_require`]). Every other `module.exports` is read: a
-/// member read, a method call, or the bare value, but never the target of
-/// an assignment, update, or `delete` and never an argument of a call
-/// (`Object.defineProperty` may define a name `UnEsm` exports by name). The
-/// one write allowed adds a name: `module.exports.name = e` in a top-level
-/// statement after the assignment, `name` neither `default` nor
-/// `__esModule`. The free `exports` appears only in `__esModule` marks on
+/// chain on the call itself ([`is_member_chain_on_require`]). Every other
+/// `module.exports` is read: a member read, a method call, or the bare
+/// value, but never the target of an assignment, update, or `delete` and
+/// never an argument of a call (`Object.defineProperty` may define a name
+/// `UnEsm` exports by name). The writes allowed name a property of `v` in a
+/// top-level statement after the assignment: `module.exports.name = e`,
+/// `name` not `__esModule`, adds a name `UnEsm` also exports by name, and
+/// `module.exports.default = e` as a statement of its own, in a module with
+/// no `__esModule` mark, is a plain property that `UnEsm` writes on the
+/// default's binding (not an added name: `.default` reads go through the
+/// default import too). The free `exports` appears only in `__esModule` marks on
 /// it, which mark the object the assignment orphans. A direct eval is
 /// trusted not to touch `module` or `exports`. Phase 1a also rejects a
 /// module `UnEsm` lowers to the names of an esbuild namespace
@@ -424,24 +428,31 @@ pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Op
     // mark on it.
     let mut assignment_at = None;
     let mut added: Vec<(usize, Atom)> = Vec::new();
+    let mut default_writes: Vec<usize> = Vec::new();
     let mut allowed_writes: HashSet<*const AssignExpr> = HashSet::default();
     let mut marked_exports = 0;
-    let top_level_exprs = module.body.iter().flat_map(|item| -> Vec<&Expr> {
+    // Each with whether it is a statement of its own once sequences are
+    // split, rather than a declarator's initializer.
+    let top_level_exprs = module.body.iter().flat_map(|item| -> Vec<(&Expr, bool)> {
         match item {
             ModuleItem::Stmt(Stmt::Expr(statement)) => match strip_parens(&statement.expr) {
-                Expr::Seq(seq) => seq.exprs.iter().map(|expr| strip_parens(expr)).collect(),
-                expr => vec![expr],
+                Expr::Seq(seq) => seq
+                    .exprs
+                    .iter()
+                    .map(|expr| (strip_parens(expr), true))
+                    .collect(),
+                expr => vec![(expr, true)],
             },
             ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => var
                 .decls
                 .iter()
                 .filter_map(|declarator| declarator.init.as_deref())
-                .map(strip_parens)
+                .map(|init| (strip_parens(init), false))
                 .collect(),
             _ => Vec::new(),
         }
     });
-    for (at, expr) in top_level_exprs.enumerate() {
+    for (at, (expr, statement)) in top_level_exprs.enumerate() {
         if marks_free_exports(expr, unresolved_mark) {
             let mut count = FreeExportsCount {
                 unresolved_mark,
@@ -458,10 +469,19 @@ pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Op
             if let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left {
                 if is_module_exports(&target.obj, unresolved_mark) {
                     if let MemberProp::Ident(name) = &target.prop {
-                        if assign.op == AssignOp::Assign
-                            && name.sym != "default"
-                            && name.sym != "__esModule"
-                        {
+                        if name.sym == "default" {
+                            // A property of the value only as a statement
+                            // of its own, which is the form `UnEsm` writes
+                            // on the default's binding.
+                            if assign.op == AssignOp::Assign
+                                && statement
+                                && std::ptr::eq(current, expr)
+                                && !matches!(strip_parens(&assign.right), Expr::Assign(_))
+                            {
+                                default_writes.push(at);
+                                allowed_writes.insert(assign as *const AssignExpr);
+                            }
+                        } else if assign.op == AssignOp::Assign && name.sym != "__esModule" {
                             added.push((at, name.sym.clone()));
                             allowed_writes.insert(assign as *const AssignExpr);
                         }
@@ -482,11 +502,16 @@ pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Op
     // A name written before the assignment, or in the same expression, is
     // written to the object the assignment orphans.
     let assignment_at = assignment_at?;
-    if added.iter().any(|(at, _)| *at <= assignment_at) {
+    if added.iter().any(|(at, _)| *at <= assignment_at)
+        || default_writes.iter().any(|at| *at <= assignment_at)
+    {
         return None;
     }
-    if collect_marks_es_module(module, unresolved_mark) && marked_exports == 0 {
-        // A mark through `module.exports`, or one of another form.
+    let marked = collect_marks_es_module(module, unresolved_mark);
+    if marked && (marked_exports == 0 || !default_writes.is_empty()) {
+        // A mark through `module.exports`, or one of another form; and
+        // with any mark, `UnEsm` makes `module.exports.default = e` the
+        // default export rather than a property of the value.
         return None;
     }
     let mut surface = ReadOnlySurface {
@@ -1654,8 +1679,8 @@ h.patched = true;"#,
             "module.exports = v; register(module.exports);",
             r#"module.exports = v; Object.defineProperty(module.exports, "x", { get: g });"#,
             "module.exports = v; new Registry(module.exports);",
-            // Writes through `module.exports`, at the top level or deferred.
-            "module.exports = v; module.exports.default = module.exports;",
+            // Writes through `module.exports`, deferred or not a plain
+            // assignment.
             "module.exports = { alpha() { module.exports.beta = 1; } };",
             "module.exports = v; module.exports.count++;",
             "module.exports = v; delete module.exports.gone;",
@@ -1703,14 +1728,42 @@ h.patched = true;"#,
             // expression, whose target is read before the assignment runs.
             "module.exports.beta = 2; module.exports = make();",
             "module.exports.beta = module.exports = make();",
-            // Not an added name: the interop names, a compound or computed
-            // write, or one that may not run.
-            "module.exports = make(); module.exports.default = 2;",
+            // Not an added name: the marker, a compound or computed write,
+            // or one that may not run.
             "module.exports = make(); module.exports.__esModule = true;",
             "module.exports = make(); module.exports.beta += 2;",
             "module.exports = make(); module.exports[key] = 2;",
             "module.exports = make(); if (c) module.exports.beta = 2;",
             "module.exports = make(); f(module.exports.beta = 2);",
+        ] {
+            assert_eq!(added_names(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_default_write_after_the_assignment_is_a_property_of_the_value() {
+        // A plain property: not an added name, read through the default
+        // import like every other member.
+        for source in [
+            "module.exports = { alpha: 1 }; module.exports.default = { alpha: 2 };",
+            "module.exports = first; module.exports.default = first;",
+            "module.exports = v; module.exports.default = module.exports;",
+            "module.exports = make(), module.exports.default = 2;",
+        ] {
+            assert_eq!(added_names(source), Some(Vec::new()), "{source}");
+        }
+        for source in [
+            // A mark, on the value or on the orphaned `exports`: `UnEsm`
+            // makes the write the default export.
+            "module.exports = v; module.exports.default = w; module.exports.__esModule = true;",
+            r#"Object.defineProperty(exports, "__esModule", { value: true }); module.exports = v; module.exports.default = w;"#,
+            // Not a statement of its own, before the assignment, or one
+            // that may not run.
+            "module.exports = v; var d = module.exports.default = w;",
+            "module.exports = v; module.exports.default = module.exports.beta = w;",
+            "module.exports.default = w; module.exports = v;",
+            "module.exports = v; if (c) module.exports.default = w;",
+            "module.exports = v; function f() { module.exports.default = w; }",
         ] {
             assert_eq!(added_names(source), None, "{source}");
         }

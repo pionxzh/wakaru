@@ -1414,10 +1414,6 @@ if (ready) module.exports.beta = 1;
 "#,
         r#"
 module.exports = { alpha() { return module.exports.beta; } };
-module.exports.default = 1;
-"#,
-        r#"
-module.exports = { alpha() { return module.exports.beta; } };
 Object.defineProperty(module.exports, "beta", { value: 1 });
 "#,
         r#"
@@ -1507,6 +1503,80 @@ t = 3;
         output.contains("export const alpha = _default.alpha = t;"),
         "{output}"
     );
+}
+
+#[test]
+fn a_default_property_written_on_the_exported_value_stays_a_property() {
+    // Without an `__esModule` mark, `require` returned `v`, with a
+    // `default` property on it: `v` stays the default export.
+    for (input, expected) in [
+        (
+            r#"
+module.exports = { alpha: 1 };
+module.exports.default = { alpha: 2 };
+"#,
+            r#"
+const _default = {
+    alpha: 1
+};
+export default _default;
+_default.default = {
+    alpha: 2
+};
+"#,
+        ),
+        (
+            r#"
+function first() { return 1; }
+module.exports = first;
+module.exports.default = first;
+"#,
+            r#"
+function first() {
+    return 1;
+}
+export default first;
+first.default = first;
+"#,
+        ),
+        (
+            r#"
+var first = { alpha: 1 };
+module.exports = first;
+module.exports.default = module.exports;
+"#,
+            r#"
+const first = {
+    alpha: 1
+};
+export default first;
+first.default = first;
+"#,
+        ),
+    ] {
+        assert_eq_normalized(&apply(input), expected);
+    }
+}
+
+#[test]
+fn a_marked_or_deferred_default_write_keeps_its_lowering() {
+    // A mark makes `module.exports.default` the default export.
+    let output = apply(
+        r#"
+var first = { alpha: 1 };
+module.exports = first;
+module.exports.default = { alpha: 2 };
+module.exports.__esModule = true;
+"#,
+    );
+    assert!(output.contains("export default {"), "{output}");
+    assert!(!output.contains("first.default"), "{output}");
+    // A write that may not run leaves the module to the statement path.
+    let input = r#"
+module.exports = { alpha: 1 };
+if (ready) module.exports.default = 2;
+"#;
+    assert!(!apply(input).contains("_default"));
 }
 
 #[test]
@@ -2817,7 +2887,8 @@ export default ((a)=>a.b);
 #[test]
 fn dropped_module_exports_of_hoisted_binding_leaves_no_statement() {
     // Reading a function or `var` binding cannot throw, so the dropped
-    // `module.exports = r` needs no leftover read.
+    // `exports.value = s` needs no leftover read. Without a mark,
+    // `module.exports.default = r` is a property of the default.
     let input = r#"
 function r(a) { return a; }
 var s = 1;
@@ -2832,6 +2903,7 @@ function r(a) {
 }
 const s = 1;
 export default r;
+r.default = r;
 export const value = 2;
 "#;
     let output = apply(input);
@@ -2841,7 +2913,9 @@ export const value = 2;
 #[test]
 fn dropped_export_keeps_read_that_can_throw() {
     // A lexical binding read can throw before initialization, and an
-    // unresolved read can throw a ReferenceError. Keep both reads.
+    // unresolved read can throw a ReferenceError. Keep both reads: the
+    // default export reads `early` where the input assigned it, and without
+    // a mark `module.exports.default = early` is a property of it.
     let input = r#"
 module.exports = early;
 let early = 1;
@@ -2850,9 +2924,9 @@ exports.other = missing;
 exports.other = 2;
 "#;
     let expected = r#"
-early;
-let early = 1;
 export default early;
+let early = 1;
+early.default = early;
 missing;
 export const other = 2;
 "#;

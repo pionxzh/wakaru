@@ -5347,6 +5347,62 @@ fn a_callable_whole_value_reads_itself_through_its_binding() {
 }
 
 #[test]
+fn a_default_property_of_a_whole_value_reads_through_its_default_import() {
+    // Each provider assigns its value and then a `default` property on it,
+    // with no `__esModule` mark: `require` returns the value, so names and
+    // `.default` read members of the default import, while an interop
+    // helper's `.default` and webpack's `require.n` read the value itself.
+    let modules = r#"
+    100: function(module) {
+      module.exports = { alpha: 1 };
+      module.exports.default = { alpha: 2 };
+    },
+    110: function(module) {
+      function first() { return 1; }
+      first.beta = 2;
+      module.exports = first;
+      module.exports.default = first;
+    },
+    400: function(module, exports, __webpack_require__) {
+      "use strict";
+      function _interopRequireDefault(e) { return e && e.__esModule ? e : { default: e }; }
+      var { alpha } = __webpack_require__(100);
+      var second = __webpack_require__(100).default;
+      var third = _interopRequireDefault(__webpack_require__(100)).default;
+      var o = __webpack_require__(110), n = __webpack_require__.n(o);
+      var beta = __webpack_require__(110).beta;
+      var fourth = __webpack_require__(110).default;
+      exports.run = function () { return [alpha, second.alpha, third.alpha, n()(), beta, fourth()]; };
+    }"#;
+    let source = helper_provider_bundle(modules);
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        let provider = module_named(&output.modules, "module-100.js");
+        assert!(provider.contains("export default _default;"), "{provider}");
+        assert!(provider.contains("_default.default = {"), "{provider}");
+        let provider = module_named(&output.modules, "module-110.js");
+        assert!(provider.contains("export default first;"), "{provider}");
+        assert!(provider.contains("first.default = first;"), "{provider}");
+        let consumer = consumer_of(&output);
+        assert!(!consumer.contains("import {"), "{consumer}");
+        assert!(!consumer.contains("require("), "{consumer}");
+        for present in [
+            "import _alpha from \"./module-100.js\";",
+            "const { alpha } = _alpha;",
+            "const second = _alpha.default;",
+            "_alpha.alpha",
+        ] {
+            assert!(
+                consumer.contains(present),
+                "missing `{present}`:
+{consumer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_consumer_with_a_direct_eval_reads_a_whole_value_through_its_default_import() {
     // The rest of `UnEsm` makes the consumer's requires imports under the
     // eval too, so the member read takes the default import rather than a
