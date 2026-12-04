@@ -1113,6 +1113,22 @@ even when the module has no `exports` access. TypeScript's helper guard
 `(this && this.__name) || impl` is exempt: it picks `impl` in both module
 systems unless the module accesses that property through `exports`.
 
+The `module` object used as a value has no ES module form either. webpack 5
+binds the documented `__webpack_module__` variable in an ES module as
+`var __webpack_internal_module__ = module`, and Terser folds the alias into
+the factory's `module` parameter (`e && (e.exports.flag = …)`); a converted
+module kept those references and threw on load. So a free `module` outside
+function and class bodies that is not a static member object (`module.hot`,
+`module.exports.x`), a `typeof` operand, or a `===`/`!==` operand (an
+alias, a truthiness test, a call argument) keeps the module CommonJS too,
+also when the module has no `exports` access. A webpack harmony module kept
+this way gets its runtime calls lowered like any other, so the alias writes
+the same `exports` object consumers import. A use inside a function throws
+only when the function runs, and a dynamic-require helper given `module`
+there may sit under a `try` that expects it to fail, so such a module
+still converts and the use is reported. A write of the `module` binding is
+not covered (see [unpacking.md](../unpacking.md)).
+
 ## Decisions
 
 Recorded 2026-10-03.

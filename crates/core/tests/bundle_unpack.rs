@@ -6364,3 +6364,53 @@ fn webpack5_module_calling_require_apply_with_a_leftover_exports_use_stays_commo
     );
     assert!(provider.contains("Object.assign(exports, {"), "{provider}");
 }
+
+// A webpack 5 harmony module that reads webpack's `__webpack_module__`
+// variable gets `var __webpack_internal_module__ = module` (producer
+// webpack@5.111 mode=none; rspack@1.7 emits the same), and Terser folds the
+// alias into the factory's `module` parameter. ESM has no `module`, so the
+// module stays CommonJS, with its runtime calls lowered onto the `exports`
+// object the alias reaches.
+fn unpack_webpack5_harmony_module_value_reader(provider_body: &str) -> (String, String) {
+    let source = format!(
+        r#"(()=>{{"use strict";var t={{100(e,r,t){{var n=t(200);globalThis.sink=[n.alpha,n.flag]}},200(e,r,t){{t.r(r);t.d(r,{{alpha:()=>a}});const a="alpha";{provider_body}}}}};const o={{}};function i(e){{var r=o[e];return void 0!==r||(r=o[e]={{exports:{{}}}},t[e](r,r.exports,i)),r.exports}}i.d=(e,r)=>{{for(var t in r)i.o(r,t)&&!i.o(e,t)&&Object.defineProperty(e,t,{{enumerable:!0,get:r[t]}})}},i.o=(e,r)=>Object.prototype.hasOwnProperty.call(e,r),i.r=e=>{{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{{value:"Module"}}),Object.defineProperty(e,"__esModule",{{value:!0}})}};i(100)}})();"#
+    );
+    let output = unpack(&source, DecompileOptions::default()).expect("bundle should unpack");
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let provider = unpacked_module(&output, "module-200.js");
+    let consumer = unpacked_module(&output, "module-100.js");
+    assert!(!provider.contains("export "), "{provider}");
+    assert!(!provider.contains("require.d"), "{provider}");
+    assert!(!provider.contains("require.r"), "{provider}");
+    for name in ["__esModule", "alpha"] {
+        assert!(
+            provider.contains(&format!(r#"Object.defineProperty(exports, "{name}", {{"#)),
+            "missing the `{name}` definition:\n{provider}"
+        );
+    }
+    (provider, consumer)
+}
+
+#[test]
+fn webpack5_harmony_module_aliasing_its_module_object_stays_commonjs() {
+    let (provider, consumer) = unpack_webpack5_harmony_module_value_reader(
+        r#"var m=e;const h=m;h&&(h.exports.flag="webpack")"#,
+    );
+    assert!(provider.contains("= module;"), "{provider}");
+    assert!(
+        provider.contains(r#".exports.flag = "webpack""#),
+        "{provider}"
+    );
+    assert!(!consumer.contains("require("), "{consumer}");
+}
+
+#[test]
+fn webpack5_harmony_module_testing_its_module_parameter_stays_commonjs() {
+    let (provider, consumer) =
+        unpack_webpack5_harmony_module_value_reader(r#"e&&(e.exports.flag="webpack")"#);
+    assert!(
+        provider.contains(r#"module.exports.flag = "webpack""#),
+        "{provider}"
+    );
+    assert!(!consumer.contains("require("), "{consumer}");
+}

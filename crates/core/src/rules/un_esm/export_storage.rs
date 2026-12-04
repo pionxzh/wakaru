@@ -162,7 +162,8 @@ pub(crate) enum ExportStorageReport {
         /// `exports` property is written inside top-level control flow,
         /// where that recovery cannot reach it, or the `exports` binding is
         /// reassigned or aliased, so a static `exports.X` access no longer
-        /// proves which object it touches.
+        /// proves which object it touches, or the `module` binding is used
+        /// as a value while the module loads, which ESM has no form for.
         keep_commonjs: bool,
     },
     Names(Vec<ExportStorageDecision>),
@@ -216,10 +217,13 @@ fn analyze(module: &Module, unresolved_mark: Mark, skip_markers: bool) -> Export
             .collect();
     }
     module.visit_with(&mut inventory);
-    if !inventory.saw_exports {
+    // A module that reaches its exports only through an escaped `module`
+    // still has no ES module form.
+    if !inventory.saw_exports && !inventory.module_escape {
         return ExportStorageReport::NoCommonJsExports;
     }
-    let keep_commonjs = inventory.nested_write || inventory.binding_escape;
+    let keep_commonjs =
+        inventory.nested_write || inventory.binding_escape || inventory.module_escape;
     if let Some((message, span)) = inventory.gate {
         return ExportStorageReport::ModuleGate {
             message,
@@ -516,6 +520,15 @@ struct Inventory {
     /// The `exports` binding is reassigned, or used as a value other than a
     /// static member object, a `typeof` operand, or a call argument.
     binding_escape: bool,
+    /// The `module` binding is used as a value outside function and class
+    /// bodies, other than as a static member object, a `typeof` operand, or
+    /// an identity comparison operand: an alias, a truthiness test, a call
+    /// argument. ESM has no `module`, so such a use throws while the module
+    /// loads. A use in a function only throws when the function runs, often
+    /// under a `try` that expects a missing `module`; it fails the gate and
+    /// stays a reported residual, as does a write of the binding
+    /// (docs/unpacking.md).
+    module_escape: bool,
     stmt: StmtPos,
     module_index: usize,
     next_list: usize,
@@ -554,6 +567,7 @@ impl Inventory {
             export_star_statements: HashSet::default(),
             marker_statements: HashSet::default(),
             binding_escape: false,
+            module_escape: false,
             stmt: StmtPos {
                 list: MODULE_LIST,
                 index: 0,
@@ -1355,6 +1369,9 @@ impl Visit for Inventory {
             self.binding_escape = true;
             self.fail("`exports` is used as a value", ident.span);
         } else if is_unresolved_ident(ident, "module", self.unresolved_mark) {
+            if self.function_depth == 0 {
+                self.module_escape = true;
+            }
             self.fail("`module` is referenced", ident.span);
         }
     }

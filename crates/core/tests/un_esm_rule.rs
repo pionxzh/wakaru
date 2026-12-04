@@ -4181,6 +4181,69 @@ const a = 1;
 }
 
 #[test]
+fn webpack_module_reading_its_module_object_stays_commonjs() {
+    // webpack 5 binds `__webpack_module__` in a harmony module as
+    // `var __webpack_internal_module__ = module`. ESM has no `module`, so the
+    // alias would throw on load: the module stays CommonJS, with its runtime
+    // calls lowered.
+    // shape: producer webpack@5.111 mode=none; names are synthetic.
+    let input = r#"
+require.r(exports);
+var __webpack_internal_module__ = module;
+const alpha = "alpha";
+const host = true ? __webpack_internal_module__ : 0;
+if (host) host.exports.flag = "webpack";
+require.d(exports, ["alpha", 0, alpha]);
+"#;
+    let output = apply(input);
+    assert!(!output.contains("require."), "{output}");
+    assert!(!output.contains("export "), "{output}");
+    assert!(output.contains("= module;"), "{output}");
+    assert!(
+        output.contains(r#"Object.defineProperty(exports, "__esModule", {"#),
+        "{output}"
+    );
+    assert!(output.contains("exports.alpha = alpha;"), "{output}");
+}
+
+#[test]
+fn module_testing_its_module_object_stays_commonjs() {
+    // Terser folds the alias into a test of `module` itself. A plain
+    // CommonJS module is gated the same way.
+    for input in [
+        r#"require.d(exports, { alpha: () => alpha }); const alpha = "alpha"; module && (module.exports.flag = "webpack");"#,
+        r#"const dep = require("./dep"); exports.alpha = dep.alpha; register(module);"#,
+    ] {
+        let output = apply(input);
+        assert!(!output.contains("export "), "{output}");
+        assert!(!output.contains("import "), "{output}");
+        assert!(!output.contains("require.d"), "{output}");
+    }
+}
+
+#[test]
+fn module_passing_its_module_object_inside_a_function_still_converts() {
+    // Only a use while the module loads keeps it CommonJS. A dynamic-require
+    // helper given `module` in a function body throws only when called,
+    // here under a `try` that expects it to.
+    let output = apply(
+        r#"const dep = require("./dep"); function load() { try { return dep.dynamicRequire(module, "perf_hooks"); } catch (e) { return; } } exports.load = load;"#,
+    );
+    assert!(output.contains(r#"from "./dep""#), "{output}");
+    assert!(output.contains("export { load };"), "{output}");
+}
+
+#[test]
+fn module_reading_a_member_of_its_module_object_still_converts() {
+    // A static member read other than `module.exports` does not use the
+    // object as a value; `typeof module` is safe without the binding.
+    let output = apply(
+        r#"exports.alpha = 1; if (typeof module === "object" && module.hot) { module.hot.accept(); }"#,
+    );
+    assert!(output.contains("export const alpha = 1;"), "{output}");
+}
+
+#[test]
 fn repeated_webpack_definition_keys_are_not_lowered() {
     // The runtime skips a key `exports` already owns, while a second
     // `Object.defineProperty` of the same key would throw.

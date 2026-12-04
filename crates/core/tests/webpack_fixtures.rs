@@ -202,23 +202,19 @@ fn wp4_module_decorators_reduce_to_the_module() {
         assert!(commonjs.contains(".call(this, module)"), "{commonjs}");
         let both = code("nodeType");
         assert!(both.contains(", module)"), "{both}");
+        // The ES module source reads `module` as a value, which ESM has no
+        // form for: the lifted module stays CommonJS, its exports defined on
+        // the real `exports` without the webpack runtime.
         let harmony = code("\"alpha\"");
         assert!(
-            harmony.contains("export const alpha") && !harmony.contains("require"),
+            harmony.contains(r#"Object.defineProperty(exports, "alpha", {"#)
+                && harmony.contains("Boolean(module)")
+                && !harmony.contains("export ")
+                && !harmony.contains("require"),
             "the harmony wrapper must lift so its exports recover:\n{harmony}"
         );
-        // The ES module source reads `module` as a value; that read is its
-        // own and stays a reported residual.
         let findings = validate_output_modules(&pairs);
-        assert!(
-            findings.iter().all(|finding| {
-                finding.kind == wakaru_core::OutputFindingKind::EsmCommonJsResidual
-                    && pairs
-                        .iter()
-                        .any(|(name, code)| *name == finding.filename && code == harmony)
-            }),
-            "{findings:?}"
-        );
+        assert!(findings.is_empty(), "{findings:?}");
     }
 }
 
