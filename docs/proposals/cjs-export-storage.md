@@ -1079,10 +1079,13 @@ up front, because the statement path recovers known helpers that make them:
 If such a use is still there after conversion, no helper took it (an
 unknown call, or `__exportStar(require(12345), exports)` with a module id the
 unpacker could not resolve), and the ES module would throw on it. `UnEsm`
-then restores the CommonJS module. A webpack harmony module is restored
-too when its only runtime helper uses are top-level `require.d(exports, …)`
-calls with distinct names (or the getter-loop IIFE), top-level
-`require.r(exports)` statements, and Node's `require.resolve`: kept
+then restores the CommonJS module. A member of the free `require` that
+works under CommonJS is not a runtime helper: Node's own `resolve`,
+`cache`, `main`, and `extensions`, and the `Function.prototype` methods
+`apply`, `call`, and `bind`. A webpack harmony module is restored too when
+its only runtime helper uses are top-level `require.d(exports, …)` calls
+with distinct names (or the getter-loop IIFE) and top-level
+`require.r(exports)` statements: kept
 CommonJS, it gets those calls lowered to definitions on the real `exports`
 and the `__esModule` marker, and runs without the webpack runtime. A module
 that uses any other runtime helper, called or read (`require.e`,
@@ -1156,3 +1159,7 @@ Recorded 2026-10-04, after step 1.
    [Reassigned or aliased `exports`](#reassigned-or-aliased-exports)). The
    lowered `__esModule` marker stays: the output follows Node's semantics,
    and the marker is what interop consumers read.
+
+   A `require` member that works under CommonJS (`require.apply`,
+   `require.cache`, and the like) is not a runtime helper and leaves a
+   module restorable (2026-12-04).

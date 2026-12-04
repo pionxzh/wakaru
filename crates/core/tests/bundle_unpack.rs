@@ -3747,15 +3747,15 @@ fn webpack5_reused_loader_normalizes_only_the_loader_lifetime() {
         "pre-write webpack helpers should be consumed:\n{entry}"
     );
     // The arbitrary post-write runtime value still receives the factory's
-    // original `exports` object. That object has no proven ESM replacement;
-    // keep the residual visible rather than pretending the graph is clean.
-    let findings = validate_output_modules(&output.modules);
-    assert_eq!(findings.len(), 1, "unexpected findings: {findings:#?}");
-    assert_eq!(
-        findings[0].kind,
-        wakaru_core::OutputFindingKind::EsmCommonJsResidual
+    // original `exports` object, which has no ESM replacement. The module's
+    // webpack runtime calls lower and `require.bind` is
+    // `Function.prototype.bind`, so it stays CommonJS.
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    assert!(!entry.contains("export "), "{entry}");
+    assert!(
+        entry.contains(r#"require.bind(require, "./module-1.js")"#),
+        "{entry}"
     );
-    assert_eq!(findings[0].filename, "module-0.js");
 }
 
 #[test]
@@ -6346,4 +6346,21 @@ fn webpack5_harmony_getter_of_a_whole_value_member_stays_commonjs() {
         provider.contains(r#"Object.defineProperty(exports, "alpha", {"#),
         "{provider}"
     );
+}
+
+#[test]
+fn webpack5_module_calling_require_apply_with_a_leftover_exports_use_stays_commonjs() {
+    // `require.apply` is `Function.prototype.apply`, not a webpack runtime
+    // helper, so the module still runs as CommonJS. Its `Object.assign` keeps
+    // the whole `exports`, which ESM does not have.
+    let source = r#"(()=>{var t={100(e,r,t){var n=t(200);globalThis.sink=[n.alpha,n.beta]},200(e,r,t){r.alpha=1;r.load=function(){return t.apply(this,arguments)};Object.assign(r,{beta:2})}};const o={};function i(e){var r=o[e];return void 0!==r||(r=o[e]={exports:{}},t[e](r,r.exports,i)),r.exports}i(100)})();"#;
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let provider = unpacked_module(&output, "module-200.js");
+    assert!(!provider.contains("export "), "{provider}");
+    assert!(
+        provider.contains("require.apply(this, arguments)"),
+        "{provider}"
+    );
+    assert!(provider.contains("Object.assign(exports, {"), "{provider}");
 }

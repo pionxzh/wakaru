@@ -4344,6 +4344,57 @@ fn webpack_module_with_a_leftover_exports_use_and_another_runtime_helper_stays_e
 }
 
 #[test]
+fn module_with_a_leftover_exports_use_and_a_plain_require_member_stays_commonjs() {
+    // shape: hypothetical. `apply`, `call`, and `bind` come from
+    // `Function.prototype`, and `cache`, `main`, and `extensions` are Node's
+    // own `require` properties: all work under CommonJS, so none is a bundler
+    // runtime helper, and the module is restored like any other.
+    for member_use in [
+        "function load() { return require.apply(this, arguments); }",
+        r#"function load() { return require.call(null, "./alpha"); }"#,
+        r#"const load = require.bind(null, "./alpha");"#,
+        r#"function forget(id) { delete require.cache[id]; return require.cache; }"#,
+        "const isMain = require.main === module;",
+        r#"function hook() { return require.extensions[".beta"]; }"#,
+    ] {
+        let input =
+            format!("exports.alpha = 1;\n{member_use}\nObject.assign(exports, {{ beta: 2 }});\n");
+        let output = apply(&input);
+        assert!(!output.contains("export "), "{member_use}: {output}");
+        assert!(
+            output.contains("Object.assign(exports, {"),
+            "{member_use}: {output}"
+        );
+    }
+}
+
+#[test]
+fn webpack_module_with_a_leftover_exports_use_and_a_plain_require_member_stays_commonjs() {
+    // shape: hypothetical. Alongside lowerable `require.r` and `require.d`
+    // calls, a `Function.prototype` call or a Node-own `require` property
+    // still runs under CommonJS.
+    for member_use in [
+        "function load() { return require.apply(this, arguments); }",
+        "const isMain = require.main === module;",
+    ] {
+        let input = format!(
+            "require.r(exports);\nrequire.d(exports, {{ alpha: () => alpha }});\nconst alpha = 1;\n{member_use}\nObject.assign(exports, {{ beta: 2 }});\n"
+        );
+        let output = apply(&input);
+        assert!(!output.contains("export "), "{member_use}: {output}");
+        assert!(!output.contains("require.d"), "{member_use}: {output}");
+        assert!(
+            output.contains(r#"Object.defineProperty(exports, "alpha", {"#),
+            "{member_use}: {output}"
+        );
+        assert!(
+            output.contains("Object.assign(exports, {"),
+            "{member_use}: {output}"
+        );
+    }
+}
+
+#[test]
 fn webpack_getter_of_an_inlined_function_also_written_stays_commonjs() {
     // shape: hypothetical. The getter is not the export's only definition,
     // so the declaration is not the export's value: the module keeps the

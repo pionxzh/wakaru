@@ -1438,13 +1438,38 @@ fn has_inlined_function_getter_definition(module: &Module, unresolved_mark: Mark
     })
 }
 
+/// Members of the free `require` that work under CommonJS without a bundler
+/// runtime: Node's own `require` properties and the `Function.prototype`
+/// methods every function has.
+const COMMONJS_REQUIRE_MEMBERS: &[&str] = &[
+    "resolve",
+    "cache",
+    "main",
+    "extensions",
+    "apply",
+    "call",
+    "bind",
+];
+
+/// Whether `member` reads a member of the free `require` that only a bundler
+/// runtime provides, such as webpack's `require.d`: any member except the
+/// [`COMMONJS_REQUIRE_MEMBERS`].
+fn is_bundler_require_member(member: &MemberExpr, unresolved_mark: Mark) -> bool {
+    matches!(strip_parens(&member.obj), Expr::Ident(object)
+        if is_unresolved_ident(object, "require", unresolved_mark))
+        && member
+            .prop
+            .as_ident()
+            .is_none_or(|prop| !COMMONJS_REQUIRE_MEMBERS.contains(&prop.sym.as_ref()))
+}
+
 /// Whether every use of a member of the free `require` in `module`, a webpack
 /// harmony module whose `require.d` calls were lowered, is one that
 /// `lower_webpack_runtime_calls` also removes when the module stays
 /// CommonJS: a top-level `require.r(exports);` statement. A `require.d` call
 /// left after the lowering (nested, or a name defined twice) and any other
-/// helper, read or called, would still need webpack's runtime. Node's own
-/// `require.resolve` is allowed.
+/// helper, read or called, would still need webpack's runtime. The
+/// [`COMMONJS_REQUIRE_MEMBERS`] are allowed.
 fn only_lowerable_webpack_runtime_uses(module: &Module, unresolved_mark: Mark) -> bool {
     struct Finder {
         unresolved_mark: Mark,
@@ -1452,13 +1477,7 @@ fn only_lowerable_webpack_runtime_uses(module: &Module, unresolved_mark: Mark) -
     }
     impl Visit for Finder {
         fn visit_member_expr(&mut self, member: &MemberExpr) {
-            if matches!(strip_parens(&member.obj), Expr::Ident(object)
-                if is_unresolved_ident(object, "require", self.unresolved_mark))
-                && member
-                    .prop
-                    .as_ident()
-                    .is_none_or(|prop| prop.sym != "resolve")
-            {
+            if is_bundler_require_member(member, self.unresolved_mark) {
                 self.found = true;
                 return;
             }
@@ -1479,8 +1498,9 @@ fn only_lowerable_webpack_runtime_uses(module: &Module, unresolved_mark: Mark) -
         })
 }
 
-/// Whether `module` calls a member of the free `require` other than Node's
-/// own `require.resolve`, such as webpack's `require.d` or `require.r`.
+/// Whether `module` calls a member of the free `require` that only a bundler
+/// runtime provides, such as webpack's `require.d` or `require.r`; see
+/// [`is_bundler_require_member`].
 fn calls_bundler_require_helper(module: &Module, unresolved_mark: Mark) -> bool {
     struct Finder {
         unresolved_mark: Mark,
@@ -1490,13 +1510,7 @@ fn calls_bundler_require_helper(module: &Module, unresolved_mark: Mark) -> bool 
         fn visit_call_expr(&mut self, call: &CallExpr) {
             if let Callee::Expr(callee) = &call.callee {
                 if let Expr::Member(member) = strip_parens(callee) {
-                    if matches!(strip_parens(&member.obj), Expr::Ident(object)
-                        if is_unresolved_ident(object, "require", self.unresolved_mark))
-                        && member
-                            .prop
-                            .as_ident()
-                            .is_none_or(|prop| prop.sym != "resolve")
-                    {
+                    if is_bundler_require_member(member, self.unresolved_mark) {
                         self.found = true;
                         return;
                     }
