@@ -89,9 +89,12 @@ Local preview: `cd docs-site && npm run dev`, then open
 Sidebar sections come from separators in the root `meta.json`; the
 `guides/`, `reference/`, and `project/` folders own their ordering. Only
 pages that exist appear, no "coming soon" stubs. Titles are short phrases
-("Unpack a bundle", "Rewrite levels"); "Bun single-file executable" is
-singular to match Bun's own docs. There is no Configuration section: three
-levels and a few flags do not justify one.
+("Unpack a bundle", "Rewrite levels"). Guide titles name the reader's task
+where one fits, such as "Decompile a Bun executable". Bun's own docs cover
+building a single-file executable, so the title says what this page adds.
+Its slug, `bun-single-file-executable`, does not follow the title. There
+is no Configuration section: three levels and a few flags do not justify
+one.
 
 Prose follows the plain-English register (short sentences, no em dashes, no
 semicolons, claims literally true). Support lists are flat bullets, one
@@ -120,7 +123,7 @@ link there from the other pages.
 | Obfuscated code | README "Works with other tools" |
 | Rewrite levels | `docs/rewrite-assumptions.md` |
 | Source maps | `docs/cli.md` |
-| Bun single-file executable | `docs/bun-standalone.md`, `docs/cli.md` |
+| Decompile a Bun executable | `docs/bun-standalone.md`, `docs/cli.md` |
 | Vue SFC | `docs/vue-decompile.md`, `docs/cli.md` |
 | Playground | `playground/src` |
 | Coding agents | `skills/wakaru/SKILL.md` |
