@@ -177,6 +177,17 @@ pub(crate) fn lowers_to_commonjs_namespace(module: &Module, unresolved_mark: Mar
         .is_some()
 }
 
+/// The esbuild `__toESM` helpers among `module`'s top-level declarations,
+/// proven as [`lower_export_getter_helpers`] proves them: the module's
+/// `var ns = __toESM(require("x"))` declarations become namespace imports.
+pub(crate) fn esbuild_to_esm_helpers(
+    module: &Module,
+    unresolved_mark: Mark,
+) -> HashSet<BindingKey> {
+    let uses = BindingUseIndex::collect(module);
+    GetterHelpers::collect(module, &uses, unresolved_mark).to_esm
+}
+
 /// A top-level statement shaped like a helper call: `f(exports, { ... })`,
 /// `f(binding, "a", "b")`, or `module.exports = f(binding)`. Most modules
 /// have none, and then no binding analysis runs.
@@ -265,6 +276,7 @@ impl GetterHelpers {
         };
         let mut functions: Vec<(&Ident, HelperFunction)> = Vec::new();
         let mut has_own_aliases: HashSet<BindingKey> = HashSet::default();
+        let mut object_aliases = ObjectAliases::default();
         for item in &module.body {
             match item {
                 ModuleItem::Stmt(Stmt::Decl(Decl::Fn(fn_decl))) => {
@@ -286,7 +298,11 @@ impl GetterHelpers {
                             init if is_has_own_property(init, unresolved_mark) => {
                                 has_own_aliases.insert(binding_key(&binding.id));
                             }
-                            _ => {}
+                            init => {
+                                if let Some(method) = object_method_name(init, unresolved_mark) {
+                                    object_aliases.insert(binding_key(&binding.id), method);
+                                }
+                            }
                         }
                     }
                 }
@@ -299,6 +315,7 @@ impl GetterHelpers {
             .into_iter()
             .filter(|key| stable(key))
             .collect();
+        object_aliases.retain(|key, _| stable(key));
 
         let mut copy_props: HashSet<BindingKey> = HashSet::default();
         for (ident, function) in &functions {
@@ -312,10 +329,15 @@ impl GetterHelpers {
             if is_named_export_from_helper(function, unresolved_mark) {
                 helpers.named_export_from.insert(key.clone());
             }
-            if let Some(has_own) = copy_props_helper(function, &has_own_aliases, unresolved_mark) {
+            if let Some(has_own) =
+                copy_props_helper(function, &has_own_aliases, &object_aliases, unresolved_mark)
+            {
                 copy_props.insert(key.clone());
                 helpers.dependencies.insert(key);
                 helpers.dependencies.extend(has_own);
+                helpers
+                    .dependencies
+                    .extend(object_aliases.read_by(*function));
             }
         }
         for (ident, function) in &functions {
@@ -327,8 +349,11 @@ impl GetterHelpers {
                 helpers.to_common_js.insert(key);
             } else if is_re_export_helper(function, &copy_props) {
                 helpers.re_export.insert(key);
-            } else if is_to_esm_helper(function, &copy_props, unresolved_mark) {
+            } else if is_to_esm_helper(function, &copy_props, &object_aliases, unresolved_mark) {
                 helpers.to_esm.insert(key);
+                helpers
+                    .dependencies
+                    .extend(object_aliases.read_by(*function));
             }
         }
         helpers
@@ -898,8 +923,81 @@ fn is_computed_lookup(expr: &Expr, object: &Ident, key: &Ident) -> bool {
             if is_ident_expr(expr, key))
 }
 
+/// `true` or `false`, or a minifier's `!0` or `!1`.
 fn is_bool_lit(expr: &Expr, value: bool) -> bool {
-    matches!(strip_parens(expr), Expr::Lit(Lit::Bool(lit)) if lit.value == value)
+    match strip_parens(expr) {
+        Expr::Lit(Lit::Bool(lit)) => lit.value == value,
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Bang,
+            arg,
+            ..
+        }) => matches!(strip_parens(arg), Expr::Lit(Lit::Num(number))
+            if number.value == if value { 0.0 } else { 1.0 }),
+        _ => false,
+    }
+}
+
+/// The `Object` methods esbuild's interop helpers call, which a bundle
+/// declares once under an alias (`var __defProp = Object.defineProperty`).
+const OBJECT_HELPER_METHODS: [&str; 3] = [
+    "defineProperty",
+    "getOwnPropertyNames",
+    "getOwnPropertyDescriptor",
+];
+
+/// Stable aliases of [`OBJECT_HELPER_METHODS`], by binding. A helper that
+/// calls an alias calls the method itself: the alias has one declaration and
+/// no write (`stable_builtins`).
+#[derive(Default)]
+struct ObjectAliases(HashMap<BindingKey, &'static str>);
+
+impl ObjectAliases {
+    fn insert(&mut self, key: BindingKey, method: &'static str) {
+        self.0.insert(key, method);
+    }
+
+    fn retain(&mut self, keep: impl Fn(&BindingKey, &mut &'static str) -> bool) {
+        self.0.retain(keep);
+    }
+
+    /// `Object.method`, or an alias of it.
+    fn is_method(&self, expr: &Expr, method: &str, unresolved_mark: Mark) -> bool {
+        match strip_parens(expr) {
+            Expr::Ident(alias) => self.0.get(&binding_key(alias)) == Some(&method),
+            expr => is_unresolved_member_expr(expr, "Object", method, unresolved_mark),
+        }
+    }
+
+    /// The aliases `function` reads.
+    fn read_by(&self, function: HelperFunction) -> Vec<BindingKey> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut idents = IdentKeys(Vec::new());
+        match function {
+            HelperFunction::Function(function) => function.visit_with(&mut idents),
+            HelperFunction::Arrow(arrow) => arrow.visit_with(&mut idents),
+        }
+        let mut refs = idents.0;
+        refs.retain(|key| self.0.contains_key(key));
+        refs
+    }
+}
+
+/// Every identifier's binding key.
+struct IdentKeys(Vec<BindingKey>);
+
+impl Visit for IdentKeys {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.0.push(binding_key(ident));
+    }
+}
+
+/// The [`OBJECT_HELPER_METHODS`] entry `expr` reads as `Object.method`.
+fn object_method_name(expr: &Expr, unresolved_mark: Mark) -> Option<&'static str> {
+    OBJECT_HELPER_METHODS
+        .into_iter()
+        .find(|method| is_unresolved_member_expr(expr, "Object", method, unresolved_mark))
 }
 
 /// The key-value entries of a property descriptor literal, by name. `None`
@@ -1095,6 +1193,7 @@ fn is_named_export_from_helper(function: &HelperFunction, unresolved_mark: Mark)
 fn copy_props_helper(
     function: &HelperFunction,
     has_own_aliases: &HashSet<BindingKey>,
+    object_aliases: &ObjectAliases,
     unresolved_mark: Mark,
 ) -> Option<Vec<BindingKey>> {
     let params = function.params()?;
@@ -1140,12 +1239,8 @@ fn copy_props_helper(
         return None;
     };
     let [names_of] = plain_args(&names.args)?;
-    if !is_unresolved_member_expr(
-        names_callee,
-        "Object",
-        "getOwnPropertyNames",
-        unresolved_mark,
-    ) || !is_ident_expr(names_of, from)
+    if !object_aliases.is_method(names_callee, "getOwnPropertyNames", unresolved_mark)
+        || !is_ident_expr(names_of, from)
     {
         return None;
     }
@@ -1170,7 +1265,7 @@ fn copy_props_helper(
     let Callee::Expr(define_callee) = &define.callee else {
         return None;
     };
-    if !is_unresolved_member_expr(define_callee, "Object", "defineProperty", unresolved_mark) {
+    if !object_aliases.is_method(define_callee, "defineProperty", unresolved_mark) {
         return None;
     }
     let [target, name, descriptor] = plain_args(&define.args)?;
@@ -1191,8 +1286,15 @@ fn copy_props_helper(
     {
         return None;
     }
-    is_copied_enumerable(entries.get("enumerable")?, from, key, desc, unresolved_mark)
-        .then_some(has_own)
+    is_copied_enumerable(
+        entries.get("enumerable")?,
+        from,
+        key,
+        desc,
+        object_aliases,
+        unresolved_mark,
+    )
+    .then_some(has_own)
 }
 
 /// `!HAS_OWN.call(to, key) && key !== except`, in either order. Returns the
@@ -1267,6 +1369,7 @@ fn is_copied_enumerable(
     from: &Ident,
     key: &Ident,
     desc: &Ident,
+    object_aliases: &ObjectAliases,
     unresolved_mark: Mark,
 ) -> bool {
     let Expr::Bin(BinExpr {
@@ -1294,7 +1397,7 @@ fn is_copied_enumerable(
             if same_ident(&binding.id, desc));
     let reads_descriptor = matches!(strip_parens(&assign.right), Expr::Call(call)
         if matches!(&call.callee, Callee::Expr(callee)
-            if is_unresolved_member_expr(callee, "Object", "getOwnPropertyDescriptor", unresolved_mark))
+            if object_aliases.is_method(callee, "getOwnPropertyDescriptor", unresolved_mark))
             && plain_args(&call.args).is_some_and(|[object, name]: [&Expr; 2]|
                 is_ident_expr(object, from) && is_ident_expr(name, key)));
     let reads_enumerable = matches!(strip_parens(right), Expr::Member(member)
@@ -1353,6 +1456,7 @@ fn is_re_export_helper(function: &HelperFunction, copy_props: &HashSet<BindingKe
 fn is_to_esm_helper(
     function: &HelperFunction,
     copy_props: &HashSet<BindingKey>,
+    object_aliases: &ObjectAliases,
     unresolved_mark: Mark,
 ) -> bool {
     let Some(params) = function.params() else {
@@ -1396,7 +1500,7 @@ fn is_to_esm_helper(
     // `__defProp(target, "default", { value: mod, enumerable: true })`
     let defines_default = matches!(strip_parens(&choice.cons), Expr::Call(define)
     if matches!(&define.callee, Callee::Expr(callee)
-        if is_unresolved_member_expr(callee, "Object", "defineProperty", unresolved_mark))
+        if object_aliases.is_method(callee, "defineProperty", unresolved_mark))
         && plain_args(&define.args).is_some_and(|[object, name, descriptor]: [&Expr; 3]| {
             is_ident_expr(object, target)
                 && string_value(name).as_deref() == Some("default")

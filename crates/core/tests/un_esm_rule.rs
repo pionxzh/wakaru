@@ -1,7 +1,7 @@
 mod common;
 
 use common::{
-    assert_eq_normalized, render_pipeline, render_pipeline_until,
+    assert_eq_normalized, render_pipeline, render_pipeline_between, render_pipeline_until,
     render_pipeline_until_with_filename, render_pipeline_until_with_level,
 };
 use wakaru_core::{validate_output_modules, OutputFindingKind, RewriteLevel};
@@ -2477,6 +2477,29 @@ const own = 1;
         "{output}"
     );
     assert!(output.contains("export { ns }"), "{output}");
+}
+
+#[test]
+fn esbuild_to_esm_is_proven_through_builtin_aliases() {
+    // esbuild@0.25 `--minify` helpers, before any other rule: the helpers
+    // call `Object` methods through the bundle's aliases and write `true` as
+    // `!0`. UnEsm alone proves them, so the lowering does not depend on alias
+    // inlining having run.
+    let input = r#"
+var d=Object.create;var p=Object.defineProperty;var m=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,x=Object.prototype.hasOwnProperty;
+var s=(r,e,n,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of w(e))!x.call(r,o)&&o!==n&&p(r,o,{get:()=>e[o],enumerable:!(i=m(e,o))||i.enumerable});return r};
+var v=(r,e,n)=>(n=r!=null?d(h(r)):{},s(e||!r||!r.__esModule?p(n,"default",{value:r,enumerable:!0}):n,r));
+var a=v(require("./dep.js"));
+console.log(a.default);
+"#;
+    let output = render_pipeline_between(input, "UnEsm", "UnEsm");
+    assert!(
+        output.contains(r#"import * as a from "./dep.js";"#),
+        "{output}"
+    );
+    for leftover in ["require", "__esModule", "getOwnPropertyNames"] {
+        assert!(!output.contains(leftover), "{leftover} left in {output}");
+    }
 }
 
 #[test]

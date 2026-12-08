@@ -354,6 +354,38 @@ pub(super) fn emit_standalone_group(
     }
 }
 
+/// Emits a CommonJS factory as a plain CommonJS module: its body, whose
+/// parameters already carry the wrapper's names (see `eager_commonjs`).
+pub(super) fn emit_eager_commonjs_module(
+    factory: PendingFactory,
+    cm: Lrc<SourceMap>,
+    positions: SourcePositions,
+) -> UnpackedModule {
+    let source_ranges = span_byte_range(&cm, factory.span).into_iter().collect();
+    let code = emit_items(
+        factory
+            .body_stmts
+            .into_iter()
+            .map(ModuleItem::Stmt)
+            .collect(),
+        factory.filename.clone(),
+        cm,
+        positions,
+    );
+    UnpackedModule {
+        id: factory.var_name.to_string(),
+        is_entry: false,
+        code: code.code,
+        filename: factory.filename,
+        source_ranges,
+        inspection_context_ranges: Vec::new(),
+        source_input: String::new(),
+        generated_source_map: code.points,
+        verbatim_source_offset: None,
+        mapped_in_every_mode: false,
+    }
+}
+
 /// Compatibility files for writer-group members that are not canonical: each
 /// re-exports its canonical group file.
 pub(super) fn redirect_stub_modules(redirects: &HashMap<String, String>) -> Vec<UnpackedModule> {

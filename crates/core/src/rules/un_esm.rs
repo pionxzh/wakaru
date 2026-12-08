@@ -60,10 +60,12 @@ mod whole_value_assignments;
 mod whole_value_members;
 use export_getters::has_webpack_export_definitions;
 pub(crate) use export_getters::{
-    lower_export_getter_helpers, lower_webpack_export_definitions, lowers_to_commonjs_namespace,
+    esbuild_to_esm_helpers, lower_export_getter_helpers, lower_webpack_export_definitions,
+    lowers_to_commonjs_namespace,
 };
 use export_star::rewrite_commonjs_export_stars;
 pub(crate) use harmony_requires::is_webpack_harmony_module;
+pub(crate) use hoist_barrier::first_barrier as first_hoisting_barrier;
 pub(crate) use whole_value_assignments::keeps_whole_value_commonjs;
 
 use export_storage::{property_storage_plan, recover_export_storage};

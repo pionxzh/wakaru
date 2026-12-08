@@ -12,6 +12,7 @@ use crate::unpacker::{
 };
 
 mod bindings;
+mod eager_commonjs;
 mod emit;
 mod factories;
 mod glob_import;
@@ -29,9 +30,10 @@ use bindings::{
     collect_top_level_decl_writes, collect_write_bindings, module_item_import_binding_ids,
     TopLevelRefCollector,
 };
+use eager_commonjs::{plan_eager_commonjs, rewrite_eager_calls, EagerCalls};
 use emit::{
-    emit_entry, emit_merged_module_plan, emit_standalone_group, group_standalone_factories,
-    redirect_stub_modules,
+    emit_eager_commonjs_module, emit_entry, emit_merged_module_plan, emit_standalone_group,
+    group_standalone_factories, redirect_stub_modules,
 };
 use factories::{
     collect_commonjs_helper_syms, collect_error_keeping_helper_syms, collect_factories,
@@ -157,6 +159,7 @@ pub(super) fn detect_from_module_with_source(
         &error_keeping_helper_syms,
         factories,
         lazy_imports,
+        unresolved_mark,
         cm,
         positions,
     )
@@ -232,6 +235,7 @@ pub(super) fn detect_from_owned_factory_module_with_source(
         &error_keeping_helper_syms,
         factories,
         lazy_imports,
+        unresolved_mark,
         cm,
         positions,
     )
@@ -246,6 +250,7 @@ fn detect_from_prepared_factories(
     error_keeping_helper_syms: &HashSet<Atom>,
     factories: Vec<Factory>,
     lazy_imports: Option<LazyImportPlan>,
+    unresolved_mark: Mark,
     cm: Lrc<SourceMap>,
     positions: SourcePositions,
 ) -> Option<UnpackResult> {
@@ -384,6 +389,14 @@ fn detect_from_prepared_factories(
         })
         .collect();
 
+    let mut eager_commonjs = plan_eager_commonjs(
+        &analysis_module,
+        &factories,
+        &commonjs_helper_syms,
+        unresolved_mark,
+    );
+    let mut eager_calls = EagerCalls::default();
+    let mut eager_modules: Vec<PendingFactory> = Vec::new();
     let mut pending_factories: Vec<PendingFactory> = Vec::new();
     for factory in factories {
         let filename = planned_factory_filenames
@@ -405,6 +418,26 @@ fn detect_from_prepared_factories(
             )
         });
 
+        // A factory emitted as a CommonJS module stands alone: its body
+        // reads and writes no top-level binding another module would own.
+        if !referenced_bindings.is_empty() || !write_bindings.is_empty() {
+            eager_commonjs.remove(&factory.binding);
+        }
+        if let Some(call) = eager_commonjs.call_span(&factory.binding) {
+            eager_calls.insert(call, filename.clone());
+            eager_modules.push(PendingFactory {
+                body_stmts: eager_commonjs.module_body(&factory.binding, factory.body_stmts),
+                binding: factory.binding,
+                var_name: factory.var_name,
+                filename,
+                cjs_params: factory.cjs_params,
+                keeps_error: false,
+                referenced_bindings,
+                write_bindings,
+                span: factory.span,
+            });
+            continue;
+        }
         pending_factories.push(PendingFactory {
             binding: factory.binding,
             var_name: factory.var_name,
@@ -488,6 +521,14 @@ fn detect_from_prepared_factories(
         analysis_entry_items.push(analysis_filtered);
     }
     drop(analysis_module);
+    if !eager_calls.is_empty() {
+        rewrite_eager_calls(&mut entry_items, &eager_calls, None);
+        rewrite_eager_calls(
+            &mut analysis_entry_items,
+            &eager_calls,
+            Some(unresolved_mark),
+        );
+    }
 
     // Phase 5: split scope-hoisted modules out of the entry items.
     // Pass factory-referenced bindings so the extraction can expand exports
@@ -620,6 +661,9 @@ fn detect_from_prepared_factories(
             cm.clone(),
             positions,
         ));
+    }
+    for factory in eager_modules {
+        modules.push(emit_eager_commonjs_module(factory, cm.clone(), positions));
     }
     modules.extend(redirect_stub_modules(&ownership.redirects));
     if !remaining_entry.is_empty() || !demoted_factories.is_empty() {

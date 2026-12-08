@@ -1285,9 +1285,13 @@ runtime calls made: `require.d` getters become `Object.defineProperty(exports,
 
 Affects: `UnEsm` require conversion before the first barrier (including
 whole-chain recovery of `exports.a = exports.b = require("x")`),
-every fact-consuming recovery that imports a proven provider, and the esbuild
+every fact-consuming recovery that imports a proven provider, the esbuild
 unpacker's writer relocation, which moves a top-level state writer into the
-module that owns the state.
+module that owns the state, and its CommonJS factories called once by a
+top-level `__toESM` declaration, which become modules that `require` loads
+(`unpacker/esbuild/eager_commonjs.rs`). esbuild writes that declaration for
+an `import` statement of the source, so the import ESM hoists is the
+source's own.
 
 Level: wherever CommonJS becomes ESM: `standard` and above for single-file
 input (`single_file_esm_consumers`), and every level in unpack mode. This is

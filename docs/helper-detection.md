@@ -463,8 +463,12 @@ export-star recovery turns into `export * from "x"`, and
 `var x = __toESM(require("x"))` becomes `import * as x from "x"`, like
 Babel's wildcard interop. The `isNodeMode` form `__toESM(require("x"), 1)`
 stays: it sets `default` to the whole module even when the module is marked
-`__esModule`. `__commonJS` and `__esm` are bundler-level and handled in the
-unpacker, not here.
+`__esModule`. The `__toESM` and `__copyProps` proofs accept the bundle's own
+aliases of `Object.defineProperty`, `Object.getOwnPropertyNames`, and
+`Object.getOwnPropertyDescriptor` (`var __defProp = Object.defineProperty`,
+one declaration, no write) and a minified `!0`, so the proof does not depend
+on alias inlining having run. `__commonJS` and `__esm` are bundler-level and
+handled in the unpacker, not here.
 
 `export * as ns from "x"` reaches `UnEsm` in three shapes. TypeScript
 writes `exports.ns = __importStar(require("x"))`, which

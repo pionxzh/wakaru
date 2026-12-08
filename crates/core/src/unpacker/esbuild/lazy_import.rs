@@ -53,10 +53,11 @@ use super::glob_import::{plan_glob_collapses, resolve_prefix_placeholder, GlobCo
 use super::scope_boundaries::{collect_scope_hoisted_boundaries, detect_export_helper};
 use super::synthesis::{dedup_filename, relative_import_path};
 
-/// Prefix of the `import()` specifier a rewritten loader carries until
+/// Prefix of the `import()` specifier a rewritten loader carries, and of the
+/// `require()` specifier of a factory call `eager_commonjs` rewrites, until
 /// emission knows the importing module's filename. NUL never appears in a
 /// bundler's module path.
-const PLACEHOLDER_PREFIX: &str = "\0wakaru-esbuild-lazy-import:";
+pub(super) const PLACEHOLDER_PREFIX: &str = "\0wakaru-esbuild-lazy-import:";
 
 /// A lazily loaded module that unpack emits as a plain ES module.
 pub(super) struct LazyModule {
@@ -366,8 +367,8 @@ impl LazyImportPlan {
     }
 }
 
-/// Replace each placeholder `import()` specifier in `items` with the path
-/// from `from_filename` to the module it names.
+/// Replace each placeholder `import()` or `require()` specifier in `items`
+/// with the path from `from_filename` to the module it names.
 pub(super) fn resolve_lazy_import_placeholders(items: &mut [ModuleItem], from_filename: &str) {
     let mut resolver = PlaceholderResolver { from_filename };
     for item in items {
@@ -845,10 +846,13 @@ struct PlaceholderResolver<'a> {
 impl VisitMut for PlaceholderResolver<'_> {
     fn visit_mut_call_expr(&mut self, call: &mut CallExpr) {
         call.visit_mut_children_with(self);
-        if !matches!(call.callee, Callee::Import(_)) {
-            return;
+        match &call.callee {
+            Callee::Import(_) => resolve_prefix_placeholder(call, self.from_filename),
+            // A CommonJS factory emitted as a module (`eager_commonjs`).
+            Callee::Expr(callee) if matches!(&**callee, Expr::Ident(id) if id.sym == "require") => {
+            }
+            _ => return,
         }
-        resolve_prefix_placeholder(call, self.from_filename);
         let Some(ExprOrSpread { expr, .. }) = call.args.first_mut() else {
             return;
         };

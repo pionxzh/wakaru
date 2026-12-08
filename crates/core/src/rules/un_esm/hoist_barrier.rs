@@ -66,7 +66,7 @@ pub(super) fn hide_requires_after_barrier(
 /// The index of the first top-level statement that is a hoisting barrier,
 /// with `harmony` as for [`hide_requires_after_barrier`]. Reads a converted
 /// module too: an import counts as the require it was.
-pub(super) fn first_barrier(
+pub(crate) fn first_barrier(
     module: &Module,
     unresolved_mark: Mark,
     harmony: bool,

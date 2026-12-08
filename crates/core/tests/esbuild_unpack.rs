@@ -6500,3 +6500,245 @@ fn scope_module_defines_the_namespace_its_code_re_exports_into() {
         assert!(entry.contains("import { entry_exports } from"), "{entry}");
     }
 }
+
+/// esbuild@0.25 `--bundle --format=esm` of `main.js` (`import alpha from
+/// "./alpha.cjs"; import { helper } from "./beta.js"; export function
+/// run(n) { return helper(n) + String(alpha) }`) and the CommonJS
+/// `alpha.cjs` (`module.exports = value`).
+const ESM_IMPORT_OF_COMMONJS: &str = r#"var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+
+// alpha.cjs
+var require_alpha = __commonJS({
+  "alpha.cjs"(exports, module) {
+    var value;
+    if (typeof window !== "undefined") value = window;
+    else value = {};
+    module.exports = value;
+  }
+});
+
+// main.js
+var import_alpha = __toESM(require_alpha());
+
+// beta.js
+function helper(x) {
+  return x * 2;
+}
+
+// main.js
+function run(n) {
+  return helper(n) + String(import_alpha.default);
+}
+export {
+  run
+};
+"#;
+
+/// [`ESM_IMPORT_OF_COMMONJS`] with `--minify`.
+const MINIFIED_ESM_IMPORT_OF_COMMONJS: &str = r#"var d=Object.create;var p=Object.defineProperty;var m=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,x=Object.prototype.hasOwnProperty;var c=(r,e)=>()=>(e||r((e={exports:{}}).exports,e),e.exports);var s=(r,e,n,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of w(e))!x.call(r,o)&&o!==n&&p(r,o,{get:()=>e[o],enumerable:!(i=m(e,o))||i.enumerable});return r};var v=(r,e,n)=>(n=r!=null?d(h(r)):{},s(e||!r||!r.__esModule?p(n,"default",{value:r,enumerable:!0}):n,r));var u=c((y,f)=>{var t;typeof window<"u"?t=window:t={};f.exports=t});var a=v(u());function l(r){return r*2}function j(r){return l(r)+String(a.default)}export{j as run};"#;
+
+/// [`ESM_IMPORT_OF_COMMONJS`] with `--format=iife --minify`.
+const MINIFIED_IIFE_IMPORT_OF_COMMONJS: &str = r#"(()=>{var d=Object.create;var p=Object.defineProperty;var m=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,x=Object.prototype.hasOwnProperty;var c=(r,e)=>()=>(e||r((e={exports:{}}).exports,e),e.exports);var s=(r,e,n,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of w(e))!x.call(r,o)&&o!==n&&p(r,o,{get:()=>e[o],enumerable:!(i=m(e,o))||i.enumerable});return r};var v=(r,e,n)=>(n=r!=null?d(h(r)):{},s(e||!r||!r.__esModule?p(n,"default",{value:r,enumerable:!0}):n,r));var u=c((y,f)=>{var t;typeof window<"u"?t=window:t={};f.exports=t});var a=v(u());function l(r){return r*2}function j(r){return l(r)+String(a.default)}})();"#;
+
+/// The CommonJS module's output and the entry, after checking that both are
+/// valid.
+fn commonjs_import_outputs(bundle: &str) -> (String, String) {
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_valid_except_esm_in_cjs_file(&pairs);
+    assert_eq!(pairs.len(), 2, "{pairs:#?}");
+    let (_, provider) = pairs
+        .iter()
+        .find(|(name, _)| name != "entry.js")
+        .expect("the CommonJS module");
+    (provider.clone(), entry_code(&pairs).to_string())
+}
+
+/// Every output is valid except for ESM syntax in `alpha.cjs`: the output
+/// keeps the factory's `.cjs` key as its name, and a file with that name is
+/// parsed as a script whether it holds the cached callable or the recovered
+/// module.
+fn assert_valid_except_esm_in_cjs_file(pairs: &[(String, String)]) {
+    let findings = validate_output_modules(pairs);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.filename == "alpha.cjs"
+                && finding.kind == OutputFindingKind::ParseError
+                && finding.message.contains("ImportExportInScript")),
+        "{findings:#?}\n{pairs:#?}"
+    );
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_becomes_an_import() {
+    for bundle in [
+        ESM_IMPORT_OF_COMMONJS,
+        MINIFIED_ESM_IMPORT_OF_COMMONJS,
+        MINIFIED_IIFE_IMPORT_OF_COMMONJS,
+    ] {
+        let (provider, entry) = commonjs_import_outputs(bundle);
+        // The factory body runs as module code: no cached callable.
+        assert!(!provider.contains("__wakaru_"), "{provider}");
+        assert!(!provider.contains("function"), "{provider}");
+        assert!(provider.contains("export default"), "{provider}");
+        // `__toESM` and `__copyProps` leave with the call, and `.default`
+        // reads the import.
+        for leftover in ["__esModule", "getOwnPropertyNames", "require", ".default"] {
+            assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
+        }
+        assert!(entry.starts_with("import "), "{entry}");
+    }
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_raw_requires_the_module() {
+    let pairs = expect_unpack_raw(ESM_IMPORT_OF_COMMONJS);
+    let provider = module_code(&pairs, "alpha.cjs");
+    assert!(provider.contains("module.exports = value"), "{provider}");
+    assert!(!provider.contains("require_alpha"), "{provider}");
+    let entry = entry_code(&pairs);
+    assert!(
+        entry.contains(r#"var import_alpha = __toESM(require("./alpha.cjs"));"#),
+        "{entry}"
+    );
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_marked_es_module_reads_its_default() {
+    // esbuild@0.25 `--bundle --format=esm --minify` of `import beta from
+    // "./marked.cjs"`, where `marked.cjs` sets `exports.__esModule = true`
+    // and `exports.default = "beta"`: `__toESM` reads `default` from the
+    // module, as a default import of the recovered ES module does.
+    let bundle = r#"var b=Object.create;var a=Object.defineProperty;var d=Object.getOwnPropertyDescriptor;var l=Object.getOwnPropertyNames;var m=Object.getPrototypeOf,p=Object.prototype.hasOwnProperty;var _=(e,t)=>()=>(t||e((t={exports:{}}).exports,t),t.exports);var c=(e,t,r,o)=>{if(t&&typeof t=="object"||typeof t=="function")for(let u of l(t))!p.call(e,u)&&u!==r&&a(e,u,{get:()=>t[u],enumerable:!(o=d(t,u))||o.enumerable});return e};var g=(e,t,r)=>(r=e!=null?b(m(e)):{},c(t||!e||!e.__esModule?a(r,"default",{value:e,enumerable:!0}):r,e));var f=_(n=>{n.__esModule=!0;n.default="beta"});var i=g(f());function M(){return String(i.default)}export{M as run};"#;
+    let (provider, entry) = commonjs_import_outputs(bundle);
+    assert!(provider.contains(r#"export default "beta""#), "{provider}");
+    assert!(!entry.contains("__esModule"), "{entry}");
+    assert!(entry.starts_with("import "), "{entry}");
+}
+
+#[test]
+fn commonjs_factory_required_inside_a_function_stays_lazy() {
+    // esbuild@0.25 `--bundle --format=esm` of `export function run(n) {
+    // return helper(n) + String(require("./alpha.cjs")) }`: the factory runs
+    // at the first call of `run`, so it keeps its cached callable.
+    let bundle = r#"var __getOwnPropNames = Object.getOwnPropertyNames;
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+
+// alpha.cjs
+var require_alpha = __commonJS({
+  "alpha.cjs"(exports, module) {
+    var value;
+    if (typeof window !== "undefined") value = window;
+    else value = {};
+    module.exports = value;
+  }
+});
+
+// beta.js
+function helper(x) {
+  return x * 2;
+}
+
+// lazy.js
+function run(n) {
+  return helper(n) + String(require_alpha());
+}
+export {
+  run
+};
+"#;
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_valid_except_esm_in_cjs_file(&pairs);
+    let provider = module_code(&pairs, "alpha.cjs");
+    assert!(
+        provider.contains("export function require_alpha()"),
+        "{provider}"
+    );
+    assert!(entry_code(&pairs).contains("require_alpha()"));
+}
+
+#[test]
+fn node_mode_to_esm_call_keeps_the_lazy_factory() {
+    // esbuild@0.25 `--bundle --format=esm --platform=node` of `node.mjs`
+    // importing `alpha.cjs` writes `__toESM(require_alpha(), 1)`. It sets
+    // `default` to the whole module even when the module is marked
+    // `__esModule`, which a namespace import does not, so UnEsm keeps the
+    // call and the factory keeps its callable.
+    let bundle = ESM_IMPORT_OF_COMMONJS
+        .replace(
+            "var import_alpha = __toESM(require_alpha());",
+            "var import_alpha = __toESM(require_alpha(), 1);",
+        )
+        .replace("// main.js", "// node.mjs");
+    let pairs = expect_unpack(&bundle, "bundle.js");
+    assert_valid_except_esm_in_cjs_file(&pairs);
+    let provider = module_code(&pairs, "alpha.cjs");
+    assert!(
+        provider.contains("export function require_alpha()"),
+        "{provider}"
+    );
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("require_alpha(), 1)"), "{entry}");
+    assert!(!entry.contains("require(\""), "{entry}");
+}
+
+#[test]
+fn commonjs_import_after_a_top_level_effect_stays_lazy() {
+    // esbuild@0.25 `--bundle --format=esm --minify` of `import "./gamma.js";
+    // import alpha from "./alpha.cjs"`, where `gamma.js` is
+    // `globalThis.flag = 1;`. An import would run `alpha.cjs` before that
+    // write, so the call stays where it is.
+    let bundle = r#"var u=Object.create;var a=Object.defineProperty;var d=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var g=Object.getPrototypeOf,m=Object.prototype.hasOwnProperty;var s=(r,o)=>()=>(o||r((o={exports:{}}).exports,o),o.exports);var h=(r,o,e,t)=>{if(o&&typeof o=="object"||typeof o=="function")for(let i of w(o))!m.call(r,i)&&i!==e&&a(r,i,{get:()=>o[i],enumerable:!(t=d(o,i))||t.enumerable});return r};var v=(r,o,e)=>(e=r!=null?u(g(r)):{},h(o||!r||!r.__esModule?a(e,"default",{value:r,enumerable:!0}):e,r));var l=s((b,f)=>{var n;typeof window<"u"?n=window:n={};f.exports=n});globalThis.flag=1;var p=v(l());function y(){return String(p.default)}export{y as run};"#;
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let provider = module_code(&pairs, "l.js");
+    assert!(provider.contains("export function l()"), "{provider}");
+    let entry = entry_code(&pairs);
+    let write = entry.find("globalThis.flag = 1").expect(entry);
+    let call = entry.find("l()").expect(entry);
+    assert!(write < call, "{entry}");
+}
+
+#[test]
+fn commonjs_factory_imported_by_two_modules_stays_lazy() {
+    // Only the first of two calls runs the factory, so neither call site can
+    // become the module's one `require`.
+    let bundle = ESM_IMPORT_OF_COMMONJS
+        .replace(
+            "// beta.js\n",
+            "// other.js\nvar import_alpha2 = __toESM(require_alpha());\n\n// beta.js\n",
+        )
+        .replace(
+            "String(import_alpha.default)",
+            "String(import_alpha.default) + String(import_alpha2.default)",
+        );
+    let pairs = expect_unpack(&bundle, "bundle.js");
+    assert_valid_except_esm_in_cjs_file(&pairs);
+    let provider = module_code(&pairs, "alpha.cjs");
+    assert!(
+        provider.contains("export function require_alpha()"),
+        "{provider}"
+    );
+}
