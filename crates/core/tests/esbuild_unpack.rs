@@ -6722,6 +6722,68 @@ fn commonjs_import_after_a_top_level_effect_stays_lazy() {
 }
 
 #[test]
+fn commonjs_import_after_harmless_statements_becomes_an_import() {
+    // esbuild@0.25 `--bundle --minify`, formats esm and iife, of `import {
+    // state } from "./delta.js"; import alpha from "./alpha.cjs"`, where
+    // `delta.js` is `export const state = []; (function () {
+    // state.push("ready"); })();`: an IIFE runs before the import.
+    const IIFE_ESM: &str = r#"var d=Object.create;var a=Object.defineProperty;var l=Object.getOwnPropertyDescriptor;var m=Object.getOwnPropertyNames;var w=Object.getPrototypeOf,c=Object.prototype.hasOwnProperty;var h=(e,t)=>()=>(t||e((t={exports:{}}).exports,t),t.exports);var x=(e,t,n,p)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of m(t))!c.call(e,o)&&o!==n&&a(e,o,{get:()=>t[o],enumerable:!(p=l(t,o))||p.enumerable});return e};var g=(e,t,n)=>(n=e!=null?d(w(e)):{},x(t||!e||!e.__esModule?a(n,"default",{value:e,enumerable:!0}):n,e));var u=h((S,f)=>{var i;typeof window<"u"?i=window:i={};f.exports=i});var r=[];(function(){r.push("ready")})();var s=g(u());function j(){return String(s.default)+r.length}export{j as run};"#;
+    const IIFE_IIFE: &str = r#"(()=>{var d=Object.create;var a=Object.defineProperty;var l=Object.getOwnPropertyDescriptor;var m=Object.getOwnPropertyNames;var w=Object.getPrototypeOf,c=Object.prototype.hasOwnProperty;var h=(e,t)=>()=>(t||e((t={exports:{}}).exports,t),t.exports);var x=(e,t,n,p)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of m(t))!c.call(e,o)&&o!==n&&a(e,o,{get:()=>t[o],enumerable:!(p=l(t,o))||p.enumerable});return e};var g=(e,t,n)=>(n=e!=null?d(w(e)):{},x(t||!e||!e.__esModule?a(n,"default",{value:e,enumerable:!0}):n,e));var u=h((S,f)=>{var i;typeof window<"u"?i=window:i={};f.exports=i});var r=[];(function(){r.push("ready")})();var s=g(u());function j(){return String(s.default)+r.length}})();"#;
+    // The same of `import { helper } from "./beta.js"`, where `beta.js` is
+    // `const table = { mode: "run" }; Object.freeze(table); export function
+    // helper() { return table.mode }`.
+    const FREEZE_ESM: &str = r#"var a=Object.create;var p=Object.defineProperty;var c=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,s=Object.prototype.hasOwnProperty;var x=(r,e)=>()=>(e||r((e={exports:{}}).exports,e),e.exports);var b=(r,e,o,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let n of w(e))!s.call(r,n)&&n!==o&&p(r,n,{get:()=>e[n],enumerable:!(i=c(e,n))||i.enumerable});return r};var v=(r,e,o)=>(o=r!=null?a(h(r)):{},b(e||!r||!r.__esModule?p(o,"default",{value:r,enumerable:!0}):o,r));var l=x((y,d)=>{var t;typeof window<"u"?t=window:t={};d.exports=t});var f={mode:"run"};Object.freeze(f);function u(){return f.mode}var m=v(l());function O(){return String(m.default)+u()}export{O as run};"#;
+    const FREEZE_IIFE: &str = r#"(()=>{var a=Object.create;var p=Object.defineProperty;var c=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,s=Object.prototype.hasOwnProperty;var x=(r,e)=>()=>(e||r((e={exports:{}}).exports,e),e.exports);var b=(r,e,o,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let n of w(e))!s.call(r,n)&&n!==o&&p(r,n,{get:()=>e[n],enumerable:!(i=c(e,n))||i.enumerable});return r};var v=(r,e,o)=>(o=r!=null?a(h(r)):{},b(e||!r||!r.__esModule?p(o,"default",{value:r,enumerable:!0}):o,r));var l=x((y,d)=>{var t;typeof window<"u"?t=window:t={};d.exports=t});var f={mode:"run"};Object.freeze(f);function u(){return f.mode}var m=v(l());function O(){return String(m.default)+u()}})();"#;
+    for (bundle, provider_name, statement) in [
+        (IIFE_ESM, "u", "r.push(\"ready\")"),
+        (IIFE_IIFE, "u", "r.push(\"ready\")"),
+        (FREEZE_ESM, "l", "Object.freeze(f)"),
+        (FREEZE_IIFE, "l", "Object.freeze(f)"),
+    ] {
+        let pairs = expect_unpack(bundle, "bundle.js");
+        assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+        assert_eq!(pairs.len(), 2, "{pairs:#?}");
+        let provider = module_code(&pairs, &format!("{provider_name}.js"));
+        assert!(provider.contains("export default"), "{provider}");
+        assert!(!provider.contains("export function"), "{provider}");
+        let entry = entry_code(&pairs);
+        assert!(
+            entry.contains(&format!(
+                "import {provider_name} from \"./{provider_name}.js\""
+            )),
+            "{entry}"
+        );
+        assert!(entry.contains(statement), "{entry}");
+        assert!(!entry.contains("require("), "{entry}");
+    }
+}
+
+#[test]
+fn commonjs_import_after_a_call_into_a_split_module_stays_lazy() {
+    // esbuild@0.25 `--bundle --format=esm --minify` of `import { gamma } from
+    // "./epsilon.js"; import alpha from "./alpha.cjs"`, where `epsilon.js` is
+    // `import { helper } from "./gamma.js"; import * as gamma from
+    // "./gamma.js"; helper(1); export { gamma };`. In the bundle `i(1)` calls
+    // a local function. Unpack moves `i` into `m.js` and keeps the call in the
+    // entry, where it calls an import: a barrier for UnEsm, so a `require`
+    // after it would stay a call in an ES module. The plan cannot tell which
+    // top-level binding becomes an import, so a call through any of them
+    // (`i(1)`, and the export helper call `c(m, …)`) keeps the factory lazy.
+    let bundle = r#"var g=Object.create;var p=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var d=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,w=Object.prototype.hasOwnProperty;var x=(r,o)=>()=>(o||r((o={exports:{}}).exports,o),o.exports),c=(r,o)=>{for(var e in o)p(r,e,{get:o[e],enumerable:!0})},v=(r,o,e,a)=>{if(o&&typeof o=="object"||typeof o=="function")for(let t of d(o))!w.call(r,t)&&t!==e&&p(r,t,{get:()=>o[t],enumerable:!(a=s(o,t))||a.enumerable});return r};var y=(r,o,e)=>(e=r!=null?g(h(r)):{},v(o||!r||!r.__esModule?p(e,"default",{value:r,enumerable:!0}):e,r));var l=x((q,f)=>{var n;typeof window<"u"?n=window:n={};f.exports=n});var m={};c(m,{helper:()=>i});function i(r){return r*2}console.log(m);i(1);var u=y(l());function A(){return String(u.default)+m.helper(2)}export{A as run};"#;
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let split = module_code(&pairs, "m.js");
+    assert!(split.contains("export function i("), "{split}");
+    let provider = module_code(&pairs, "l.js");
+    assert!(provider.contains("export function l()"), "{provider}");
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("import { i } from \"./m.js\""), "{entry}");
+    let call = entry.find("i(1)").expect(entry);
+    let factory_call = entry.find("l()").expect(entry);
+    assert!(call < factory_call, "{entry}");
+}
+
+#[test]
 fn commonjs_factory_imported_by_two_modules_stays_lazy() {
     // Only the first of two calls runs the factory, so neither call site can
     // become the module's one `require`.

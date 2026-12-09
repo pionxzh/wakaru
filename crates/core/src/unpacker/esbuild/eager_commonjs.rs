@@ -24,21 +24,27 @@
 //! A factory is planned only when that lowering is certain, since a
 //! `require` left in an ES module throws: the wrapper is esbuild's one-argument
 //! `__toESM` (the `isNodeMode` form keeps its call), the declaration has one
-//! declarator whose binding is never written, and every statement before it
-//! is a declaration that is no hoisting barrier. The body must also mean the
-//! same as a module body: no `return`, `this`, or `arguments` of the factory
-//! function, `module` read only as `module.exports`, no other binding or
-//! global named `exports`, `module`, `require`, `__filename`, or `__dirname`,
-//! and no shorthand property naming a parameter that takes a new name. The
-//! factory body must read and write no top-level binding of the bundle.
+//! declarator whose binding is never written, and no statement before it is
+//! a hoisting barrier in the emitted module. Whichever module the
+//! declaration lands in, what precedes it there is imports, statements that
+//! preceded it in the bundle, in bundle order, and declarations unpack
+//! synthesizes (a demoted factory, a namespace object and its
+//! `Object.defineProperty` calls), so each bundle statement before it must be
+//! no barrier in the bundle and unable to become one ([`may_become_barrier`]).
+//! The body must also mean the same as a module body: no `return`, `this`,
+//! or `arguments` of the factory function, `module` read only as
+//! `module.exports`, no other binding or global named `exports`, `module`,
+//! `require`, `__filename`, or `__dirname`, and no shorthand property naming
+//! a parameter that takes a new name. The factory body must read and write
+//! no top-level binding of the bundle.
 //! Every other factory keeps its cached callable.
 
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Spanned, SyntaxContext};
 use swc_core::ecma::ast::{
-    ArrowFunctionBody, AssignPatProp, CallExpr, Callee, Decl, ExportDecl, Expr, ExprOrSpread,
-    ExprStmt, Ident, Lit, MemberExpr, MemberProp, Module, ModuleDecl, ModuleItem, Pat, Prop,
-    PropOrSpread, Stmt, Str,
+    ArrowExpr, ArrowFunctionBody, AssignPatProp, CallExpr, Callee, Class, Decl, ExportDecl, Expr,
+    ExprOrSpread, ExprStmt, Function, Ident, Lit, MemberExpr, MemberProp, Module, ModuleDecl,
+    ModuleItem, Pat, Prop, PropOrSpread, SeqExpr, Stmt, Str,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -136,17 +142,9 @@ pub(super) fn plan_eager_commonjs(
     let mut occurrences = BindingOccurrences::default();
     analysis_module.visit_with(&mut occurrences);
     let first_barrier = first_hoisting_barrier(analysis_module, unresolved_mark, false);
-    let first_other_statement = body.iter().position(|item| {
-        !matches!(
-            item,
-            ModuleItem::ModuleDecl(
-                ModuleDecl::Import(_) | ModuleDecl::ExportNamed(_) | ModuleDecl::ExportAll(_)
-            ) | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {
-                decl: Decl::Var(_) | Decl::Fn(_),
-                ..
-            })) | ModuleItem::Stmt(Stmt::Decl(Decl::Var(_) | Decl::Fn(_)))
-        )
-    });
+    let first_unproven = body
+        .iter()
+        .position(|item| may_become_barrier(item, unresolved_mark));
     let to_esm = esbuild_to_esm_helpers(analysis_module, unresolved_mark);
     let uses = BindingUseIndex::collect(analysis_module);
 
@@ -158,7 +156,7 @@ pub(super) fn plan_eager_commonjs(
         if occurrences.count(&candidate.factory) != 2
             || factory_item >= candidate.item
             || first_barrier.is_some_and(|barrier| barrier <= candidate.item)
-            || first_other_statement.is_some_and(|other| other < candidate.item)
+            || first_unproven.is_some_and(|unproven| unproven < candidate.item)
             || !to_esm.contains(&candidate.helper)
             || !uses.has_single_declaration(&candidate.binding)
             || uses.has_direct_write(&candidate.binding)
@@ -246,6 +244,113 @@ fn ident_callee(call: &CallExpr) -> Option<&Ident> {
     match &**callee {
         Expr::Ident(ident) => Some(ident),
         _ => None,
+    }
+}
+
+/// Whether `item`, placed before a planned declaration, could be a hoisting
+/// barrier in the module unpack emits.
+///
+/// UnEsm finds barriers in the emitted module after the earlier rules ran,
+/// not in the bundle. A statement keeps its text there, but a top-level
+/// binding it calls through may have become an import, which UnEsm counts as
+/// a required binding: `setup();` or `helper.run();` then is a discarded
+/// call into a required module. The earlier rules also split sequences into
+/// statements, so a call in any element of a sequence but the last
+/// (`var value = (setup(), 1)`) can become a discarded call. The other
+/// barriers, a global write and a require that stays a call, read the same
+/// in both, since a top-level binding of the bundle is local or imported in
+/// every emitted module, never global.
+///
+/// So this accepts function and class declarations (never barriers),
+/// imports and export lists, variable declarations that call no top-level
+/// binding in a sequence prefix, and other statements that call no
+/// top-level binding at all outside nested functions and classes:
+/// `(function () { … })()` and `Object.freeze(value)` pass.
+fn may_become_barrier(item: &ModuleItem, unresolved_mark: Mark) -> bool {
+    let mut calls = TopLevelCalls {
+        unresolved_mark,
+        every_call: true,
+        found: false,
+    };
+    match item {
+        ModuleItem::ModuleDecl(
+            ModuleDecl::Import(_) | ModuleDecl::ExportNamed(_) | ModuleDecl::ExportAll(_),
+        ) => return false,
+        ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { decl, .. }))
+        | ModuleItem::Stmt(Stmt::Decl(decl)) => match decl {
+            Decl::Fn(_) | Decl::Class(_) => return false,
+            Decl::Var(var) => {
+                calls.every_call = false;
+                var.visit_with(&mut calls);
+            }
+            _ => return true,
+        },
+        ModuleItem::Stmt(stmt) => stmt.visit_with(&mut calls),
+        ModuleItem::ModuleDecl(_) => return true,
+    }
+    calls.found
+}
+
+/// Finds a call through a top-level binding that runs at module evaluation:
+/// any call with `every_call`, else one in a sequence prefix.
+struct TopLevelCalls {
+    unresolved_mark: Mark,
+    every_call: bool,
+    found: bool,
+}
+
+impl Visit for TopLevelCalls {
+    fn visit_function(&mut self, _: &Function) {}
+
+    fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+
+    fn visit_class(&mut self, _: &Class) {}
+
+    fn visit_seq_expr(&mut self, sequence: &SeqExpr) {
+        let Some((last, prefix)) = sequence.exprs.split_last() else {
+            return;
+        };
+        let every_call = self.every_call;
+        self.every_call = true;
+        for expr in prefix {
+            expr.visit_with(self);
+        }
+        self.every_call = every_call;
+        last.visit_with(self);
+    }
+
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        if self.every_call {
+            if let Callee::Expr(callee) = &call.callee {
+                let mut names = TopLevelNames {
+                    unresolved_mark: self.unresolved_mark,
+                    found: false,
+                };
+                callee.visit_with(&mut names);
+                self.found |= names.found;
+            }
+        }
+        call.visit_children_with(self);
+    }
+}
+
+/// Finds a resolved identifier outside nested functions and classes.
+struct TopLevelNames {
+    unresolved_mark: Mark,
+    found: bool,
+}
+
+impl Visit for TopLevelNames {
+    fn visit_function(&mut self, _: &Function) {}
+
+    fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+
+    fn visit_class(&mut self, _: &Class) {}
+
+    fn visit_ident(&mut self, ident: &Ident) {
+        if ident.ctxt.outer() != self.unresolved_mark {
+            self.found = true;
+        }
     }
 }
 

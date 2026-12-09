@@ -151,9 +151,11 @@ attempted in order — first match wins:
    bindings take their glob key as their name instead, below the output root
    (`../pages/home.js` names `pages/home.js`). An ES module's `import` of a
    bundled CommonJS module becomes a top-level `var import_x =
-   __toESM(require_x())`. When that is the factory's only call, every
-   statement before it is a declaration that is no hoisting barrier, and the
-   factory body reads no top-level binding of the bundle, the body is
+   __toESM(require_x())`. When that is the factory's only call, no statement
+   before it is a hoisting barrier or may discard the result of a call
+   through a top-level binding (unpack may turn that binding into an import,
+   and a discarded call into an import is a barrier), and the factory body reads no top-level binding of
+   the bundle, the body is
    emitted as a plain CommonJS module and the call as `require("./x.js")`,
    which `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
    `isNodeMode` form `__toESM(require_x(), 1)`, a call inside a function, and
