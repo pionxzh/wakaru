@@ -1,7 +1,7 @@
 use crate::collections::{HashMap, HashSet};
 
 use swc_core::atoms::Atom;
-use swc_core::common::{sync::Lrc, Mark, SourceMap, Spanned};
+use swc_core::common::{sync::Lrc, Mark, SourceMap, Spanned, SyntaxContext};
 use swc_core::ecma::ast::{Module, ModuleItem, Stmt};
 use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::{VisitMutWith, VisitWith};
@@ -12,6 +12,7 @@ use crate::unpacker::{
 };
 
 mod bindings;
+mod dynamic_require;
 mod eager_commonjs;
 mod emit;
 mod factories;
@@ -30,6 +31,7 @@ use bindings::{
     collect_top_level_decl_writes, collect_write_bindings, module_item_import_binding_ids,
     TopLevelRefCollector,
 };
+use dynamic_require::plan_dynamic_require;
 use eager_commonjs::{plan_eager_commonjs, rewrite_eager_calls, EagerCalls};
 use emit::{
     emit_eager_commonjs_module, emit_entry, emit_merged_module_plan, emit_standalone_group,
@@ -102,6 +104,17 @@ pub(super) fn detect_from_module_with_source(
         am.visit_mut_with(&mut resolver(unresolved_mark, Mark::new(), false));
         am
     };
+    let dynamic_require_module =
+        plan_dynamic_require(&analysis_module, unresolved_mark).map(|plan| {
+            let mut rewritten = module.clone();
+            plan.apply(&mut rewritten, SyntaxContext::empty());
+            plan.apply(
+                &mut analysis_module,
+                SyntaxContext::empty().apply_mark(unresolved_mark),
+            );
+            rewritten
+        });
+    let module = dynamic_require_module.as_ref().unwrap_or(module);
 
     let mut commonjs_helper_syms = collect_commonjs_helper_syms(module);
     commonjs_helper_syms.extend(imported.commonjs);
@@ -197,6 +210,13 @@ pub(super) fn detect_from_owned_factory_module_with_source(
         analysis.visit_mut_with(&mut resolver(unresolved_mark, Mark::new(), false));
         analysis
     };
+    if let Some(plan) = plan_dynamic_require(&analysis_module, unresolved_mark) {
+        plan.apply(&mut module, SyntaxContext::empty());
+        plan.apply(
+            &mut analysis_module,
+            SyntaxContext::empty().apply_mark(unresolved_mark),
+        );
+    }
     let filename_hints = source.map(|source| {
         let source_file = cm.lookup_source_file(module.span.lo);
         PathCommentHints::new(source, source_file.start_pos.0)

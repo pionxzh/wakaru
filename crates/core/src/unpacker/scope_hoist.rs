@@ -1161,7 +1161,7 @@ fn collect_esbuild_to_esm_helpers(body: &[ModuleItem]) -> HashSet<Atom> {
     helpers
 }
 
-fn is_esbuild_dynamic_require_helper(expr: &Expr) -> bool {
+pub(crate) fn is_esbuild_dynamic_require_helper(expr: &Expr) -> bool {
     let Expr::Call(call) = expr else {
         return false;
     };

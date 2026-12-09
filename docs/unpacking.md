@@ -158,7 +158,14 @@ attempted in order — first match wins:
    which `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
    `isNodeMode` form `__toESM(require_x(), 1)`, a call inside a function, and
    a factory called from more than one place keep the cached callable
-   (`unpacker/esbuild/eager_commonjs.rs` lists every condition). Bindings that stay in the synthetic entry (a
+   (`unpacker/esbuild/eager_commonjs.rs` lists every condition). esbuild's
+   dynamic-require helper (`var __require = ((x) => typeof require !==
+   "undefined" ? require : …)(…)`), proven by the same body check as in
+   heuristic splitting, is dropped and each call becomes the `require` call
+   the source made, in the entry, split modules, and factory bodies alike.
+   It stays, with every call, when one use is not a direct call or one call
+   sits in a function that mentions a local `require`
+   (`unpacker/esbuild/dynamic_require.rs`). Bindings that stay in the synthetic entry (a
    declaration the last-module boundary search leaves in the remainder, or a
    restored lazy-module namespace object reached through the `import()`
    lowering `then(() => (init_x(), ns_x))`) are exported from `entry.js` and
