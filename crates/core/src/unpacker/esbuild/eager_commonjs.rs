@@ -35,7 +35,16 @@
 //! or `arguments` of the factory function, `module` read only as
 //! `module.exports`, no other binding or global named `exports`, `module`,
 //! `require`, `__filename`, or `__dirname`, and no shorthand property naming
-//! a parameter that takes a new name. The factory body must read and write
+//! a parameter that takes a new name. One use of the global `require` is
+//! allowed: a direct call of one string literal that is not a path,
+//! `require("lib")` or `require("node:fs")`, which the dynamic-require
+//! restoration leaves for an external. The bundle reached the host's
+//! `require` there and the module reaches its own; for a specifier that is
+//! not a path both resolve it the same way, and where the host has none the
+//! call now loads the package instead of throwing `Dynamic require of "lib"
+//! is not supported`, as for every restored helper call
+//! (`dynamic_require.rs`). A variable or relative specifier, or any other
+//! use of `require`, keeps the factory. The factory body must read and write
 //! no top-level binding of the bundle.
 //! Every other factory keeps its cached callable.
 
@@ -163,7 +172,9 @@ pub(super) fn plan_eager_commonjs(
         {
             continue;
         }
-        let Some(renames) = module_body_renames(&body[factory_item], factory_declarator) else {
+        let Some(renames) =
+            module_body_renames(&body[factory_item], factory_declarator, unresolved_mark)
+        else {
             continue;
         };
         plan.factories.insert(
@@ -364,6 +375,7 @@ enum FactoryBody<'a> {
 fn module_body_renames(
     item: &ModuleItem,
     declarator: usize,
+    unresolved_mark: Mark,
 ) -> Option<HashMap<(u32, u32), (Atom, Atom)>> {
     let (params, body) = factory_function(item, declarator)?;
     if params.is_empty() || params.len() > 2 {
@@ -396,6 +408,7 @@ fn module_body_renames(
     let mut check = BodyNames {
         params: &params,
         module_param: params.get(1).map(|(binding, _)| binding),
+        unresolved_mark,
         renames: HashMap::default(),
         valid: true,
     };
@@ -471,6 +484,7 @@ struct BodyNames<'a> {
     /// `(parameter, wrapper name)`: `exports`, then `module`.
     params: &'a [(BindingId, Atom)],
     module_param: Option<&'a BindingId>,
+    unresolved_mark: Mark,
     renames: HashMap<(u32, u32), (Atom, Atom)>,
     valid: bool,
 }
@@ -504,6 +518,13 @@ impl Visit for BodyNames<'_> {
         member.visit_children_with(self);
     }
 
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        if self.is_package_require(call) {
+            return;
+        }
+        call.visit_children_with(self);
+    }
+
     fn visit_ident(&mut self, ident: &Ident) {
         let binding = binding_of(ident);
         if self.module_param == Some(&binding) {
@@ -519,6 +540,32 @@ impl Visit for BodyNames<'_> {
 }
 
 impl BodyNames<'_> {
+    /// `require("lib")`: the global `require` called directly with one
+    /// string literal that is not a relative or absolute path, so the
+    /// module's own `require` resolves it as the host's did.
+    fn is_package_require(&self, call: &CallExpr) -> bool {
+        let Some(callee) = ident_callee(call) else {
+            return false;
+        };
+        if callee.sym != "require" || callee.ctxt.outer() != self.unresolved_mark {
+            return false;
+        }
+        let [ExprOrSpread { spread: None, expr }] = call.args.as_slice() else {
+            return false;
+        };
+        let Expr::Lit(Lit::Str(specifier)) = &**expr else {
+            return false;
+        };
+        let Some(specifier) = specifier.value.as_str() else {
+            return false;
+        };
+        !(specifier == "."
+            || specifier == ".."
+            || specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || specifier.starts_with('/'))
+    }
+
     fn reject_renamed_shorthand(&mut self, ident: &Ident) {
         let binding = binding_of(ident);
         if self

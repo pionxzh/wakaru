@@ -6847,9 +6847,15 @@ fn esbuild_dynamic_require_helper_becomes_require() {
         // A variable specifier in the split module stays a call.
         let split = module_code(&pairs, "g.js");
         assert!(split.contains("return require(r);"), "{split}");
-        // The factory body calls `require` directly.
+        // The factory body calls `require` directly, and runs as a plain
+        // CommonJS module that the entry imports.
         let factory = module_code(&pairs, "p.js");
-        assert!(factory.contains(r#"require("alpha-ext")"#), "{factory}");
+        assert!(
+            factory.contains(r#"module.exports = require("alpha-ext").value;"#),
+            "{factory}"
+        );
+        assert!(!factory.contains("function"), "{factory}");
+        assert!(entry.contains(r#"from "./p.js";"#), "{entry}");
         assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
     }
 }
@@ -6933,5 +6939,167 @@ fn esbuild_dynamic_require_helper_read_as_a_value_stays() {
         assert!(all.contains("Dynamic require of"), "{all}");
         assert!(!all.contains(r#"require("beta-ext")"#), "{all}");
         assert!(!all.contains(r#"require("alpha-ext")"#), "{all}");
+    }
+}
+
+/// esbuild@0.25 `--bundle --format=esm --external:alpha-ext` of `main.js`
+/// (`import alpha from "./alpha.cjs"; export function run() { return
+/// alpha.value; }`), where `alpha.cjs` is `const ext = require("alpha-ext");
+/// module.exports = { value: ext.make("helper") };`. The factory body calls
+/// the external through the dynamic-require helper.
+const ESM_COMMONJS_REQUIRING_A_PACKAGE: &str = r#"var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
+  get: (a, b) => (typeof require !== "undefined" ? require : a)[b]
+}) : x)(function(x) {
+  if (typeof require !== "undefined") return require.apply(this, arguments);
+  throw Error('Dynamic require of "' + x + '" is not supported');
+});
+var __commonJS = (cb, mod) => function __require2() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+
+// alpha.cjs
+var require_alpha = __commonJS({
+  "alpha.cjs"(exports, module) {
+    var ext = __require("alpha-ext");
+    module.exports = { value: ext.make("helper") };
+  }
+});
+
+// main.js
+var import_alpha = __toESM(require_alpha());
+function run() {
+  return import_alpha.default.value;
+}
+export {
+  run
+};
+"#;
+
+/// [`ESM_COMMONJS_REQUIRING_A_PACKAGE`] with `--minify`.
+const MINIFIED_ESM_COMMONJS_REQUIRING_A_PACKAGE: &str = r#"var i=Object.create;var a=Object.defineProperty;var m=Object.getOwnPropertyDescriptor;var x=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,f=Object.prototype.hasOwnProperty;var h=(e=>typeof require<"u"?require:typeof Proxy<"u"?new Proxy(e,{get:(r,t)=>(typeof require<"u"?require:r)[t]}):e)(function(e){if(typeof require<"u")return require.apply(this,arguments);throw Error('Dynamic require of "'+e+'" is not supported')});var s=(e,r)=>()=>(r||e((r={exports:{}}).exports,r),r.exports);var v=(e,r,t,u)=>{if(r&&typeof r=="object"||typeof r=="function")for(let o of x(r))!f.call(e,o)&&o!==t&&a(e,o,{get:()=>r[o],enumerable:!(u=m(r,o))||u.enumerable});return e};var k=(e,r,t)=>(t=e!=null?i(c(e)):{},v(r||!e||!e.__esModule?a(t,"default",{value:e,enumerable:!0}):t,e));var p=s((d,n)=>{var q=h("alpha-ext");n.exports={value:q.make("helper")}});var l=k(p());function g(){return l.default.value}export{g as run};"#;
+
+/// [`ESM_COMMONJS_REQUIRING_A_PACKAGE`] with `--format=iife --minify`.
+const MINIFIED_IIFE_COMMONJS_REQUIRING_A_PACKAGE: &str = r#"(()=>{var i=Object.create;var a=Object.defineProperty;var m=Object.getOwnPropertyDescriptor;var x=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,f=Object.prototype.hasOwnProperty;var h=(e=>typeof require<"u"?require:typeof Proxy<"u"?new Proxy(e,{get:(r,t)=>(typeof require<"u"?require:r)[t]}):e)(function(e){if(typeof require<"u")return require.apply(this,arguments);throw Error('Dynamic require of "'+e+'" is not supported')});var s=(e,r)=>()=>(r||e((r={exports:{}}).exports,r),r.exports);var v=(e,r,t,u)=>{if(r&&typeof r=="object"||typeof r=="function")for(let o of x(r))!f.call(e,o)&&o!==t&&a(e,o,{get:()=>r[o],enumerable:!(u=m(r,o))||u.enumerable});return e};var k=(e,r,t)=>(t=e!=null?i(c(e)):{},v(r||!e||!e.__esModule?a(t,"default",{value:e,enumerable:!0}):t,e));var p=s((d,n)=>{var q=h("alpha-ext");n.exports={value:q.make("helper")}});var l=k(p());function g(){return l.default.value}})();"#;
+
+#[test]
+fn commonjs_module_requiring_a_package_becomes_an_import() {
+    for bundle in [
+        ESM_COMMONJS_REQUIRING_A_PACKAGE,
+        MINIFIED_ESM_COMMONJS_REQUIRING_A_PACKAGE,
+        MINIFIED_IIFE_COMMONJS_REQUIRING_A_PACKAGE,
+    ] {
+        let (provider, entry) = commonjs_import_outputs(bundle);
+        // The factory body runs as module code, and its `require` of the
+        // package becomes an import.
+        assert!(!provider.contains("__wakaru_"), "{provider}");
+        assert!(!provider.contains("function"), "{provider}");
+        assert!(provider.contains(r#"from "alpha-ext""#), "{provider}");
+        assert!(provider.contains("export default"), "{provider}");
+        for leftover in ["require", "Dynamic require of"] {
+            assert!(!provider.contains(leftover), "{leftover}:\n{provider}");
+        }
+        for leftover in [
+            "__esModule",
+            "getOwnPropertyNames",
+            "require",
+            "Dynamic require of",
+            ".default",
+        ] {
+            assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
+        }
+        assert!(entry.starts_with("import "), "{entry}");
+    }
+}
+
+#[test]
+fn commonjs_factory_with_another_require_use_stays_lazy() {
+    // The global `require` in the factory body after the helper is restored,
+    // used other than as a call of a package name: a variable specifier
+    // (esbuild@0.25 `--bundle --format=esm --minify` of `alpha.cjs` as `const
+    // name = globalThis.alphaName; module.exports = { value: require(name)
+    // };`), and edits of [`MINIFIED_ESM_COMMONJS_REQUIRING_A_PACKAGE`] (esbuild
+    // bundles a relative specifier and routes other uses through the helper,
+    // so they are written by hand). The module's own `require` would resolve
+    // a relative path from another file, and any other use reads a different
+    // function, so each factory keeps its cached callable.
+    let variable = r#"var m=Object.create;var n=Object.defineProperty;var h=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,f=Object.prototype.hasOwnProperty;var t=(a=>typeof require<"u"?require:typeof Proxy<"u"?new Proxy(a,{get:(e,r)=>(typeof require<"u"?require:e)[r]}):a)(function(a){if(typeof require<"u")return require.apply(this,arguments);throw Error('Dynamic require of "'+a+'" is not supported')});var v=(a,e)=>()=>(e||a((e={exports:{}}).exports,e),e.exports);var x=(a,e,r,l)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of s(e))!f.call(a,o)&&o!==r&&n(a,o,{get:()=>e[o],enumerable:!(l=h(e,o))||l.enumerable});return a};var b=(a,e,r)=>(r=a!=null?m(c(a)):{},x(e||!a||!a.__esModule?n(r,"default",{value:a,enumerable:!0}):r,a));var p=v((N,u)=>{var g=globalThis.alphaName;u.exports={value:t(g)}});var i=b(p());function d(){return i.default.value}export{d as run};"#
+        .to_string();
+    let edited = |replacement: &str| {
+        let bundle = MINIFIED_ESM_COMMONJS_REQUIRING_A_PACKAGE
+            .replace(r#"var q=h("alpha-ext");"#, replacement);
+        assert_ne!(bundle, MINIFIED_ESM_COMMONJS_REQUIRING_A_PACKAGE);
+        bundle
+    };
+    for (bundle, kept) in [
+        (variable, "value: require("),
+        (
+            edited(r#"var q=h("./alpha-ext.js");"#),
+            r#"require("./alpha-ext.js")"#,
+        ),
+        (
+            edited(r#"var q=h("../alpha-ext.js");"#),
+            r#"require("../alpha-ext.js")"#,
+        ),
+        (
+            edited(r#"var q=h("/alpha-ext.js");"#),
+            r#"require("/alpha-ext.js")"#,
+        ),
+        (
+            edited(r#"var q=h("alpha-ext"),y=require.resolve("alpha-ext");"#),
+            "require.resolve",
+        ),
+        (
+            edited(r#"var q=typeof require=="function"?h("alpha-ext"):null;"#),
+            "typeof require",
+        ),
+        (
+            edited(r#"var q=h("alpha-ext"),y=[require];"#),
+            "y = [\n        require\n    ];",
+        ),
+        (
+            edited(r#"var q=h("alpha-ext"),y=require("alpha-ext",1);"#),
+            r#"require("alpha-ext", 1)"#,
+        ),
+        (
+            edited(r#"var q=h("alpha-ext"),y=function(require){return require("helper")};"#),
+            r#"require("helper")"#,
+        ),
+    ] {
+        let pairs = expect_unpack(&bundle, "bundle.js");
+        // A relative specifier names a file the bundle does not hold.
+        assert!(
+            validate_output_modules(&pairs)
+                .iter()
+                .all(|finding| finding.kind == OutputFindingKind::DanglingRelativeRef),
+            "{pairs:#?}"
+        );
+        let provider = module_code(&pairs, "p.js");
+        assert!(provider.contains("export function p()"), "{provider}");
+        assert!(provider.contains(kept), "{kept}:\n{provider}");
+        let entry = entry_code(&pairs);
+        assert!(entry.contains("p()"), "{entry}");
+        assert!(!entry.contains("require("), "{entry}");
     }
 }

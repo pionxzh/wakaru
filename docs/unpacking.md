@@ -167,7 +167,15 @@ attempted in order — first match wins:
    the source made, in the entry, split modules, and factory bodies alike.
    It stays, with every call, when one use is not a direct call or one call
    sits in a function that mentions a local `require`
-   (`unpacker/esbuild/dynamic_require.rs`). Bindings that stay in the synthetic entry (a
+   (`unpacker/esbuild/dynamic_require.rs`). A restored call that ran
+   through the host's `require` where the host has none threw `Dynamic
+   require of "x" is not supported`; the output calls `require` directly.
+   A factory body whose only use of the global `require` is such calls with
+   a string specifier that is not a path (`require("lib")`, not
+   `require("./x")`, `require(name)`, or `require.resolve`) still becomes a
+   plain CommonJS module above: its own `require` resolves a package name
+   as the host's did, and always exists, so the call that could throw in
+   the bundle loads the package. Bindings that stay in the synthetic entry (a
    declaration the last-module boundary search leaves in the remainder, or a
    restored lazy-module namespace object reached through the `import()`
    lowering `then(() => (init_x(), ns_x))`) are exported from `entry.js` and
