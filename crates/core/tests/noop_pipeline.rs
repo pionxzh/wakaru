@@ -193,7 +193,7 @@ async function f() {
 (class {
 })`t`;
 (new a)();
-(new b())?.();
+new b()?.();
 async function f() {
     (await c)`t`;
 }

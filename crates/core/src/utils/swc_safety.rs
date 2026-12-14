@@ -119,21 +119,12 @@ impl VisitMut for LeftHandSideOperandParens {
 ///   (`x++()`, `new ()=>{}()`, `x++`t``), and `++x()` reparses as `++(x())`.
 /// - A tag drops `await` and `yield` (`await a`t`` tags `a`, then awaits) and
 ///   a class (`class {}`t`` at a statement's start is a declaration).
-/// - A call drops an argument-less `new`: `new a()` constructs `a` instead of
-///   calling the constructed value.
-/// - An optional call keeps no `new` callee bare: `new a()?.()` is valid, but
-///   SWC's emitter asserts against printing it.
 fn parenthesize_left_hand_side_operand(expression: &mut Box<Expr>, position: LeftHandSidePosition) {
-    use LeftHandSidePosition::{Callee, OptionalCallee, Tag};
+    use LeftHandSidePosition::Tag;
 
     let needs_parens = match expression.as_ref() {
         Expr::Update(_) | Expr::Arrow(_) => true,
         Expr::Await(_) | Expr::Yield(_) | Expr::Class(_) => position == Tag,
-        Expr::New(new) => match position {
-            Callee => new.args.is_none(),
-            OptionalCallee => true,
-            _ => false,
-        },
         _ => false,
     };
     if needs_parens {
@@ -391,13 +382,14 @@ keep([f((y++)())]);
         assert_fixed_output("(new a())();", false, "new a()();");
     }
 
-    // `new a()?.()` is valid, but SWC's emitter asserts that an optional
-    // call's callee is not a `new` expression, so the parentheses stay.
+    // SWC's fixer and emitter used to drop or mishandle a `new` callee of a
+    // call or optional call. Fixed upstream in swc_core 86; these cases guard
+    // against a regression. https://github.com/swc-project/swc/pull/12812
     #[test]
-    fn fixer_keeps_new_parens_in_optional_call_callee() {
+    fn fixer_keeps_new_optional_call_callee_valid() {
         for strip_parens in [false, true] {
             assert_fixed_output("(new a)?.();", strip_parens, "(new a)?.();");
-            assert_fixed_output("(new a())?.();", strip_parens, "(new a())?.();");
+            assert_fixed_output("(new a())?.();", strip_parens, "new a()?.();");
         }
     }
 
