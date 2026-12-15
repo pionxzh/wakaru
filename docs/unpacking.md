@@ -161,10 +161,12 @@ attempted in order — first match wins:
    `require` there) or is such a declaration. Unpack decides each
    declaration on the bundle, with its own proof of `__toESM`, wherever the
    helper's declaration ends up; a `__toESM` helper nothing calls any more
-   is dropped. The declaration qualifies when no statement before it is a hoisting barrier
-   or may discard the result of a call through a top-level binding (unpack
-   may turn that binding into an import, and a discarded call into an
-   import is a barrier). Node's module cache runs each module once, at its
+   is dropped. The declaration qualifies when no statement before it is a
+   hoisting barrier or calls through a top-level binding, other than a
+   function the bundle declares at top level (`init()`) and esbuild's
+   `__export` (unpack may turn the binding into an import, and a discarded
+   call into an import is a barrier). A call of a `__toESM` binding or a
+   method of a top-level object stops it. Node's module cache runs each module once, at its
    first `require`, and returns the same `module.exports` to every later
    one, as the factory's cache does. A factory may be imported by several
    ES modules and required by several CommonJS ones. A factory on a cycle

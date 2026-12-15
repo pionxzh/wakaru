@@ -188,17 +188,33 @@ pub(crate) fn esbuild_to_esm_helpers(
     GetterHelpers::collect(module, &uses, unresolved_mark).to_esm
 }
 
-/// [`esbuild_to_esm_helpers`], with the bindings only the module's proven
-/// getter helpers use (esbuild `__copyProps`, `__hasOwnProp`, and the
-/// `Object` method aliases they read). A declaration of either set has no
-/// effect when it runs: a function, or a read of an `Object` member.
-pub(crate) fn esbuild_to_esm_helpers_with_dependencies(
+/// The esbuild helpers among `module`'s top-level declarations that an
+/// import of a bundled CommonJS module involves, proven as
+/// [`lower_export_getter_helpers`] proves them.
+pub(crate) struct EsbuildImportHelpers {
+    /// `__toESM` ([`esbuild_to_esm_helpers`]).
+    pub(crate) to_esm: HashSet<BindingKey>,
+    /// The bindings only the proven getter helpers use (esbuild
+    /// `__copyProps`, `__hasOwnProp`, and the `Object` method aliases they
+    /// read). Their declarations have no effect when they run: a function,
+    /// or a read of an `Object` member.
+    pub(crate) dependencies: HashSet<BindingKey>,
+    /// The getter-map helpers, esbuild `__export(target, { name: () => x })`:
+    /// a call defines one getter on `target` per entry and calls nothing.
+    pub(crate) getter_maps: HashSet<BindingKey>,
+}
+
+pub(crate) fn esbuild_import_helpers(
     module: &Module,
     unresolved_mark: Mark,
-) -> (HashSet<BindingKey>, HashSet<BindingKey>) {
+) -> EsbuildImportHelpers {
     let uses = BindingUseIndex::collect(module);
     let helpers = GetterHelpers::collect(module, &uses, unresolved_mark);
-    (helpers.to_esm, helpers.dependencies)
+    EsbuildImportHelpers {
+        to_esm: helpers.to_esm,
+        dependencies: helpers.dependencies,
+        getter_maps: helpers.getter_maps.into_keys().collect(),
+    }
 }
 
 /// A top-level statement shaped like a helper call: `f(exports, { ... })`,

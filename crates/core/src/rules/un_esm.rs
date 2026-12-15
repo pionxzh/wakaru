@@ -60,8 +60,8 @@ mod whole_value_assignments;
 mod whole_value_members;
 use export_getters::has_webpack_export_definitions;
 pub(crate) use export_getters::{
-    esbuild_to_esm_helpers, esbuild_to_esm_helpers_with_dependencies, lower_export_getter_helpers,
-    lower_webpack_export_definitions, lowers_to_commonjs_namespace,
+    esbuild_import_helpers, esbuild_to_esm_helpers, lower_export_getter_helpers,
+    lower_webpack_export_definitions, lowers_to_commonjs_namespace, EsbuildImportHelpers,
 };
 use export_star::rewrite_commonjs_export_stars;
 pub(crate) use harmony_requires::is_webpack_harmony_module;

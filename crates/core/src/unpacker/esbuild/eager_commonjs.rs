@@ -57,18 +57,21 @@
 //! A top-level declaration becomes an import only when that is certain: the
 //! wrapper is esbuild's one-argument `__toESM` (the `isNodeMode` form keeps
 //! its call), the declarator's binding has one declaration and is never
-//! written, and no statement before it is a hoisting barrier, as `UnEsm`
-//! would count one in the emitted module ([`Hoisting`]). The declarator may
-//! share its declaration with others, as when a minifier merges
-//! neighbouring declarations (`var a = 1, import_dep =
+//! written, and no statement before it is a hoisting barrier or calls code
+//! that may observe the module running early ([`Hoisting`]). The
+//! declarator may share its declaration with others, as when a minifier
+//! merges neighbouring declarations (`var a = 1, import_dep =
 //! __toESM(require_dep()), b = f(import_dep)`): the rules before UnEsm split
 //! it into one declaration per declarator, so each declarator before it
 //! counts as a statement before it. Whichever module the declaration lands
 //! in, what precedes it there is imports, statements that preceded it in
 //! the bundle, in bundle order, and declarations unpack synthesizes (a
 //! demoted factory, a namespace object and its `Object.defineProperty`
-//! calls), so each bundle statement before it must be no barrier in the
-//! bundle and unable to become one ([`first_unproven_position`]).
+//! calls), so the bundle statements before it decide. A call of a function
+//! the bundle declares at top level, or of esbuild's `__export`, is no
+//! barrier, even when unpack moves the function into another module
+//! ([`HoistableCallees`]); a call through any other top-level binding is
+//! one ([`first_unproven_position`]).
 //!
 //! A factory ran in the bundle's strict mode, and a module is sloppy unless
 //! its prologue says otherwise: an emitted module starts with `"use
@@ -135,7 +138,9 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::collections::{HashMap, HashSet};
 use crate::rules::helper_matcher::removable_without_remaining_refs;
-use crate::rules::{esbuild_to_esm_helpers_with_dependencies, first_hoisting_barrier_declarator};
+use crate::rules::{
+    esbuild_import_helpers, first_hoisting_barrier_declarator, EsbuildImportHelpers,
+};
 use crate::unpacker::{
     has_use_strict_directive, stmts_have_function_level_return,
     stmts_have_function_level_special_bindings, use_strict_directive, BindingId,
@@ -257,10 +262,10 @@ pub(super) fn plan_eager_commonjs(
     // span. Positions are `(item, declarator)`: the rules before UnEsm split
     // a declaration into one per declarator, so a declarator before the call
     // in the same declaration is a statement before it there.
-    let hoisting = Hoisting::of(analysis_module, unresolved_mark);
-    let (to_esm, to_esm_dependencies) =
-        esbuild_to_esm_helpers_with_dependencies(analysis_module, unresolved_mark);
+    let helpers = esbuild_import_helpers(analysis_module, unresolved_mark);
     let uses = BindingUseIndex::collect(analysis_module);
+    let hoisting = Hoisting::of(analysis_module, unresolved_mark, &helpers, &uses);
+    let (to_esm, to_esm_dependencies) = (helpers.to_esm, helpers.dependencies);
     let lowered: HashSet<(u32, u32)> = candidates
         .iter()
         .filter(|candidate| {
@@ -791,24 +796,35 @@ fn ident_callee(call: &CallExpr) -> Option<&Ident> {
 /// module, so the statements of the bundle before the declaration must not
 /// observe the module it imports running early.
 struct Hoisting {
-    /// The first hoisting barrier in the bundle: a write of a global, a
-    /// require that stays a call, or a discarded call into a binding a
-    /// `__toESM` declaration holds ([`first_hoisting_barrier_declarator`]).
+    /// The first hoisting barrier in the bundle as `UnEsm` reads one: a
+    /// write of a global, a require that stays a call, or a discarded call
+    /// through a binding of an import of the bundle
+    /// ([`first_hoisting_barrier_declarator`]).
     first_barrier: Option<(usize, usize)>,
-    /// The first statement that could become one in the module unpack
-    /// emits ([`first_unproven_position`]).
+    /// The first statement that calls code which may observe the import's
+    /// module ([`first_unproven_position`]).
     first_unproven: Option<(usize, usize)>,
 }
 
 impl Hoisting {
-    fn of(analysis_module: &Module, unresolved_mark: Mark) -> Self {
+    fn of(
+        analysis_module: &Module,
+        unresolved_mark: Mark,
+        helpers: &EsbuildImportHelpers,
+        uses: &BindingUseIndex,
+    ) -> Self {
+        let callees = HoistableCallees::of(&analysis_module.body, helpers, uses);
         Self {
             first_barrier: first_hoisting_barrier_declarator(
                 analysis_module,
                 unresolved_mark,
                 false,
             ),
-            first_unproven: first_unproven_position(&analysis_module.body, unresolved_mark),
+            first_unproven: first_unproven_position(
+                &analysis_module.body,
+                unresolved_mark,
+                &callees,
+            ),
         }
     }
 
@@ -821,38 +837,102 @@ impl Hoisting {
     }
 }
 
-/// The `(item, declarator)` position of the first statement that could be a
-/// hoisting barrier in the module unpack emits, placed before a planned
-/// declaration, with each variable declaration read per declarator.
+/// The top-level bindings a statement before an import may call:
 ///
-/// A barrier counts as UnEsm would count one in the emitted module after
-/// the earlier rules ran, not in the bundle. A statement keeps its text there, but a top-level
-/// binding it calls through may have become an import, which UnEsm counts as
-/// a required binding: `setup();` or `helper.run();` then is a discarded
-/// call into a required module. The earlier rules also split sequences into
-/// statements, so a call in any element of a sequence but the last
-/// (`var value = (setup(), 1)`) can become a discarded call. They split a
-/// declaration into one per declarator too, so each declarator stands
-/// alone. The other barriers, a global write and a require that stays a
-/// call, read the same in both, since a top-level binding of the bundle is
-/// local or imported in every emitted module, never global.
+/// - a getter-map helper proven by its body (esbuild's `__export(ns, {
+///   name: () => x })`): it defines getters on a namespace object and calls
+///   nothing;
+/// - a function the bundle declares at top level, by a function
+///   declaration or a declarator initialized with a function or an arrow,
+///   declared once and never written: `init()`, `register("x", f)`.
 ///
-/// So this accepts function and class declarations (never barriers),
-/// imports and export lists, declarators that call no top-level binding in a
-/// sequence prefix, and other statements that call no top-level binding at
-/// all outside nested functions and classes: `(function () { … })()` and
-/// `Object.freeze(value)` pass.
-fn first_unproven_position(body: &[ModuleItem], unresolved_mark: Mark) -> Option<(usize, usize)> {
-    body.iter()
-        .enumerate()
-        .find_map(|(index, item)| Some((index, unproven_declarator(item, unresolved_mark)?)))
+/// A call of such a function hoists past as a call of a local helper does
+/// (`import_hoisting_eagerness`): esbuild writes `__toESM(require_x())`
+/// for an `import` of the source, which ESM ran before that call when both
+/// sat in one source module. Unpack may move the function into another
+/// emitted module; the call then goes through an import, and the
+/// assumption covers it the same way.
+struct HoistableCallees(HashSet<BindingId>);
+
+impl HoistableCallees {
+    fn of(body: &[ModuleItem], helpers: &EsbuildImportHelpers, uses: &BindingUseIndex) -> Self {
+        let mut callees: HashSet<BindingId> = helpers.getter_maps.iter().cloned().collect();
+        for item in body {
+            let decl = match item {
+                ModuleItem::Stmt(Stmt::Decl(decl))
+                | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { decl, .. })) => decl,
+                _ => continue,
+            };
+            match decl {
+                Decl::Fn(function) => {
+                    callees.insert(binding_of(&function.ident));
+                }
+                Decl::Var(var) => callees.extend(var.decls.iter().filter_map(|declarator| {
+                    let Pat::Ident(binding) = &declarator.name else {
+                        return None;
+                    };
+                    matches!(
+                        declarator.init.as_deref().map(strip_parens),
+                        Some(Expr::Fn(_) | Expr::Arrow(_))
+                    )
+                    .then(|| binding_of(&binding.id))
+                })),
+                _ => {}
+            }
+        }
+        callees.retain(|binding| {
+            uses.has_single_declaration(binding) && !uses.has_direct_write(binding)
+        });
+        Self(callees)
+    }
+
+    /// Whether `callee` is one of the bindings, called directly.
+    fn admits(&self, callee: &Expr) -> bool {
+        matches!(strip_parens(callee), Expr::Ident(ident) if self.0.contains(&binding_of(ident)))
+    }
+}
+
+/// The `(item, declarator)` position of the first statement that could
+/// observe a module imported after it run early, with each variable
+/// declaration read per declarator.
+///
+/// The barriers `UnEsm` finds are [`Hoisting::first_barrier`]. Besides
+/// them, a statement that calls through a top-level binding may run code
+/// that reads what the import's module sets up, or sets up what it reads:
+/// a call through a `__toESM` binding (`import_x.default.extend(plugin)`)
+/// or another required one, a method of a top-level object
+/// (`registry.add(f)`, `list.push(f)`, whatever the object), or any
+/// callee but a [`HoistableCallees`] binding called directly. The rules
+/// before UnEsm split sequences into statements, so a call in any element
+/// of a sequence but the last (`var value = (setup(), 1)`) counts as a
+/// statement's call, and they split a declaration into one per declarator,
+/// so each declarator stands alone.
+///
+/// So this accepts function and class declarations, imports and export
+/// lists, declarators that make no such call in a sequence prefix, and
+/// other statements that make none outside nested functions and classes:
+/// `(function () { … })()`, `Object.freeze(value)`, `__export(ns, { … })`,
+/// and `init()` pass.
+fn first_unproven_position(
+    body: &[ModuleItem],
+    unresolved_mark: Mark,
+    callees: &HoistableCallees,
+) -> Option<(usize, usize)> {
+    body.iter().enumerate().find_map(|(index, item)| {
+        Some((index, unproven_declarator(item, unresolved_mark, callees)?))
+    })
 }
 
 /// The first declarator of a variable declaration `item`, or 0 for any other
 /// statement, that [`first_unproven_position`] does not accept.
-fn unproven_declarator(item: &ModuleItem, unresolved_mark: Mark) -> Option<usize> {
+fn unproven_declarator(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+    callees: &HoistableCallees,
+) -> Option<usize> {
     let mut calls = TopLevelCalls {
         unresolved_mark,
+        callees,
         every_call: true,
         found: false,
     };
@@ -878,15 +958,17 @@ fn unproven_declarator(item: &ModuleItem, unresolved_mark: Mark) -> Option<usize
     calls.found.then_some(0)
 }
 
-/// Finds a call through a top-level binding that runs at module evaluation:
-/// any call with `every_call`, else one in a sequence prefix.
-struct TopLevelCalls {
+/// Finds a call through a top-level binding, other than one of `callees`
+/// called directly, that runs at module evaluation: any call with
+/// `every_call`, else one in a sequence prefix.
+struct TopLevelCalls<'a> {
     unresolved_mark: Mark,
+    callees: &'a HoistableCallees,
     every_call: bool,
     found: bool,
 }
 
-impl Visit for TopLevelCalls {
+impl Visit for TopLevelCalls<'_> {
     fn visit_function(&mut self, _: &Function) {}
 
     fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
@@ -909,12 +991,14 @@ impl Visit for TopLevelCalls {
     fn visit_call_expr(&mut self, call: &CallExpr) {
         if self.every_call {
             if let Callee::Expr(callee) = &call.callee {
-                let mut names = TopLevelNames {
-                    unresolved_mark: self.unresolved_mark,
-                    found: false,
-                };
-                callee.visit_with(&mut names);
-                self.found |= names.found;
+                if !self.callees.admits(callee) {
+                    let mut names = TopLevelNames {
+                        unresolved_mark: self.unresolved_mark,
+                        found: false,
+                    };
+                    callee.visit_with(&mut names);
+                    self.found |= names.found;
+                }
             }
         }
         call.visit_children_with(self);
@@ -1453,5 +1537,65 @@ mod tests {
         assert!(!strict("var a = 1;"));
         // A string after the prologue is no directive.
         assert!(!strict("var a = 1; 'use strict';"));
+    }
+
+    /// The first statement of `source`'s tail, after the declarations
+    /// `PRELUDE` gives, that [`first_unproven_position`] does not accept.
+    fn first_unproven(source: &str) -> Option<(usize, usize)> {
+        const PRELUDE: &str = r#"var __defProp = Object.defineProperty;
+var __export = (target, all) => { for (var name in all) __defProp(target, name, { get: all[name], enumerable: true }); };
+function init() {}
+var register = (name) => name;
+var later = () => 1; later = () => 2;
+var registry = { items: [], add(item) { this.items.push(item); } };
+var lib = make();
+var ns = {};
+"#;
+        let prelude = 9;
+        swc_core::common::GLOBALS.set(&Default::default(), || {
+            let mut module = crate::driver::io::parse_js(
+                &format!("{PRELUDE}{source}"),
+                "bundle.js",
+                Lrc::new(SourceMap::default()),
+            )
+            .expect("the source parses");
+            let unresolved_mark = Mark::new();
+            module.visit_mut_with(&mut swc_core::ecma::transforms::base::resolver(
+                unresolved_mark,
+                Mark::new(),
+                false,
+            ));
+            let helpers = esbuild_import_helpers(&module, unresolved_mark);
+            let uses = BindingUseIndex::collect(&module);
+            let callees = HoistableCallees::of(&module.body, &helpers, &uses);
+            first_unproven_position(&module.body, unresolved_mark, &callees)
+                .map(|(index, declarator)| (index - prelude, declarator))
+        })
+    }
+
+    #[test]
+    fn calls_of_bundle_functions_and_export_helpers_may_precede_an_import() {
+        assert_eq!(
+            first_unproven("init(); register('x'); var a = (init(), 1);"),
+            None
+        );
+        assert_eq!(first_unproven("__export(ns, { a: () => a });"), None);
+        assert_eq!(first_unproven("Object.freeze(ns);"), None);
+    }
+
+    #[test]
+    fn calls_through_other_top_level_bindings_may_not_precede_an_import() {
+        // `lib` holds a call's result, as a `__toESM` binding does.
+        assert_eq!(
+            first_unproven("init(); lib.default.extend(1);"),
+            Some((1, 0))
+        );
+        assert_eq!(first_unproven("registry.add(1);"), Some((0, 0)));
+        assert_eq!(first_unproven("registry.items.push(1);"), Some((0, 0)));
+        // A function written after its declaration may be anything.
+        assert_eq!(first_unproven("later();"), Some((0, 0)));
+        // Only a direct call: `init.call()` reads a member of it.
+        assert_eq!(first_unproven("init.call(null);"), Some((0, 0)));
+        assert_eq!(first_unproven("var a = 1, b = (lib(), 2);"), Some((0, 1)));
     }
 }

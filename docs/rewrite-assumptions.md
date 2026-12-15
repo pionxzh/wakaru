@@ -1283,6 +1283,28 @@ runtime calls made: `require.d` getters become `Object.defineProperty(exports,
 `cjs-module-lexer` finds the name for an ES module importer, and
 `require.r(exports)` becomes the `__esModule` definition.
 
+The esbuild unpacker extends the local-helper case to the `__toESM`
+declarations it turns into imports (`unpacker/esbuild/eager_commonjs.rs`).
+It decides on the bundle, where unpack has not yet split the code into
+modules. Before such a declaration, a top-level call of a function the
+bundle declares at top level (`init()`, `register("x", f)`) is no
+barrier, even when unpack moves the function into another module and the
+call then goes through an import. Neither is a call of esbuild's
+`__export(ns, { … })`, proven by its body to define getters on `ns` and
+call nothing. The reason: esbuild writes `__toESM(require_x())` for an
+`import` statement of the source and puts it first in that source
+module's code, so in a source module that both imports `x` and calls the
+function, ESM already ran `x` before the call. That call is a local
+helper's call, which this assumption accepts. The rest stay barriers
+there: a call through a `__toESM` binding (`import_x.default.extend(p)`)
+or any other binding that holds a required or imported value, a method
+call on a top-level object (`registry.add(f)`, `list.push(f)`), a call of
+any other callee that is a top-level binding, and the barriers above. The
+risk this adds is a call from an earlier source module: the bundle runs
+`init()` and then `x`, and the output runs `x` first. When `init` writes
+state that `x` reads while it loads, or `x` writes state that `init`
+reads, the output sees the other order.
+
 Affects: `UnEsm` require conversion before the first barrier (including
 whole-chain recovery of `exports.a = exports.b = require("x")`),
 every fact-consuming recovery that imports a proven provider, the esbuild
