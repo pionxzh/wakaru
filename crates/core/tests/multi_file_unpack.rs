@@ -5591,6 +5591,96 @@ fn a_wildcard_of_a_marked_whole_value_provider_keeps_its_namespace_import() {
     assert!(!consumer.contains("import lib from"), "{consumer}");
 }
 
+const NAMED_EXPORTS_PROVIDER: &str = r#"      exports.tag = "provider";
+      exports.describe = function(x) { return x + " via " + exports.tag; };"#;
+
+#[test]
+fn a_wildcard_default_of_a_named_exports_provider_reads_its_namespace() {
+    // The helper's copy had `default` set to the `exports` object, which
+    // became the provider's named exports: `lib.default` is the namespace.
+    let source = wildcard_consumer_bundle(
+        NAMED_EXPORTS_PROVIDER,
+        r#"return lib.default.describe("x") + " " + lib.default.tag + " " + lib.tag;"#,
+    );
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        let provider = module_named(&output.modules, "module-200.js");
+        assert!(provider.contains("export const tag"), "{provider}");
+        let consumer = module_named(&output.modules, "module-400.js");
+        assert!(!consumer.contains(".default"), "{consumer}");
+        assert!(!consumer.contains("import lib from"), "{consumer}");
+        assert!(consumer.contains("describe(\"x\")"), "{consumer}");
+    }
+}
+
+#[test]
+fn a_wildcard_default_of_a_named_exports_provider_passed_on_reads_its_namespace() {
+    let source = wildcard_consumer_bundle(
+        NAMED_EXPORTS_PROVIDER,
+        r#"return Object.keys(lib.default).join(",");"#,
+    );
+    let output = unpack_one(&source, false);
+    assert_valid_module_graph(&output.modules);
+    let consumer = module_named(&output.modules, "module-400.js");
+    assert!(
+        consumer.contains("import * as lib from \"./module-200.js\""),
+        "{consumer}"
+    );
+    assert!(consumer.contains("Object.keys(lib)"), "{consumer}");
+    assert!(!consumer.contains(".default"), "{consumer}");
+}
+
+#[test]
+fn a_wildcard_default_written_through_keeps_its_provider_commonjs() {
+    // A write through the copy's `default` lands on the `exports` object,
+    // which no ES module has: the provider stays CommonJS, and the
+    // consumer's reads stay as they were.
+    let source = wildcard_consumer_bundle(
+        NAMED_EXPORTS_PROVIDER,
+        r#"lib.default.extra = 1; return lib.tag;"#,
+    );
+    let output = unpack_one(&source, false);
+    assert_valid_module_graph(&output.modules);
+    let provider = module_named(&output.modules, "module-200.js");
+    assert!(provider.contains("exports.tag ="), "{provider}");
+    assert!(!provider.contains("export const"), "{provider}");
+    let consumer = module_named(&output.modules, "module-400.js");
+    assert!(consumer.contains("lib.default.extra"), "{consumer}");
+}
+
+#[test]
+fn a_wildcard_default_written_through_on_a_marked_provider_converts_it() {
+    // A marked provider's `default` is its own export, an object the
+    // write may change from outside an ES module too.
+    let source = wildcard_consumer_bundle(
+        r#"      Object.defineProperty(exports, "__esModule", { value: true });
+      exports.default = { tag: "provider" };
+      exports.extra = 1;"#,
+        r#"lib.default.flag = 1; return lib.default.tag + lib.extra;"#,
+    );
+    let output = unpack_one(&source, false);
+    assert_valid_module_graph(&output.modules);
+    let provider = module_named(&output.modules, "module-200.js");
+    assert!(provider.contains("export default"), "{provider}");
+}
+
+#[test]
+fn a_wildcard_copy_of_a_named_exports_provider_used_whole_reads_its_namespace() {
+    // `Object.keys(lib)` sees the namespace in place of the copy, as for
+    // any namespace import; `lib.default` still becomes the namespace.
+    let source = wildcard_consumer_bundle(
+        NAMED_EXPORTS_PROVIDER,
+        r#"return Object.keys(lib).join(",") + " " + lib.default.tag;"#,
+    );
+    let output = unpack_one(&source, false);
+    assert_valid_module_graph(&output.modules);
+    let consumer = module_named(&output.modules, "module-400.js");
+    assert!(consumer.contains("Object.keys(lib)"), "{consumer}");
+    assert!(consumer.contains("lib.tag"), "{consumer}");
+    assert!(!consumer.contains(".default"), "{consumer}");
+}
+
 const ESBUILD_ASYNC_HELPER: &str = r#"var __async = (__this, __arguments, generator) => {
   return new Promise((resolve, reject) => {
     var fulfilled = (value) => {

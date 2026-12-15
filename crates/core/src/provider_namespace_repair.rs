@@ -37,6 +37,9 @@
 //! known. When the provider turns out to export only the default `v` of its
 //! `module.exports = v`, that namespace holds only `default`, while the
 //! consumer read `v`'s members on it. A default import reads them again.
+//! When the provider's `exports` object becomes its named exports instead,
+//! the consumer's `.default` meant that object, which the namespace now
+//! stands for.
 
 use crate::collections::HashSet;
 
@@ -313,7 +316,8 @@ pub(crate) fn run_relative_namespace_repair(
 
 /// Turn the namespace imports the wildcard interop rule made of a provider
 /// whose one export is the default `v` of its `module.exports = v` into
-/// default imports.
+/// default imports, and read `.default` of one whose `exports` object
+/// became its named exports as the namespace.
 ///
 /// `_interopRequireWildcard(require("./p"))` of such a provider returned a
 /// copy of `v`'s own properties with `default` set to `v`. The rule made it
@@ -329,6 +333,20 @@ pub(crate) fn run_relative_namespace_repair(
 /// than `__esModule`, is rewritten. Writes, a computed or optional member,
 /// and any other use keep the namespace import: they observe the copy
 /// itself, whose keys and identity differ from `v`.
+///
+/// For an unmarked provider that never replaced `module.exports`, the
+/// helper's copy had `default` set to the `exports` object, and the
+/// provider's named exports are that object's properties. Its namespace has
+/// no `default` unless the provider wrote `exports.default`, which is a
+/// property of the object, not the object. So `ns.default` becomes `ns`,
+/// the namespace standing for the `exports` object as it does where a
+/// whole `require` of the same provider became a namespace import
+/// (`run_provider_namespace_repair`), and `ns.name` stays. The namespace
+/// has no `default` to read, so the rewrite needs no gate on reads: `ns`
+/// may be used whole too, which observes the namespace in place of the
+/// copy as any other namespace import does. A write through `ns` or
+/// `ns.default` keeps the import as it is (the barrier-0 plan already holds
+/// a provider written that way CommonJS).
 pub(crate) fn run_whole_value_wildcard_repair(
     module: &mut Module,
     module_facts: &ModuleFactsMap,
@@ -347,6 +365,7 @@ pub(crate) fn run_whole_value_wildcard_repair(
         return;
     }
     let mut candidates = HashSet::default();
+    let mut exports_objects = HashSet::default();
     for item in &module.body {
         let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
             continue;
@@ -366,12 +385,25 @@ pub(crate) fn run_whole_value_wildcard_repair(
         let Some(provider) = module_facts.get_from(Some(current_filename), source) else {
             continue;
         };
-        if ProviderInterface::of(provider).value != (RequiredValue::Default { marked: false })
-            || !provider.never_names_es_module
-        {
+        if !provider.never_names_es_module {
             continue;
         }
         let binding = binding_id(&namespace.local);
+        match ProviderInterface::of(provider).value {
+            RequiredValue::Default { marked: false } => {}
+            RequiredValue::ExportsObject => {
+                let mut usage = NeverWrittenThrough {
+                    binding: &binding,
+                    compatible: true,
+                };
+                module.visit_with(&mut usage);
+                if usage.compatible {
+                    exports_objects.insert(binding);
+                }
+                continue;
+            }
+            _ => continue,
+        }
         let mut usage = MemberReadsOnly {
             binding: &binding,
             compatible: true,
@@ -381,13 +413,19 @@ pub(crate) fn run_whole_value_wildcard_repair(
             candidates.insert(binding);
         }
     }
-    if candidates.is_empty() {
+    if candidates.is_empty() && exports_objects.is_empty() {
         return;
     }
 
     module.visit_mut_with(&mut DefaultReadToBinding {
         candidates: &candidates,
     });
+    module.visit_mut_with(&mut DefaultReadToBinding {
+        candidates: &exports_objects,
+    });
+    if candidates.is_empty() {
+        return;
+    }
     for item in &mut module.body {
         let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
             continue;
@@ -489,6 +527,67 @@ impl Visit for MemberReadsOnly<'_> {
         if ident_matches_binding(ident, self.binding) {
             self.compatible = false;
         }
+    }
+}
+
+/// Whether a binding is never written through: not `ns.name = …`,
+/// `ns.default = …`, `ns.default.name = …`, an update or a `delete` of one,
+/// nor an assignment to `ns` itself.
+struct NeverWrittenThrough<'a> {
+    binding: &'a BindingId,
+    compatible: bool,
+}
+
+impl NeverWrittenThrough<'_> {
+    fn is_binding(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Ident(ident) if ident_matches_binding(ident, self.binding))
+    }
+
+    /// `ns` or `ns.default`.
+    fn is_value(&self, expr: &Expr) -> bool {
+        self.is_binding(expr)
+            || matches!(expr, Expr::Member(member) if self.is_binding(&member.obj)
+                && matches!(&member.prop, MemberProp::Ident(property) if property.sym == "default"))
+    }
+
+    /// A member of `ns` or `ns.default`, or one of them.
+    fn is_written(&self, expr: &Expr) -> bool {
+        self.is_value(expr) || matches!(expr, Expr::Member(member) if self.is_value(&member.obj))
+    }
+}
+
+impl Visit for NeverWrittenThrough<'_> {
+    fn visit_assign_target(&mut self, target: &AssignTarget) {
+        let written = match target {
+            AssignTarget::Simple(SimpleAssignTarget::Ident(binding)) => {
+                ident_matches_binding(&binding.id, self.binding)
+            }
+            AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
+                self.is_written(&Expr::Member(member.clone()))
+            }
+            _ => false,
+        };
+        if written {
+            self.compatible = false;
+            return;
+        }
+        target.visit_children_with(self);
+    }
+
+    fn visit_update_expr(&mut self, update: &UpdateExpr) {
+        if self.is_written(&update.arg) {
+            self.compatible = false;
+            return;
+        }
+        update.visit_children_with(self);
+    }
+
+    fn visit_unary_expr(&mut self, unary: &UnaryExpr) {
+        if unary.op == UnaryOp::Delete && self.is_written(&unary.arg) {
+            self.compatible = false;
+            return;
+        }
+        unary.visit_children_with(self);
     }
 }
 

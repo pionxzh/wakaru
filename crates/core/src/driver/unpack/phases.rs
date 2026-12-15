@@ -1271,6 +1271,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 keeps_whole_value_commonjs: pending.keeps_whole_value,
                 passthrough: pending.passthrough.clone(),
                 exports_from_requires: pending.exports_from_requires.clone(),
+                never_names_es_module: pending.raw.never_names_es_module,
             }),
         }))
     };

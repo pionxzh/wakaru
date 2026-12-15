@@ -6636,6 +6636,171 @@ fn esm_import_of_a_commonjs_module_marked_es_module_reads_its_default() {
     assert!(entry.starts_with("import "), "{entry}");
 }
 
+/// The importer of a planned factory after the provider took its final
+/// form: `(provider code, entry code, the import's line)`. Every output is
+/// valid.
+fn commonjs_importer_outputs(bundle: &str) -> (String, String, String) {
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    assert_eq!(pairs.len(), 2, "{pairs:#?}");
+    let (name, provider) = pairs
+        .iter()
+        .find(|(name, _)| name != "entry.js")
+        .expect("the CommonJS module");
+    let entry = entry_code(&pairs).to_string();
+    let import = entry
+        .lines()
+        .find(|line| line.ends_with(&format!(" from \"./{name}\";")))
+        .unwrap_or_else(|| panic!("no import of {name}: {entry}"))
+        .to_string();
+    (provider.clone(), entry, import)
+}
+
+/// The binding of `import * as ns from …`.
+fn namespace_of(import: &str) -> &str {
+    import
+        .strip_prefix("import * as ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_else(|| panic!("not a namespace import: {import}"))
+}
+
+/// The minified `__toESM` runtime esbuild@0.25 writes before a bundled
+/// CommonJS module: `d` is `__commonJS`, `b` is `__toESM`.
+const MINIFIED_TO_ESM_RUNTIME: &str = r#"var i=Object.create;var t=Object.defineProperty;var l=Object.getOwnPropertyDescriptor;var m=Object.getOwnPropertyNames;var v=Object.getPrototypeOf,c=Object.prototype.hasOwnProperty;var d=(e,r)=>()=>(r||e((r={exports:{}}).exports,r),r.exports);var x=(e,r,u,o)=>{if(r&&typeof r=="object"||typeof r=="function")for(let n of m(r))!c.call(e,n)&&n!==u&&t(e,n,{get:()=>r[n],enumerable:!(o=l(r,n))||o.enumerable});return e};var b=(e,r,u)=>(u=e!=null?i(v(e)):{},x(r||!e||!e.__esModule?t(u,"default",{value:e,enumerable:!0}):u,e));"#;
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
+/// from "./dep.cjs"` and `body`) with the CommonJS `dep.cjs` given as
+/// `factory`, the body of `__commonJS`'s callback.
+fn minified_commonjs_import(factory: &str, body: &str) -> String {
+    format!("{MINIFIED_TO_ESM_RUNTIME}var a=d({factory});var f=b(a());{body}")
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_with_named_exports_reads_its_namespace() {
+    // `dep.cjs`: `exports.value = 41`; `main.js`: `export function run() {
+    // return dep.value + 1 }`. `__toESM` set `default` to the `exports`
+    // object, which became the module's named exports: `dep.value` reads
+    // `value` of the namespace, not of an absent default export.
+    for bundle in [
+        minified_commonjs_import(
+            "p=>{p.value=41}",
+            "function j(){return f.default.value+1}export{j as run};",
+        ),
+        // The same with `--format=iife`.
+        format!(
+            "(()=>{{{}}})();",
+            minified_commonjs_import("p=>{p.value=41}", "function j(){return f.default.value+1}")
+        ),
+    ] {
+        let (provider, entry, import) = commonjs_importer_outputs(&bundle);
+        assert!(provider.contains("export const value = 41"), "{provider}");
+        assert!(!entry.contains(".default"), "{entry}");
+        assert!(import.starts_with("import { value } from"), "{entry}");
+        assert!(entry.contains("return value + 1"), "{entry}");
+    }
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_with_named_exports_passed_on_reads_its_namespace() {
+    // `dep.cjs`: `exports.value = 41; exports.label = "beta"`; `main.js`
+    // passes `dep` to a function and reads `dep.value`. The namespace
+    // stands for the `exports` object, as it does for a whole `require` of
+    // such a module.
+    let bundle = minified_commonjs_import(
+        r#"l=>{l.value=41;l.label="beta"}"#,
+        r#"function k(e){return Object.keys(e).join(",")+":"+e.label}function y(){return k(f.default)+":"+(f.default.value+1)}export{y as run};"#,
+    );
+    let (provider, entry, import) = commonjs_importer_outputs(&bundle);
+    assert!(
+        provider.contains("export const label = \"beta\""),
+        "{provider}"
+    );
+    assert!(!entry.contains(".default"), "{entry}");
+    let ns = namespace_of(&import);
+    assert!(entry.contains(&format!("k({ns})")), "{entry}");
+    assert!(entry.contains(&format!("{ns}.value + 1")), "{entry}");
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_that_stays_commonjs_reads_its_default() {
+    // `dep.cjs` replaces `module.exports` in a branch, so it stays
+    // CommonJS, and a namespace import's `default` is its `module.exports`.
+    let bundle = minified_commonjs_import(
+        r#"(p,u)=>{p.value=41;typeof globalThis.alphaFlag=="string"&&(u.exports={value:0})}"#,
+        "function j(){return f.default.value+1}export{j as run};",
+    );
+    let (provider, entry, import) = commonjs_importer_outputs(&bundle);
+    assert!(provider.contains("exports.value = 41"), "{provider}");
+    assert!(!provider.contains("export "), "{provider}");
+    let ns = namespace_of(&import);
+    assert!(
+        entry.contains(&format!("{ns}.default.value + 1")),
+        "{entry}"
+    );
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_with_a_whole_value_reads_its_default_import() {
+    // `dep.cjs`: `module.exports = { value: 41 }`.
+    let bundle = minified_commonjs_import(
+        "(g,p)=>{p.exports={value:41}}",
+        "function h(){return f.default.value+1}export{h as run};",
+    );
+    let (provider, entry, import) = commonjs_importer_outputs(&bundle);
+    assert!(provider.contains("export default {"), "{provider}");
+    let local = import
+        .strip_prefix("import ")
+        .and_then(|rest| rest.split(" from").next())
+        .expect("a default import");
+    assert!(!local.contains(['{', '*', ',']), "{entry}");
+    assert!(
+        entry.contains(&format!("return {local}.value + 1")),
+        "{entry}"
+    );
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_marked_es_module_keeps_its_default_and_names() {
+    // `dep.cjs` marks itself `__esModule` with `exports.default = { value:
+    // 41 }` and `exports.extra = 1`; `main.js` imports both. `__toESM`
+    // copied the marked module as is, so `dep` is its `default`.
+    let bundle = minified_commonjs_import(
+        "a=>{a.__esModule=!0;a.default={value:41};a.extra=1}",
+        "function j(){return f.default.value+f.extra}export{j as run};",
+    );
+    let (provider, entry, import) = commonjs_importer_outputs(&bundle);
+    assert!(provider.contains("export const extra = 1"), "{provider}");
+    let local = import
+        .strip_prefix("import ")
+        .and_then(|rest| rest.split(", { extra } from").next())
+        .expect("a default and a named import");
+    assert!(!local.contains(['{', '*', ' ']), "{entry}");
+    assert!(entry.contains(&format!("{local}.value + extra")), "{entry}");
+}
+
+#[test]
+fn esm_import_of_a_commonjs_module_written_through_stays_commonjs() {
+    // `main.js` writes `dep.extra = 1` before reading `dep.value`. The
+    // write lands on the `exports` object, which no ES module has, so the
+    // module stays CommonJS and a namespace import's `default` is its
+    // `module.exports`.
+    let bundle = minified_commonjs_import(
+        "p=>{p.value=41}",
+        "function j(){return f.default.extra=1,f.default.value+1}export{j as run};",
+    );
+    let pairs = expect_unpack(&bundle, "bundle.js");
+    let (_, provider) = pairs
+        .iter()
+        .find(|(name, _)| name != "entry.js")
+        .expect("the CommonJS module");
+    assert!(provider.contains("exports.value = 41"), "{provider}");
+    assert!(!provider.contains("export "), "{provider}");
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("import * as "), "{entry}");
+    assert!(entry.contains(".default.extra = 1"), "{entry}");
+    assert!(entry.contains(".default.value + 1"), "{entry}");
+}
+
 #[test]
 fn commonjs_factory_required_inside_a_function_stays_lazy() {
     // esbuild@0.25 `--bundle --format=esm` of `export function run(n) {

@@ -158,6 +158,11 @@ attempted in order — first match wins:
    the bundle, the body is
    emitted as a plain CommonJS module and the call as `require("./x.js")`,
    which `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
+   import reads what the module becomes: `__toESM` counts as a wildcard
+   interop in its require edges, so `import_x.default` becomes the
+   namespace when the module converts to named exports, the default import
+   when it becomes `export default v`, and stays when it stays CommonJS. A
+   write through `import_x.default` keeps an unmarked module CommonJS. The
    declaration may also hold other declarators, as after a minifier merges
    it with its neighbours; a declarator before the call counts as a
    statement before it. The `isNodeMode` form `__toESM(require_x(), 1)`, a

@@ -131,6 +131,9 @@ pub(crate) struct PlanModule<'a> {
     /// read on the AST `UnEsm` will see). The plan holds every later `UnEsm`
     /// run to that ([`InterfacePlan::keeps_commonjs`]).
     pub(crate) keeps_whole_value_commonjs: bool,
+    /// The module never names `__esModule`
+    /// ([`crate::facts::collect_never_names_es_module`]), read on the input.
+    pub(crate) never_names_es_module: bool,
 }
 
 /// The sources `s` of the `require("s")` calls whose value may become the
@@ -767,6 +770,11 @@ impl InterfacePlan {
             .filter(|module| module.exports_whole_value)
             .map(|module| canonical_module_key(module.filename))
             .collect();
+        let unmarked: HashSet<String> = modules
+            .iter()
+            .filter(|module| module.never_names_es_module)
+            .map(|module| canonical_module_key(module.filename))
+            .collect();
         let required_whole_value: HashMap<String, &[Atom]> = modules
             .iter()
             .filter_map(|module| {
@@ -858,7 +866,11 @@ impl InterfacePlan {
             .collect();
         for module in &modules {
             for edge in module.edges.iter() {
-                let Some(uses) = edge.uses.as_ref().filter(|uses| uses.writes()) else {
+                let Some(uses) = edge
+                    .uses
+                    .as_ref()
+                    .filter(|uses| uses.writes() || uses.default_member_write)
+                else {
                     continue;
                 };
                 let Some(provider) = resolve_module_key(
@@ -890,8 +902,17 @@ impl InterfacePlan {
                     if closed.contains(&provider) {
                         continue;
                     }
+                    // A write to a member of an interop helper's `default`
+                    // lands on the value only when the provider is unmarked.
+                    let default_write = uses.default_member_write && unmarked.contains(&provider);
+                    if !uses.writes() && !default_write {
+                        continue;
+                    }
+                    // On a whole-value provider such a write lands on `v`,
+                    // its default export.
                     if !whole_value.contains(&provider)
-                        || !writes_the_value_itself(edge, module.exports_object_writable, uses)
+                        || (uses.writes()
+                            && !writes_the_value_itself(edge, module.exports_object_writable, uses))
                     {
                         kept.insert(provider.clone());
                     }
@@ -1160,6 +1181,7 @@ mod tests {
             required_whole_value: None,
             passthrough: None,
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: Vec::new(),
         }];
         for (name, filename) in providers.iter().zip(&names) {
@@ -1172,10 +1194,58 @@ mod tests {
                 required_whole_value: whole.contains(name).then(Vec::new),
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: Vec::new(),
             });
         }
         InterfacePlan::build(modules)
+    }
+
+    #[test]
+    fn a_write_through_an_interop_default_keeps_an_unmarked_provider() {
+        // An unmarked provider's interop `default` is its `exports` object;
+        // a marked one's is its own `default` export, and a whole-value
+        // one's is the `v` its `export default v` keeps.
+        let consumer = edges(
+            r#"function d(e) { return e && e.__esModule ? e : { default: e }; }
+var p = d(require("./plain.js")); p.default.extra = 1;
+var m = d(require("./marked.js")); m.default.extra = 1;
+var w = d(require("./whole.js")); w.default.extra = 1;"#,
+        );
+        let empty = RequireEdges::default();
+        let provider = |filename, never_names_es_module, whole: bool| PlanModule {
+            filename,
+            edges: &empty,
+            exports_object_writable: true,
+            helpers: None,
+            exports_whole_value: whole,
+            required_whole_value: whole.then(Vec::new),
+            passthrough: None,
+            keeps_whole_value_commonjs: false,
+            never_names_es_module,
+            exports_from_requires: Vec::new(),
+        };
+        let plan = InterfacePlan::build([
+            PlanModule {
+                filename: "src/consumer.js",
+                edges: &consumer,
+                exports_object_writable: true,
+                helpers: None,
+                exports_whole_value: false,
+                required_whole_value: None,
+                passthrough: None,
+                keeps_whole_value_commonjs: false,
+                never_names_es_module: true,
+                exports_from_requires: Vec::new(),
+            },
+            provider("src/plain.js", true, false),
+            provider("src/marked.js", false, false),
+            provider("src/whole.js", true, true),
+        ]);
+        assert!(plan.keeps_commonjs("src/plain.js"));
+        assert!(!plan.keeps_commonjs("src/marked.js"));
+        assert!(!plan.is_written("src/marked.js"));
+        assert!(!plan.keeps_commonjs("src/whole.js"));
     }
 
     #[test]
@@ -1192,6 +1262,7 @@ mod tests {
             required_whole_value: keeps_whole_value_commonjs.then(Vec::new),
             passthrough: None,
             keeps_whole_value_commonjs,
+            never_names_es_module: false,
             exports_from_requires: Vec::new(),
         };
         let plan =
@@ -1330,6 +1401,7 @@ h(require("./other.js"));"#,
                 required_whole_value: None,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: Vec::new(),
             },
             PlanModule {
@@ -1341,6 +1413,7 @@ h(require("./other.js"));"#,
                 required_whole_value: None,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: Vec::new(),
             },
             PlanModule {
@@ -1352,6 +1425,7 @@ h(require("./other.js"));"#,
                 required_whole_value: None,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: Vec::new(),
             },
         ]);
@@ -1624,6 +1698,7 @@ h.patched = true;"#,
                 required_whole_value: None,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: Vec::new(),
             },
             PlanModule {
@@ -1635,6 +1710,7 @@ h.patched = true;"#,
                 required_whole_value: Some(Vec::new()),
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: Vec::new(),
             },
         ]);
@@ -1782,6 +1858,7 @@ h.patched = true;"#,
             required_whole_value,
             passthrough: None,
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: Vec::new(),
         };
         let plan = InterfacePlan::build([
@@ -1811,6 +1888,7 @@ r.flag = 1;"#,
             required_whole_value,
             passthrough: None,
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: Vec::new(),
         };
         let plan = InterfacePlan::build([
@@ -1846,6 +1924,7 @@ module.exports = make();"#,
             required_whole_value: exports_whole_value.then(Vec::new),
             passthrough: None,
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: Vec::new(),
         };
         let plan = InterfacePlan::build([
@@ -1926,6 +2005,7 @@ module.exports = make();"#,
             required_whole_value: None,
             passthrough: None,
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: Vec::new(),
         }];
         for ((_, passthrough, whole), (filename, edges)) in modules.iter().zip(&module_edges) {
@@ -1938,6 +2018,7 @@ module.exports = make();"#,
                 required_whole_value: whole.then(Vec::new),
                 passthrough: passthrough.map(Atom::from),
                 keeps_whole_value_commonjs: false,
+                never_names_es_module: false,
                 exports_from_requires: passthrough
                     .iter()
                     .map(|source| Atom::from(*source))
@@ -2040,6 +2121,7 @@ p.f = 1;"#,
             required_whole_value: None,
             passthrough: None,
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: exports_from_requires
                 .iter()
                 .map(|s| Atom::from(*s))
@@ -2127,6 +2209,7 @@ var w = require("./whole-pass.js").size;"#,
             required_whole_value: whole.then(Vec::new),
             passthrough: passthrough.map(Atom::from),
             keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
             exports_from_requires: passthrough
                 .iter()
                 .map(|source| Atom::from(*source))

@@ -357,6 +357,14 @@ Interop and re-export helpers, read-only builtins (`Object.keys`,
 methods that only read their receiver), and functions that only read the
 parameter do not count. A callee in another module, or one the collector
 cannot identify, does not count either.
+A write to a member of the `default` an interop helper gave the value
+(`var x = interop(require(p)); x.default.name = …`, an update, or a
+`delete`; `RequireUses::default_member_write`) counts on a provider that
+never names `__esModule` (`collect_never_names_es_module`, read on the
+input), whose interop `default` is its `exports` object. On a marked
+provider it writes the provider's own `default` export, and on a
+whole-value provider (below) the `v` of its `export default v`, so it does
+not count there.
 
 One written provider may still become ESM: one whose only export, read on
 the input before any rule, is a single top-level `module.exports = v` (no

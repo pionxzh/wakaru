@@ -145,6 +145,13 @@ pub struct RequireUses {
     pub passed_to_other_module: Vec<ModuleCallee>,
     /// The value is passed to a callee whose effect on it is unknown.
     pub passed_to_unknown: bool,
+    /// A member of the `default` an interop helper gave the value is
+    /// written (`x.default.name = …`, an update, or a `delete`), with `x`
+    /// declared from the helper's call. For a provider that never names
+    /// `__esModule`, that `default` is the required value itself, so the
+    /// write lands on it; for a marked one it lands on the provider's
+    /// `default` export. Not one of [`RequireUses::writes`].
+    pub default_member_write: bool,
 }
 
 impl RequireUses {
@@ -293,6 +300,7 @@ impl RequireEdges {
     /// each call's form, top-level position, and interop.
     pub(crate) fn collect(module: &Module, unresolved_mark: Mark) -> Self {
         let local_helpers = LocalHelperContext::collect_with_mark(module, unresolved_mark);
+        let local_helpers = InteropHelpers::new(module, unresolved_mark, &local_helpers);
         let forms = FormCollector::collect(module, unresolved_mark, &local_helpers);
         let mut collector = EdgeCollector {
             unresolved_mark,
@@ -386,6 +394,7 @@ impl RequireEdges {
         if self.edges.is_empty() {
             return;
         }
+        let local_helpers = &InteropHelpers::new(module, unresolved_mark, local_helpers);
         let keys: HashSet<EdgeKey> = self.edges.iter().map(RequireEdge::key).collect();
         let mut sites = CallSites {
             unresolved_mark,
@@ -393,6 +402,7 @@ impl RequireEdges {
             local_helpers,
             seen: HashMap::default(),
             bindings: HashMap::default(),
+            interop_bindings: HashSet::default(),
         };
         module.visit_with(&mut sites);
         let mut exports_values = ExportsValues {
@@ -411,6 +421,7 @@ impl RequireEdges {
             keys: &keys,
             local_helpers,
             bindings: &sites.bindings,
+            interop_bindings: &sites.interop_bindings,
             exports_values: &exports_values.found,
             sources: &sources,
             uses: HashMap::default(),
@@ -797,6 +808,9 @@ impl fmt::Display for RequireUses {
         if self.passed_to_unknown {
             parts.push("passed to an unknown callee".to_string());
         }
+        if self.default_member_write {
+            parts.push("writes a member of its interop default".to_string());
+        }
         if parts.is_empty() {
             f.write_str("unused")
         } else {
@@ -850,17 +864,71 @@ fn is_require_n(callee: &Expr, unresolved_mark: Mark) -> bool {
             && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "n"))
 }
 
-/// The interop a callee declared in the module (or `require.n`) applies.
-fn declared_interop(callee: &Expr, local_helpers: &LocalHelperContext, mark: Mark) -> Interop {
+/// The interop a callee declared in the module (or `require.n`) applies to
+/// a call with `args` arguments.
+fn declared_interop(callee: &Expr, args: usize, helpers: &InteropHelpers, mark: Mark) -> Interop {
     if is_require_n(callee, mark)
-        || local_helpers.is_helper_callee(callee, TranspilerHelperKind::InteropRequireDefault)
+        || helpers
+            .local
+            .is_helper_callee(callee, TranspilerHelperKind::InteropRequireDefault)
     {
         Interop::Default
-    } else if local_helpers.is_helper_callee(callee, TranspilerHelperKind::InteropRequireWildcard) {
+    } else if helpers
+        .local
+        .is_helper_callee(callee, TranspilerHelperKind::InteropRequireWildcard)
+        || (args == 1
+            && matches!(strip_parens(callee), Expr::Ident(ident)
+                if helpers.esbuild_to_esm.contains(&binding_id(ident))))
+    {
         Interop::Wildcard
     } else {
         Interop::None
     }
+}
+
+/// The interop helpers a module declares: the transpiler helpers, and
+/// esbuild's `__toESM` proven by its body.
+///
+/// esbuild's one-argument `__toESM(mod)` returns a copy of `mod`'s own
+/// properties with `default` set to `mod` unless `mod` is marked
+/// `__esModule`, as a wildcard interop helper does. A marked value comes
+/// back as a copy instead of itself, which every read sees the same. The
+/// `isNodeMode` form `__toESM(mod, 1)` always sets `default` and is no
+/// wildcard interop.
+struct InteropHelpers<'a> {
+    local: &'a LocalHelperContext,
+    esbuild_to_esm: HashSet<BindingId>,
+}
+
+impl<'a> InteropHelpers<'a> {
+    fn new(module: &Module, unresolved_mark: Mark, local: &'a LocalHelperContext) -> Self {
+        // The proof reads the whole module; only a module that wraps a
+        // top-level require in a call can need it.
+        let esbuild_to_esm = if wraps_top_level_require(module, unresolved_mark) {
+            crate::rules::esbuild_to_esm_helpers(module, unresolved_mark)
+        } else {
+            HashSet::default()
+        };
+        Self {
+            local,
+            esbuild_to_esm,
+        }
+    }
+}
+
+/// Some top-level `var x = f(require("src"))` declarator.
+fn wraps_top_level_require(module: &Module, unresolved_mark: Mark) -> bool {
+    module.body.iter().any(|item| {
+        let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
+            return false;
+        };
+        var.decls.iter().any(|declarator| {
+            matches!(declarator.init.as_deref().map(strip_parens), Some(Expr::Call(call))
+            if call.args.first().is_some_and(|arg| {
+                as_require_call(&arg.expr, unresolved_mark).is_some()
+            }))
+        })
+    })
 }
 
 fn static_member_name(prop: &MemberProp) -> Option<Atom> {
@@ -883,7 +951,7 @@ struct FormCollector {
 }
 
 impl FormCollector {
-    fn collect(module: &Module, unresolved_mark: Mark, local_helpers: &LocalHelperContext) -> Self {
+    fn collect(module: &Module, unresolved_mark: Mark, local_helpers: &InteropHelpers) -> Self {
         let mut collector = FormVisitor {
             unresolved_mark,
             local_helpers,
@@ -912,7 +980,7 @@ impl FormCollector {
 
 struct FormVisitor<'a> {
     unresolved_mark: Mark,
-    local_helpers: &'a LocalHelperContext,
+    local_helpers: &'a InteropHelpers<'a>,
     out: FormCollector,
 }
 
@@ -943,6 +1011,7 @@ impl Visit for FormVisitor<'_> {
                             {
                                 let declared = declared_interop(
                                     callee,
+                                    1,
                                     self.local_helpers,
                                     self.unresolved_mark,
                                 );
@@ -1092,7 +1161,7 @@ impl Visit for EdgeCollector<'_> {
 /// the binding of a top-level declarator holding one.
 struct InteropMarks<'a> {
     unresolved_mark: Mark,
-    local_helpers: &'a LocalHelperContext,
+    local_helpers: &'a InteropHelpers<'a>,
     bindings: &'a HashMap<BindingId, usize>,
     calls: &'a HashMap<CallId, usize>,
     /// Each default getter binding, with the edge of the binding it reads.
@@ -1126,7 +1195,12 @@ impl InteropMarks<'_> {
 impl Visit for InteropMarks<'_> {
     fn visit_call_expr(&mut self, call: &CallExpr) {
         if let Callee::Expr(callee) = &call.callee {
-            let interop = declared_interop(callee, self.local_helpers, self.unresolved_mark);
+            let interop = declared_interop(
+                callee,
+                call.args.len(),
+                self.local_helpers,
+                self.unresolved_mark,
+            );
             if interop != Interop::None {
                 for arg in &call.args {
                     if let Some(index) = self.edge_of(&arg.expr) {
@@ -1229,8 +1303,13 @@ impl Visit for GetterReads<'_> {
 
 /// An interop helper declared in the module or inlined at the call site,
 /// or `require.n`.
-fn is_interop_callee(callee: &Expr, local_helpers: &LocalHelperContext, mark: Mark) -> bool {
-    declared_interop(callee, local_helpers, mark) != Interop::None
+fn is_interop_callee(
+    callee: &Expr,
+    args: usize,
+    local_helpers: &InteropHelpers,
+    mark: Mark,
+) -> bool {
+    declared_interop(callee, args, local_helpers, mark) != Interop::None
         || matches!(
             classify_inline_callable(strip_parens(callee)),
             Some(
@@ -1245,7 +1324,7 @@ fn is_interop_callee(callee: &Expr, local_helpers: &LocalHelperContext, mark: Ma
 fn defining_key(
     expr: &Expr,
     keys: &HashSet<EdgeKey>,
-    local_helpers: &LocalHelperContext,
+    local_helpers: &InteropHelpers,
     mark: Mark,
 ) -> Option<EdgeKey> {
     let Expr::Call(call) = strip_parens(expr) else {
@@ -1258,7 +1337,7 @@ fn defining_key(
     let (Callee::Expr(callee), [arg]) = (&call.callee, call.args.as_slice()) else {
         return None;
     };
-    if arg.spread.is_some() || !is_interop_callee(callee, local_helpers, mark) {
+    if arg.spread.is_some() || !is_interop_callee(callee, 1, local_helpers, mark) {
         return None;
     }
     let inner = as_require_call(&arg.expr, mark)?;
@@ -1271,9 +1350,11 @@ fn defining_key(
 struct CallSites<'a> {
     unresolved_mark: Mark,
     keys: &'a HashSet<EdgeKey>,
-    local_helpers: &'a LocalHelperContext,
+    local_helpers: &'a InteropHelpers<'a>,
     seen: HashMap<EdgeKey, usize>,
     bindings: HashMap<BindingId, EdgeKey>,
+    /// The bindings in `bindings` declared from an interop helper's call.
+    interop_bindings: HashSet<BindingId>,
 }
 
 impl CallSites<'_> {
@@ -1307,6 +1388,11 @@ impl Visit for CallSites<'_> {
             };
             if let Some(key) = self.defining_key(init) {
                 self.bindings.insert(binding_id(&binding.id), key);
+                if !matches!(strip_parens(init), Expr::Call(call)
+                    if require_call_source(call, self.unresolved_mark).is_some())
+                {
+                    self.interop_bindings.insert(binding_id(&binding.id));
+                }
             }
         }
         declarator.visit_children_with(self);
@@ -1383,8 +1469,10 @@ impl Visit for ExportsValues<'_> {
 struct UseCollector<'a> {
     unresolved_mark: Mark,
     keys: &'a HashSet<EdgeKey>,
-    local_helpers: &'a LocalHelperContext,
+    local_helpers: &'a InteropHelpers<'a>,
     bindings: &'a HashMap<BindingId, EdgeKey>,
+    /// The bindings in `bindings` declared from an interop helper's call.
+    interop_bindings: &'a HashSet<BindingId>,
     /// The keyed calls whose value may become `module.exports`
     /// ([`ExportsValues`]): a write to a member of `module.exports`, or to
     /// `module.exports` through an `Object` method, writes each of them.
@@ -1416,6 +1504,23 @@ impl UseCollector<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The edge of `x` in `x.default`, with `x` declared from an interop
+    /// helper's call.
+    fn interop_default_of(&self, expr: &Expr) -> Option<EdgeKey> {
+        let Expr::Member(member) = strip_parens(expr) else {
+            return None;
+        };
+        let Expr::Ident(binding) = strip_parens(&member.obj) else {
+            return None;
+        };
+        if static_member_name(&member.prop).is_none_or(|name| name != "default")
+            || !self.interop_bindings.contains(&binding_id(binding))
+        {
+            return None;
+        }
+        self.bindings.get(&binding_id(binding)).copied()
     }
 
     fn uses(&mut self, key: EdgeKey) -> &mut RequireUses {
@@ -1468,6 +1573,10 @@ impl UseCollector<'_> {
     fn member_write(&mut self, member: &MemberExpr) -> bool {
         let keys = self.written_values(&member.obj);
         if keys.is_empty() {
+            // `x.default` stays a read of `x`; the write is recorded on it.
+            if let Some(key) = self.interop_default_of(&member.obj) {
+                self.uses(key).default_member_write = true;
+            }
             return false;
         }
         let name = static_member_name(&member.prop);
@@ -2277,7 +2386,12 @@ impl Visit for UseCollector<'_> {
             self.arguments(callee, &call.args);
             return;
         }
-        if is_interop_callee(callee, self.local_helpers, self.unresolved_mark) {
+        if is_interop_callee(
+            callee,
+            call.args.len(),
+            self.local_helpers,
+            self.unresolved_mark,
+        ) {
             let mut rest = Vec::new();
             for arg in &call.args {
                 match self.value_of(&arg.expr) {
@@ -2631,6 +2745,55 @@ var b = w(require("./b")); var b2 = require("./b");"#,
         assert!(edges.uses_only_wildcard_interop("./a"));
         assert!(!edges.uses_only_wildcard_interop("./b"));
         assert_eq!(only(&edges, "./a").interop, Interop::Wildcard);
+    }
+
+    #[test]
+    fn esbuild_to_esm_of_one_argument_is_a_wildcard_interop() {
+        // `isNodeMode` (`b(require(...), 1)`) always sets `default`: no
+        // wildcard interop.
+        let edges = edges(
+            r#"var i=Object.create;var t=Object.defineProperty;var l=Object.getOwnPropertyDescriptor;var m=Object.getOwnPropertyNames;var v=Object.getPrototypeOf,c=Object.prototype.hasOwnProperty;
+var x=(e,r,u,o)=>{if(r&&typeof r=="object"||typeof r=="function")for(let n of m(r))!c.call(e,n)&&n!==u&&t(e,n,{get:()=>r[n],enumerable:!(o=l(r,n))||o.enumerable});return e};
+var b=(e,r,u)=>(u=e!=null?i(v(e)):{},x(r||!e||!e.__esModule?t(u,"default",{value:e,enumerable:!0}):u,e));
+var f=b(require("./a.js"));
+var g=b(require("./node.js"),1);
+f.default.value;"#,
+        );
+        assert_eq!(only(&edges, "./a.js").interop, Interop::Wildcard);
+        assert!(edges.uses_only_wildcard_interop("./a.js"));
+        assert_eq!(only(&edges, "./node.js").interop, Interop::None);
+    }
+
+    #[test]
+    fn a_write_to_a_member_of_an_interop_default_is_recorded_apart() {
+        let edges = edges(
+            r#"function d(e) { return e && e.__esModule ? e : { default: e }; }
+var a = d(require("./a.js"));
+a.default.extra = 1;
+var b = d(require("./b.js"));
+b.default.count++;
+delete b.default.gone;
+var c = require("./c.js");
+c.default.extra = 1;
+var r = d(require("./r.js"));
+r.default.read;"#,
+        );
+        for source in ["./a.js", "./b.js"] {
+            let uses = only(&edges, source).uses.expect("uses");
+            assert!(
+                uses.default_member_write && !uses.writes(),
+                "{source}: {uses}"
+            );
+        }
+        // `c.default` is a member of the value itself, not an interop's.
+        for source in ["./c.js", "./r.js"] {
+            let uses = only(&edges, source).uses.expect("uses");
+            assert!(!uses.default_member_write, "{source}: {uses}");
+        }
+        assert_eq!(
+            only(&edges, "./a.js").uses.expect("uses").to_string(),
+            "reads default, interop argument, writes a member of its interop default"
+        );
     }
 
     #[test]
