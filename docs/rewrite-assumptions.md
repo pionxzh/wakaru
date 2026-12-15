@@ -1370,6 +1370,88 @@ Level: wherever CommonJS becomes ESM: `standard` and above for single-file
 input (`single_file_esm_consumers`), and every level in unpack mode. This is
 inherent to emitting ESM from CommonJS.
 
+### `bundled_commonjs_module_semantics`
+
+In the bundle, a module's factory runs through the bundler's runtime. Unpack
+emits the factory as a CommonJS module file, which Node's loader runs (and
+which `UnEsm` may then turn into an ES module). The runtimes wakaru
+recognizes differ from Node's loader in two ways a module can observe, and
+wakaru assumes that the input observes neither.
+
+A module that throws while it loads:
+
+- esbuild's `__commonJS` (`(cb, mod) => () => (mod || cb((mod = { exports:
+  {} }).exports, mod), mod.exports)`, the same shape as Bun's and rolldown's
+  `__commonJSMin`) sets `mod` before the factory runs, so a later call
+  returns the partial `mod.exports` and does not run the factory again.
+  webpack 5's `cw` accessor (`body = 0` before `fn.call(mod.exports, mod,
+  mod.exports)`) does the same.
+- webpack's module table writes the cache entry before the factory runs
+  (`var module = cache[id] = { exports: {} }`, webpack 4 `installedModules[
+  moduleId] = { i: moduleId, l: false, exports: {} }`) and keeps it, and so
+  does browser-pack's prelude (`var p = n[i] = { exports: {} }`). With
+  `output.strictModuleExceptionHandling`, webpack deletes the entry on a
+  throw, and webpack 5's `output.strictModuleErrorHandling` keeps the error
+  and throws it again; wakaru does not tell these apart from the default.
+- Metro (`module.hasError = true; module.error = e`, then `if
+  (module.hasError) throw module.error`) and Turbopack (`module.error =
+  error`, then `if (module.error) throw module.error`) throw the same error
+  again on every later require.
+
+Node removes a CommonJS module that throws from its cache, so the next
+`require` runs it again from the start. An ES module that throws keeps the
+error: every later `import` or `require()` of it throws the same error and
+does not run it again. So a module that stays CommonJS behaves like none of
+the runtimes above, and one that becomes ESM behaves like Metro and
+Turbopack. The difference shows only when code catches the throw and then
+loads the module again (`try { require("./x") } catch {}`, then another
+`require("./x")`). A throw nothing catches ends the program either way.
+
+The module object:
+
+| Runtime | Fields |
+| --- | --- |
+| esbuild, Bun, rolldown, webpack 5 `cw`, browser-pack | `exports` |
+| webpack 5 module table | `exports`, and `id` (the bundle's module id) and `loaded` when a module reads them |
+| webpack 4 | `i`, `l`, `exports`; webpack rewrites `module.id` to `module.i` and `module.loaded` to `module.l` |
+| Metro | `exports`, `id` (`hot` in a development build) |
+| Turbopack | `exports`, `error`, `id`, `namespaceObject` (`loaded` in its Node runtime) |
+
+Node's module object has `id` (the file path, `"."` for the entry), `path`,
+`exports`, `filename`, `loaded`, `children`, and `paths`, and inherits
+`require`. `module.exports` and the tests a UMD wrapper makes (`typeof
+module == "object" && module.exports`) read the same in both. Any other
+field reads a different value in the output: `module.id` is a path instead
+of the bundle's id, `module.loaded` and `module.children` exist where the
+bundle had none. Some paths handle such reads before they reach the output:
+esbuild's eager closure keeps a factory a cached callable when it reads any
+field of `module` but `exports` or passes `module` along
+([unpacking.md](unpacking.md#detection-order-and-supported-shapes)),
+css-loader's `module.id` becomes the bundle's id ([fact-system.md](fact-system.md#facts)),
+and webpack 4's module decorator reduces to `module`
+([unpacking.md](unpacking.md#factory-normalization-and-failure-boundaries)).
+Every other read stays and reads Node's field.
+
+Strict mode is no part of this assumption: an emitted module has to run in
+the mode its factory ran in. The esbuild closure and the webpack 5 `cw`
+path give a module a `"use strict"` directive when the bundle code around
+its factory was strict ([unpacking.md](unpacking.md#detection-order-and-supported-shapes),
+[unpacking.md](unpacking.md#webpack-5-concatenated-commonjs-modules)).
+
+Affects: every unpacker that emits a factory as a CommonJS module: webpack 4
+and 5 module tables and chunks, the webpack 5 `cw` path, browserify and
+Cocos Creator, Metro, Turbopack, and esbuild's, Bun's, and rolldown's
+`__commonJS` factories that become plain modules
+(`unpacker/esbuild/eager_commonjs.rs`). A factory that stays a cached
+callable keeps the bundle's semantics.
+
+Level: every level in unpack mode. This is inherent to emitting a bundled
+module as a file of its own.
+
+Residual risk: a program that catches a module's throw while it loads and
+loads the module again, and a module that reads a field of `module` other
+than `exports` that no path above handles.
+
 ### `commonjs_export_mirror_coverage`
 
 Babel, sucrase, and TypeScript (for aliases and reassigned functions) keep an
