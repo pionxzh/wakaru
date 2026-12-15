@@ -6758,6 +6758,117 @@ fn commonjs_import_after_harmless_statements_becomes_an_import() {
     }
 }
 
+/// esbuild@0.25 `--bundle --format=esm --minify` of `import alpha from
+/// "./alpha.cjs"; const helper = function (n) { return String(alpha) + n };
+/// export function run(n) { return helper(n) }`: the minifier merges the
+/// `__toESM` declaration with `helper`, which reads it.
+const MERGED_ESM_IMPORT_OF_COMMONJS: &str = r#"var d=Object.create;var u=Object.defineProperty;var l=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,s=Object.prototype.hasOwnProperty;var h=(n,e)=>()=>(e||n((e={exports:{}}).exports,e),e.exports);var m=(n,e,r,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of w(e))!s.call(n,o)&&o!==r&&u(n,o,{get:()=>e[o],enumerable:!(i=l(e,o))||i.enumerable});return n};var v=(n,e,r)=>(r=n!=null?d(c(n)):{},m(e||!n||!n.__esModule?u(r,"default",{value:n,enumerable:!0}):r,n));var p=h((y,f)=>{var t;typeof window<"u"?t=window:t={};f.exports=t});var a=v(p()),x=function(n){return String(a.default)+n};function S(n){return x(n)}export{S as run};"#;
+
+/// [`MERGED_ESM_IMPORT_OF_COMMONJS`] with `--format=iife`.
+const MERGED_IIFE_IMPORT_OF_COMMONJS: &str = r#"(()=>{var d=Object.create;var u=Object.defineProperty;var l=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,s=Object.prototype.hasOwnProperty;var h=(n,e)=>()=>(e||n((e={exports:{}}).exports,e),e.exports);var m=(n,e,r,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of w(e))!s.call(n,o)&&o!==r&&u(n,o,{get:()=>e[o],enumerable:!(i=l(e,o))||i.enumerable});return n};var v=(n,e,r)=>(r=n!=null?d(c(n)):{},m(e||!n||!n.__esModule?u(r,"default",{value:n,enumerable:!0}):r,n));var p=h((y,f)=>{var t;typeof window<"u"?t=window:t={};f.exports=t});var a=v(p()),x=function(n){return String(a.default)+n};function S(n){return x(n)}})();"#;
+
+#[test]
+fn commonjs_import_merged_with_a_later_declaration_becomes_an_import() {
+    for bundle in [
+        MERGED_ESM_IMPORT_OF_COMMONJS,
+        MERGED_IIFE_IMPORT_OF_COMMONJS,
+    ] {
+        let (provider, entry) = commonjs_import_outputs(bundle);
+        assert!(provider.contains("export default"), "{provider}");
+        assert!(!provider.contains("export function"), "{provider}");
+        for leftover in ["__esModule", "getOwnPropertyNames", "require", ".default"] {
+            assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
+        }
+        assert!(entry.contains(r#"import p from "./p.js""#), "{entry}");
+        assert!(entry.contains("String(p)"), "{entry}");
+    }
+}
+
+#[test]
+fn commonjs_imports_merged_into_one_declaration_become_imports() {
+    // esbuild@0.25 `--bundle --format=esm --minify` of `import alpha from
+    // "./alpha.cjs"; import beta from "./beta.cjs"; const helper = function
+    // (n) { return String(alpha) + beta.value + n }`: both `__toESM` calls
+    // share one declaration with `helper`.
+    let bundle = r#"var w=Object.create;var u=Object.defineProperty;var c=Object.getOwnPropertyDescriptor;var x=Object.getOwnPropertyNames;var h=Object.getPrototypeOf,b=Object.prototype.hasOwnProperty;var p=(e,r)=>()=>(r||e((r={exports:{}}).exports,r),r.exports);var g=(e,r,n,i)=>{if(r&&typeof r=="object"||typeof r=="function")for(let o of x(r))!b.call(e,o)&&o!==n&&u(e,o,{get:()=>r[o],enumerable:!(i=c(r,o))||i.enumerable});return e};var a=(e,r,n)=>(n=e!=null?w(h(e)):{},g(r||!e||!e.__esModule?u(n,"default",{value:e,enumerable:!0}):n,e));var l=p((j,f)=>{var t;typeof window<"u"?t=window:t={};f.exports=t});var m=p((k,d)=>{d.exports={value:2}});var s=a(l()),v=a(m()),y=function(e){return String(s.default)+v.default.value+e};function q(e){return y(e)}export{q as run};"#;
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    assert_eq!(pairs.len(), 3, "{pairs:#?}");
+    for name in ["l.js", "m.js"] {
+        let provider = module_code(&pairs, name);
+        assert!(provider.contains("export default"), "{provider}");
+        assert!(!provider.contains("export function"), "{provider}");
+    }
+    let entry = entry_code(&pairs);
+    assert!(entry.contains(r#"import l from "./l.js""#), "{entry}");
+    assert!(entry.contains(r#"import m from "./m.js""#), "{entry}");
+    for leftover in ["__esModule", "getOwnPropertyNames", "require", ".default"] {
+        assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
+    }
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `import { state } from
+/// "./delta.js"; import alpha from "./alpha.cjs"; const helper = function (n)
+/// { return String(alpha) + n + state.length }`, where `delta.js` is `export
+/// const state = (globalThis.flag = 1, [])`, then terser@5 `--module -c
+/// defaults=false,join_vars=true`, which joins every top-level declaration
+/// up to the first function, runtime helpers and the factory included.
+const JOINED_IMPORT_AFTER_A_GLOBAL_WRITE: &str = r#"var u=Object.create,a=Object.defineProperty,c=Object.getOwnPropertyDescriptor,d=Object.getOwnPropertyNames,g=Object.getPrototypeOf,h=Object.prototype.hasOwnProperty,m=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports),w=(t,e,n,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of d(e))!h.call(t,o)&&o!==n&&a(t,o,{get:()=>e[o],enumerable:!(i=c(e,o))||i.enumerable});return t},x=(t,e,n)=>(n=t!=null?u(g(t)):{},w(e||!t||!t.__esModule?a(n,"default",{value:t,enumerable:!0}):n,t)),p=m((S,l)=>{var r;typeof window<"u"?r=window:r={};l.exports=r}),f=(globalThis.flag=1,[]),s=x(p()),v=function(t){return String(s.default)+t+f.length};function j(t){return v(t)}export{j as run};"#;
+
+#[test]
+fn commonjs_import_joined_with_harmless_declarations_becomes_an_import() {
+    // [`JOINED_IMPORT_AFTER_A_GLOBAL_WRITE`] where `delta.js` is `export
+    // const state = []`: the declarators before the call are the runtime
+    // helpers, the factory, and `[]`.
+    let bundle = r#"var l=Object.create,p=Object.defineProperty,c=Object.getOwnPropertyDescriptor,d=Object.getOwnPropertyNames,m=Object.getPrototypeOf,w=Object.prototype.hasOwnProperty,h=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports),x=(t,e,n,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let r of d(e))!w.call(t,r)&&r!==n&&p(t,r,{get:()=>e[r],enumerable:!(i=c(e,r))||i.enumerable});return t},g=(t,e,n)=>(n=t!=null?l(m(t)):{},x(e||!t||!t.__esModule?p(n,"default",{value:t,enumerable:!0}):n,t)),a=h((b,u)=>{var o;typeof window<"u"?o=window:o={};u.exports=o}),f=[],s=g(a()),v=function(t){return String(s.default)+t+f.length};function k(t){return v(t)}export{k as run};"#;
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    assert_eq!(pairs.len(), 2, "{pairs:#?}");
+    let provider = module_code(&pairs, "a.js");
+    assert!(provider.contains("export default"), "{provider}");
+    assert!(!provider.contains("export function"), "{provider}");
+    let entry = entry_code(&pairs);
+    assert!(entry.contains(r#"import a from "./a.js""#), "{entry}");
+    for leftover in ["__esModule", "getOwnPropertyNames", "require", ".default"] {
+        assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
+    }
+}
+
+#[test]
+fn commonjs_import_joined_after_a_barrier_declarator_stays_lazy() {
+    // The declarator before the call writes a global: an import would run
+    // `alpha.cjs` before that write.
+    let pairs = expect_unpack(JOINED_IMPORT_AFTER_A_GLOBAL_WRITE, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let provider = module_code(&pairs, "p.js");
+    assert!(provider.contains("export function p()"), "{provider}");
+    let entry = entry_code(&pairs);
+    let write = entry.find("globalThis.flag = 1").expect(entry);
+    let call = entry.find("p()").expect(entry);
+    assert!(write < call, "{entry}");
+    assert!(!entry.contains("require("), "{entry}");
+}
+
+#[test]
+fn commonjs_import_joined_after_a_call_in_a_sequence_prefix_stays_lazy() {
+    // esbuild@0.25 `--bundle --format=esm --minify` of `import { state } from
+    // "./delta.js"; import alpha from "./alpha.cjs"`, where `delta.js` is
+    // `import { helper } from "./gamma.js"; export const state = (helper(1),
+    // [])`, then terser@5 `--module -c defaults=false,join_vars=true`. The
+    // declarator before the call becomes `helper(1);` and a declaration, and
+    // `helper` may become an import, which would make that call a barrier.
+    let bundle = r#"var s=Object.create,p=Object.defineProperty,c=Object.getOwnPropertyDescriptor,d=Object.getOwnPropertyNames,h=Object.getPrototypeOf,w=Object.prototype.hasOwnProperty,x=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports),v=(t,e,r,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let n of d(e))!w.call(t,n)&&n!==r&&p(t,n,{get:()=>e[n],enumerable:!(i=c(e,n))||i.enumerable});return t},g=(t,e,r)=>(r=t!=null?s(h(t)):{},v(e||!t||!t.__esModule?p(r,"default",{value:t,enumerable:!0}):r,t)),l=x((q,a)=>{var o;typeof window<"u"?o=window:o={};a.exports=o});function u(t){return t*2}var f=(u(1),[]),m=g(l()),y=function(t){return String(m.default)+t+f.length};function A(t){return y(t)}export{A as run};"#;
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let provider = module_code(&pairs, "l.js");
+    assert!(provider.contains("export function l()"), "{provider}");
+    let entry = entry_code(&pairs);
+    let call = entry.find("u(1)").expect(entry);
+    let factory_call = entry.find("l()").expect(entry);
+    assert!(call < factory_call, "{entry}");
+    assert!(!entry.contains("require("), "{entry}");
+}
+
 #[test]
 fn commonjs_import_after_a_call_into_a_split_module_stays_lazy() {
     // esbuild@0.25 `--bundle --format=esm --minify` of `import { gamma } from

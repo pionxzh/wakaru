@@ -23,14 +23,19 @@
 //!
 //! A factory is planned only when that lowering is certain, since a
 //! `require` left in an ES module throws: the wrapper is esbuild's one-argument
-//! `__toESM` (the `isNodeMode` form keeps its call), the declaration has one
-//! declarator whose binding is never written, and no statement before it is
-//! a hoisting barrier in the emitted module. Whichever module the
-//! declaration lands in, what precedes it there is imports, statements that
-//! preceded it in the bundle, in bundle order, and declarations unpack
-//! synthesizes (a demoted factory, a namespace object and its
-//! `Object.defineProperty` calls), so each bundle statement before it must be
-//! no barrier in the bundle and unable to become one ([`may_become_barrier`]).
+//! `__toESM` (the `isNodeMode` form keeps its call), the declarator's binding
+//! has one declaration and is never written, and no statement before it is
+//! a hoisting barrier in the emitted module. The declarator may share its
+//! declaration with others, as when a minifier merges neighbouring
+//! declarations (`var a = 1, import_dep = __toESM(require_dep()), b =
+//! f(import_dep)`): the rules before UnEsm split it into one declaration per
+//! declarator, so each declarator before it counts as a statement before it.
+//! Whichever module the declaration lands in, what precedes it there is
+//! imports, statements that preceded it in the bundle, in bundle order, and
+//! declarations unpack synthesizes (a demoted factory, a namespace object and
+//! its `Object.defineProperty` calls), so each bundle statement before it
+//! must be no barrier in the bundle and unable to become one
+//! ([`first_unproven_position`]).
 //! The body must also mean the same as a module body: no `return`, `this`,
 //! or `arguments` of the factory function, `module` read only as
 //! `module.exports`, no other binding or global named `exports`, `module`,
@@ -53,13 +58,13 @@ use swc_core::common::{Mark, Spanned, SyntaxContext};
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, AssignPatProp, CallExpr, Callee, Class, Decl, ExportDecl, Expr,
     ExprOrSpread, ExprStmt, Function, Ident, Lit, MemberExpr, MemberProp, Module, ModuleDecl,
-    ModuleItem, Pat, Prop, PropOrSpread, SeqExpr, Stmt, Str,
+    ModuleItem, Pat, Prop, PropOrSpread, SeqExpr, Stmt, Str, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::collections::{HashMap, HashSet};
-use crate::rules::{esbuild_to_esm_helpers, first_hoisting_barrier};
+use crate::rules::{esbuild_to_esm_helpers, first_hoisting_barrier_declarator};
 use crate::unpacker::{
     stmts_have_function_level_return, stmts_have_function_level_special_bindings, BindingId,
 };
@@ -137,12 +142,8 @@ pub(super) fn plan_eager_commonjs(
     let candidates: Vec<Candidate> = body
         .iter()
         .enumerate()
-        .filter_map(|(index, item)| {
-            let candidate = to_esm_call_declaration(item, index)?;
-            commonjs_factories
-                .contains_key(&candidate.factory)
-                .then_some(candidate)
-        })
+        .flat_map(|(index, item)| to_esm_call_declarators(item, index))
+        .filter(|candidate| commonjs_factories.contains_key(&candidate.factory))
         .collect();
     if candidates.is_empty() {
         return EagerCommonJsPlan::default();
@@ -150,10 +151,11 @@ pub(super) fn plan_eager_commonjs(
 
     let mut occurrences = BindingOccurrences::default();
     analysis_module.visit_with(&mut occurrences);
-    let first_barrier = first_hoisting_barrier(analysis_module, unresolved_mark, false);
-    let first_unproven = body
-        .iter()
-        .position(|item| may_become_barrier(item, unresolved_mark));
+    // Positions are `(item, declarator)`: the rules before UnEsm split a
+    // declaration into one per declarator, so a declarator before the call
+    // in the same declaration is a statement before it there.
+    let first_barrier = first_hoisting_barrier_declarator(analysis_module, unresolved_mark, false);
+    let first_unproven = first_unproven_position(body, unresolved_mark);
     let to_esm = esbuild_to_esm_helpers(analysis_module, unresolved_mark);
     let uses = BindingUseIndex::collect(analysis_module);
 
@@ -163,9 +165,9 @@ pub(super) fn plan_eager_commonjs(
         let (factory_item, factory_declarator) = factory.analysis_item_and_declarator();
         // The declaration and the call are the factory's only occurrences.
         if occurrences.count(&candidate.factory) != 2
-            || factory_item >= candidate.item
-            || first_barrier.is_some_and(|barrier| barrier <= candidate.item)
-            || first_unproven.is_some_and(|unproven| unproven < candidate.item)
+            || (factory_item, factory_declarator) >= candidate.position
+            || first_barrier.is_some_and(|barrier| barrier <= candidate.position)
+            || first_unproven.is_some_and(|unproven| unproven < candidate.position)
             || !to_esm.contains(&candidate.helper)
             || !uses.has_single_declaration(&candidate.binding)
             || uses.has_direct_write(&candidate.binding)
@@ -207,21 +209,35 @@ pub(super) fn rewrite_eager_calls(
 }
 
 struct Candidate {
-    item: usize,
+    /// `(item, declarator)` of the declarator in the analysis module.
+    position: (usize, usize),
     binding: BindingId,
     helper: BindingId,
     factory: BindingId,
     call: (u32, u32),
 }
 
-/// `var binding = helper(factory());` as the only declarator.
-fn to_esm_call_declaration(item: &ModuleItem, index: usize) -> Option<Candidate> {
+/// Each `binding = helper(factory())` declarator of a top-level variable
+/// declaration. A minifier merges the declaration with its neighbours
+/// (`var a = 1, b = helper(factory()), c = f(b)`).
+fn to_esm_call_declarators(item: &ModuleItem, index: usize) -> Vec<Candidate> {
     let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
-        return None;
+        return Vec::new();
     };
-    let [declarator] = var.decls.as_slice() else {
-        return None;
-    };
+    var.decls
+        .iter()
+        .enumerate()
+        .filter_map(|(declarator_index, declarator)| {
+            to_esm_call_declarator(declarator, (index, declarator_index))
+        })
+        .collect()
+}
+
+/// `binding = helper(factory())`.
+fn to_esm_call_declarator(
+    declarator: &VarDeclarator,
+    position: (usize, usize),
+) -> Option<Candidate> {
     let Pat::Ident(binding) = &declarator.name else {
         return None;
     };
@@ -240,7 +256,7 @@ fn to_esm_call_declaration(item: &ModuleItem, index: usize) -> Option<Candidate>
         return None;
     }
     Some(Candidate {
-        item: index,
+        position,
         binding: binding_of(&binding.id),
         helper: binding_of(helper),
         factory: binding_of(factory),
@@ -258,8 +274,9 @@ fn ident_callee(call: &CallExpr) -> Option<&Ident> {
     }
 }
 
-/// Whether `item`, placed before a planned declaration, could be a hoisting
-/// barrier in the module unpack emits.
+/// The `(item, declarator)` position of the first statement that could be a
+/// hoisting barrier in the module unpack emits, placed before a planned
+/// declaration, with each variable declaration read per declarator.
 ///
 /// UnEsm finds barriers in the emitted module after the earlier rules ran,
 /// not in the bundle. A statement keeps its text there, but a top-level
@@ -267,17 +284,26 @@ fn ident_callee(call: &CallExpr) -> Option<&Ident> {
 /// a required binding: `setup();` or `helper.run();` then is a discarded
 /// call into a required module. The earlier rules also split sequences into
 /// statements, so a call in any element of a sequence but the last
-/// (`var value = (setup(), 1)`) can become a discarded call. The other
-/// barriers, a global write and a require that stays a call, read the same
-/// in both, since a top-level binding of the bundle is local or imported in
-/// every emitted module, never global.
+/// (`var value = (setup(), 1)`) can become a discarded call. They split a
+/// declaration into one per declarator too, so each declarator stands
+/// alone. The other barriers, a global write and a require that stays a
+/// call, read the same in both, since a top-level binding of the bundle is
+/// local or imported in every emitted module, never global.
 ///
 /// So this accepts function and class declarations (never barriers),
-/// imports and export lists, variable declarations that call no top-level
-/// binding in a sequence prefix, and other statements that call no
-/// top-level binding at all outside nested functions and classes:
-/// `(function () { … })()` and `Object.freeze(value)` pass.
-fn may_become_barrier(item: &ModuleItem, unresolved_mark: Mark) -> bool {
+/// imports and export lists, declarators that call no top-level binding in a
+/// sequence prefix, and other statements that call no top-level binding at
+/// all outside nested functions and classes: `(function () { … })()` and
+/// `Object.freeze(value)` pass.
+fn first_unproven_position(body: &[ModuleItem], unresolved_mark: Mark) -> Option<(usize, usize)> {
+    body.iter()
+        .enumerate()
+        .find_map(|(index, item)| Some((index, unproven_declarator(item, unresolved_mark)?)))
+}
+
+/// The first declarator of a variable declaration `item`, or 0 for any other
+/// statement, that [`first_unproven_position`] does not accept.
+fn unproven_declarator(item: &ModuleItem, unresolved_mark: Mark) -> Option<usize> {
     let mut calls = TopLevelCalls {
         unresolved_mark,
         every_call: true,
@@ -286,20 +312,23 @@ fn may_become_barrier(item: &ModuleItem, unresolved_mark: Mark) -> bool {
     match item {
         ModuleItem::ModuleDecl(
             ModuleDecl::Import(_) | ModuleDecl::ExportNamed(_) | ModuleDecl::ExportAll(_),
-        ) => return false,
+        ) => return None,
         ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { decl, .. }))
         | ModuleItem::Stmt(Stmt::Decl(decl)) => match decl {
-            Decl::Fn(_) | Decl::Class(_) => return false,
+            Decl::Fn(_) | Decl::Class(_) => return None,
             Decl::Var(var) => {
                 calls.every_call = false;
-                var.visit_with(&mut calls);
+                return var.decls.iter().position(|declarator| {
+                    declarator.visit_with(&mut calls);
+                    calls.found
+                });
             }
-            _ => return true,
+            _ => return Some(0),
         },
         ModuleItem::Stmt(stmt) => stmt.visit_with(&mut calls),
-        ModuleItem::ModuleDecl(_) => return true,
+        ModuleItem::ModuleDecl(_) => return Some(0),
     }
-    calls.found
+    calls.found.then_some(0)
 }
 
 /// Finds a call through a top-level binding that runs at module evaluation:

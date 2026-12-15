@@ -158,8 +158,11 @@ attempted in order — first match wins:
    the bundle, the body is
    emitted as a plain CommonJS module and the call as `require("./x.js")`,
    which `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
-   `isNodeMode` form `__toESM(require_x(), 1)`, a call inside a function, and
-   a factory called from more than one place keep the cached callable
+   declaration may also hold other declarators, as after a minifier merges
+   it with its neighbours; a declarator before the call counts as a
+   statement before it. The `isNodeMode` form `__toESM(require_x(), 1)`, a
+   call inside a function, and a factory called from more than one place
+   keep the cached callable
    (`unpacker/esbuild/eager_commonjs.rs` lists every condition). esbuild's
    dynamic-require helper (`var __require = ((x) => typeof require !==
    "undefined" ? require : …)(…)`), proven by the same body check as in

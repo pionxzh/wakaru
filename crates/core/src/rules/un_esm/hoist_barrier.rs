@@ -22,7 +22,7 @@ use swc_core::common::{Mark, SyntaxContext};
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignTarget, CallExpr, Callee, Class, Decl, Expr, Function, Ident,
     ImportSpecifier, Lit, MemberExpr, Module, ModuleDecl, ModuleItem, Pat, Prop, PropOrSpread,
-    SimpleAssignTarget, Stmt, UnaryOp,
+    SimpleAssignTarget, Stmt, UnaryOp, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -71,6 +71,28 @@ pub(crate) fn first_barrier(
     unresolved_mark: Mark,
     harmony: bool,
 ) -> Option<usize> {
+    first_barrier_position(module, unresolved_mark, harmony, false).map(|(index, _)| index)
+}
+
+/// [`first_barrier`] as it reads `module` once each top-level variable
+/// declaration is split into one declaration per declarator, as the rules
+/// before UnEsm split it: the index of the first barrier statement and, in a
+/// variable declaration, of its first declarator that is a barrier on its
+/// own (0 for any other statement).
+pub(crate) fn first_barrier_declarator(
+    module: &Module,
+    unresolved_mark: Mark,
+    harmony: bool,
+) -> Option<(usize, usize)> {
+    first_barrier_position(module, unresolved_mark, harmony, true)
+}
+
+fn first_barrier_position(
+    module: &Module,
+    unresolved_mark: Mark,
+    harmony: bool,
+    split_declarations: bool,
+) -> Option<(usize, usize)> {
     let mut required = HashSet::default();
     for (index, item) in module.body.iter().enumerate() {
         let stmt = match item {
@@ -87,8 +109,22 @@ pub(crate) fn first_barrier(
             }
             ModuleItem::ModuleDecl(_) => continue,
         };
+        if let (true, Stmt::Decl(Decl::Var(var))) = (split_declarations, stmt) {
+            let barrier = var.decls.iter().position(|decl| {
+                declarators_are_barrier(
+                    std::slice::from_ref(decl),
+                    unresolved_mark,
+                    harmony,
+                    &mut required,
+                )
+            });
+            if let Some(declarator) = barrier {
+                return Some((index, declarator));
+            }
+            continue;
+        }
         if is_barrier(stmt, unresolved_mark, harmony, &mut required) {
-            return Some(index);
+            return Some((index, 0));
         }
     }
     None
@@ -402,20 +438,7 @@ fn is_barrier(
     match stmt {
         Stmt::Decl(Decl::Fn(_) | Decl::Class(_)) | Stmt::Empty(_) => false,
         Stmt::Decl(Decl::Var(var)) => {
-            let mut all_known = true;
-            for decl in &var.decls {
-                match decl.init.as_deref() {
-                    None => {}
-                    Some(init) if is_require_like(init, unresolved_mark) => {
-                        if let Pat::Ident(name) = &decl.name {
-                            required.insert(binding_id(&name.id));
-                        }
-                    }
-                    Some(init) if is_inert(init) => {}
-                    Some(_) => all_known = false,
-                }
-            }
-            !all_known && effects_are_barrier(scan_effects(stmt, unresolved_mark))
+            declarators_are_barrier(&var.decls, unresolved_mark, harmony, required)
         }
         Stmt::Expr(expr_stmt) => {
             let expr = strip_parens(&expr_stmt.expr);
@@ -449,4 +472,41 @@ fn is_barrier(
         }
         _ => effects_are_barrier(scan_effects(stmt, unresolved_mark)),
     }
+}
+
+/// Whether a variable declaration of `decls` is a hoisting barrier, with
+/// `harmony` as for [`is_barrier`]. Records the bindings of require
+/// declarators in `required`.
+fn declarators_are_barrier(
+    decls: &[VarDeclarator],
+    unresolved_mark: Mark,
+    harmony: bool,
+    required: &mut HashSet<BindingId>,
+) -> bool {
+    let mut all_known = true;
+    for decl in decls {
+        match decl.init.as_deref() {
+            None => {}
+            Some(init) if is_require_like(init, unresolved_mark) => {
+                if let Pat::Ident(name) = &decl.name {
+                    required.insert(binding_id(&name.id));
+                }
+            }
+            Some(init) if is_inert(init) => {}
+            Some(_) => all_known = false,
+        }
+    }
+    if all_known {
+        return false;
+    }
+    let mut effects = Effects::default();
+    let mut scan = EffectScan {
+        unresolved_mark,
+        in_control_flow: false,
+        effects: &mut effects,
+    };
+    for decl in decls {
+        decl.visit_with(&mut scan);
+    }
+    (effects.leftover_require && !harmony) || effects.global_write
 }

@@ -65,7 +65,7 @@ pub(crate) use export_getters::{
 };
 use export_star::rewrite_commonjs_export_stars;
 pub(crate) use harmony_requires::is_webpack_harmony_module;
-pub(crate) use hoist_barrier::first_barrier as first_hoisting_barrier;
+pub(crate) use hoist_barrier::first_barrier_declarator as first_hoisting_barrier_declarator;
 pub(crate) use whole_value_assignments::keeps_whole_value_commonjs;
 
 use export_storage::{property_storage_plan, recover_export_storage};
