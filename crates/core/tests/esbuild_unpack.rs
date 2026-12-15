@@ -7060,9 +7060,11 @@ fn commonjs_import_after_a_call_into_a_split_module_stays_lazy() {
 }
 
 #[test]
-fn commonjs_factory_imported_by_two_modules_stays_lazy() {
-    // Only the first of two calls runs the factory, so neither call site can
-    // become the module's one `require`.
+fn commonjs_factory_imported_by_two_modules_becomes_one_module() {
+    // Only the first of two calls runs the factory, and Node's module cache
+    // returns the same `module.exports` to the second `require`, as the
+    // factory's cache does: both declarations import the one module, and
+    // UnEsm merges the two imports of it.
     let bundle = ESM_IMPORT_OF_COMMONJS
         .replace(
             "// beta.js\n",
@@ -7075,10 +7077,180 @@ fn commonjs_factory_imported_by_two_modules_stays_lazy() {
     let pairs = expect_unpack(&bundle, "bundle.js");
     assert_valid_except_esm_in_cjs_file(&pairs);
     let provider = module_code(&pairs, "alpha.cjs");
+    assert!(!provider.contains("require_alpha"), "{provider}");
+    let entry = entry_code(&pairs);
+    assert!(!entry.contains("require"), "{entry}");
+    assert_eq!(entry.matches("from \"./alpha.cjs\"").count(), 1, "{entry}");
     assert!(
-        provider.contains("export function require_alpha()"),
-        "{provider}"
+        entry.contains("String(import_alpha) + String(import_alpha)"),
+        "{entry}"
     );
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import head
+/// from "./head.cjs"; import leaf from "./leaf.cjs"; export function run()
+/// { return head.label + "|" + leaf.label }`), where `head.cjs` requires
+/// `tail.cjs` and `tail.cjs` requires `leaf.cjs` at their top level.
+const COMMONJS_REQUIRE_CHAIN: &str = r#"var q=Object.create;var i=Object.defineProperty;var s=Object.getOwnPropertyDescriptor;var x=Object.getOwnPropertyNames;var g=Object.getPrototypeOf,j=Object.prototype.hasOwnProperty;var t=(e,l)=>()=>(l||e((l={exports:{}}).exports,l),l.exports);var k=(e,l,a,b)=>{if(l&&typeof l=="object"||typeof l=="function")for(let r of x(l))!j.call(e,r)&&r!==a&&i(e,r,{get:()=>l[r],enumerable:!(b=s(l,r))||b.enumerable});return e};var f=(e,l,a)=>(a=e!=null?q(g(e)):{},k(l||!e||!e.__esModule?i(a,"default",{value:e,enumerable:!0}):a,e));var o=t(n=>{n.label="leaf"});var m=t(u=>{var v=o();u.label="tail:"+v.label});var p=t(c=>{var w=m();c.label="head:"+w.label});var d=f(p()),h=f(o());function C(){return d.default.label+"|"+h.default.label}export{C as run};"#;
+
+/// Whether some output keeps a factory's cached callable.
+fn keeps_a_cached_callable(pairs: &[(String, String)]) -> bool {
+    pairs.iter().any(|(_, code)| code.contains("__wakaru_"))
+}
+
+#[test]
+fn commonjs_factories_that_require_each_other_become_modules() {
+    // Every call of the three factories sits in another one's body or is
+    // a declaration UnEsm lowers: each becomes a module, and each call a
+    // `require` the modules convert to imports.
+    let pairs = expect_unpack(COMMONJS_REQUIRE_CHAIN, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    assert!(!keeps_a_cached_callable(&pairs), "{pairs:#?}");
+    assert!(
+        pairs.iter().all(|(_, code)| !code.contains("require")),
+        "{pairs:#?}"
+    );
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("return `${label}|${label_1}`"), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js`, which calls
+/// `first` of `alpha.js`, `second` of `beta.js`, and `bump` of the
+/// CommonJS `bumper.cjs`. `alpha.js` and `beta.js` each import the
+/// CommonJS `counter.cjs` (`let count = 0; exports.next = function () {
+/// count += 1; return count; }`), which `bumper.cjs` requires too.
+const COMMONJS_SHARED_BY_THREE_IMPORTERS: &str = r#"var a=Object.create;var m=Object.defineProperty;var g=Object.getOwnPropertyDescriptor;var h=Object.getOwnPropertyNames;var k=Object.getPrototypeOf,v=Object.prototype.hasOwnProperty;var c=(t,r)=>()=>(r||t((r={exports:{}}).exports,r),r.exports);var w=(t,r,n,i)=>{if(r&&typeof r=="object"||typeof r=="function")for(let o of h(r))!v.call(t,o)&&o!==n&&m(t,o,{get:()=>r[o],enumerable:!(i=g(r,o))||i.enumerable});return t};var u=(t,r,n)=>(n=t!=null?a(k(t)):{},w(r||!t||!t.__esModule?m(n,"default",{value:t,enumerable:!0}):n,t));var e=c(p=>{var f=0;p.next=function(){return f+=1,f}});var l=c(j=>{var y=e();j.bump=function(){return y.next()}});var x=u(e());function s(){return x.default.next()}var b=u(e());function d(){return b.default.next()}var q=u(l());function G(){return[s(),d(),q.default.bump()].join(",")}export{G as run};"#;
+
+#[test]
+fn commonjs_factory_imported_by_es_modules_and_required_by_commonjs_becomes_one_module() {
+    // Node's module cache gives each importer the one `module.exports`, as
+    // the factory's cache did, so the counter keeps one count.
+    let pairs = expect_unpack(COMMONJS_SHARED_BY_THREE_IMPORTERS, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    assert!(!keeps_a_cached_callable(&pairs), "{pairs:#?}");
+    let counter = module_code(&pairs, "e.js");
+    assert!(counter.contains("export const next"), "{counter}");
+    let bumper = module_code(&pairs, "l.js");
+    assert!(
+        bumper.contains("import { next } from \"./e.js\""),
+        "{bumper}"
+    );
+    let entry = entry_code(&pairs);
+    assert_eq!(entry.matches("from \"./e.js\"").count(), 1, "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import
+/// left from "./left.cjs"; export function run() { return left.seen + ":" +
+/// left.after }`), where `left.cjs` sets `exports.before`, requires
+/// `right.cjs`, then sets `exports.after`, and `right.cjs` requires
+/// `left.cjs` back and reads its partial exports
+/// (`JSON.stringify(left)`).
+const COMMONJS_REQUIRE_CYCLE: &str = r#"var l=Object.create;var u=Object.defineProperty;var m=Object.getOwnPropertyDescriptor;var p=Object.getOwnPropertyNames;var q=Object.getPrototypeOf,b=Object.prototype.hasOwnProperty;var c=(r,e)=>()=>(e||r((e={exports:{}}).exports,e),e.exports);var h=(r,e,t,s)=>{if(e&&typeof e=="object"||typeof e=="function")for(let n of p(e))!b.call(r,n)&&n!==t&&u(r,n,{get:()=>e[n],enumerable:!(s=m(e,n))||s.enumerable});return r};var x=(r,e,t)=>(t=r!=null?l(q(r)):{},h(e||!r||!r.__esModule?u(t,"default",{value:r,enumerable:!0}):t,r));var g=c(a=>{var y=i();a.seen=JSON.stringify(y)});var i=c(f=>{f.before=1;var J=g();f.after=2;f.seen=J.seen});var o=x(i());function d(){return o.default.seen+":"+o.default.after}export{d as run};"#;
+
+#[test]
+fn commonjs_factories_on_a_require_cycle_keep_their_callables() {
+    // As ES modules, `right` would read `left`'s bindings before they are
+    // initialized; the cached callables keep the partial exports.
+    let pairs = expect_unpack(COMMONJS_REQUIRE_CYCLE, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    for name in ["g.js", "i.js"] {
+        let code = module_code(&pairs, name);
+        assert!(code.contains("let __wakaru_"), "{code}");
+    }
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import
+/// outer from "./outer.cjs"`, calling `outer.load()` in `run`), where
+/// `outer.cjs` is `exports.load = function () { return
+/// require("./lazy.cjs").value; }` and `lazy.cjs` counts its loads in a
+/// global.
+const COMMONJS_REQUIRE_IN_A_FUNCTION: &str = r#"var f=Object.create;var s=Object.defineProperty;var g=Object.getOwnPropertyDescriptor;var h=Object.getOwnPropertyNames;var y=Object.getPrototypeOf,z=Object.prototype.hasOwnProperty;var u=(o,a)=>()=>(a||o((a={exports:{}}).exports,a),a.exports);var L=(o,a,l,e)=>{if(a&&typeof a=="object"||typeof a=="function")for(let r of h(a))!z.call(o,r)&&r!==l&&s(o,r,{get:()=>a[r],enumerable:!(e=g(a,r))||e.enumerable});return o};var T=(o,a,l)=>(l=o!=null?f(y(o)):{},L(a||!o||!o.__esModule?s(l,"default",{value:o,enumerable:!0}):l,o));var n=u(i=>{globalThis.lazyLoads=(globalThis.lazyLoads||0)+1;i.value=7});var b=u(t=>{t.load=function(){return n().value}});var d=T(b());function v(){return(globalThis.lazyLoads||0)+":"+d.default.load()+":"+globalThis.lazyLoads}export{v as run};"#;
+
+#[test]
+fn commonjs_factory_required_in_a_commonjs_function_stays_a_lazy_require() {
+    // A `require` in a function of a CommonJS module still runs at the call.
+    let pairs = expect_unpack(COMMONJS_REQUIRE_IN_A_FUNCTION, "bundle.js");
+    assert!(!keeps_a_cached_callable(&pairs), "{pairs:#?}");
+    let outer = module_code(&pairs, "b.js");
+    assert!(
+        outer.contains("return require(\"./n.js\").value;"),
+        "{outer}"
+    );
+    let lazy = module_code(&pairs, "n.js");
+    assert!(lazy.contains("export const value = 7"), "{lazy}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import mid
+/// from "./mid.cjs"; export function run() { const late =
+/// require("./leaf.cjs"); return mid.label + "|" + late.label; }`), where
+/// `mid.cjs` requires `leaf.cjs` at its top level.
+const COMMONJS_REQUIRED_IN_AN_ES_FUNCTION: &str = r#"var c=Object.create;var n=Object.defineProperty;var d=Object.getOwnPropertyDescriptor;var p=Object.getOwnPropertyNames;var q=Object.getPrototypeOf,s=Object.prototype.hasOwnProperty;var o=(e,l)=>()=>(l||e((l={exports:{}}).exports,l),l.exports);var x=(e,l,r,i)=>{if(l&&typeof l=="object"||typeof l=="function")for(let a of p(l))!s.call(e,a)&&a!==r&&n(e,a,{get:()=>l[a],enumerable:!(i=d(l,a))||i.enumerable});return e};var g=(e,l,r)=>(r=e!=null?c(q(e)):{},x(l||!e||!e.__esModule?n(r,"default",{value:e,enumerable:!0}):r,e));var t=o(b=>{b.label="leaf"});var f=o(u=>{var h=t();u.label="mid:"+h.label});var m=g(f());function w(){let e=t();return m.default.label+"|"+e.label}export{w as run};"#;
+
+#[test]
+fn commonjs_factory_called_in_an_es_function_keeps_its_requirers_callable() {
+    // The call in `run` cannot become a `require` in an ES module, so
+    // `leaf.cjs` keeps its callable, and `mid.cjs`, which calls it, too.
+    let pairs = expect_unpack(COMMONJS_REQUIRED_IN_AN_ES_FUNCTION, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    for name in ["f.js", "t.js"] {
+        let code = module_code(&pairs, name);
+        assert!(code.contains("let __wakaru_"), "{code}");
+    }
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
+/// from "./dep.cjs"`, and `await import("./late.js")` in `run`), where
+/// `late.js` imports `dep.cjs` too, so its `__toESM(require_dep())` runs
+/// in the `__esm` initializer of `late.js`.
+const COMMONJS_IMPORTED_BY_A_LAZY_ES_MODULE: &str = r#"var b=Object.create;var n=Object.defineProperty;var d=Object.getOwnPropertyDescriptor;var g=Object.getOwnPropertyNames;var s=Object.getPrototypeOf,x=Object.prototype.hasOwnProperty;var w=(t,e)=>()=>(t&&(e=t(t=0)),e);var y=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports),h=(t,e)=>{for(var r in e)n(t,r,{get:e[r],enumerable:!0})},j=(t,e,r,a)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of g(e))!x.call(t,o)&&o!==r&&n(t,o,{get:()=>e[o],enumerable:!(a=d(e,o))||a.enumerable});return t};var l=(t,e,r)=>(r=t!=null?b(s(t)):{},j(e||!t||!t.__esModule?n(r,"default",{value:t,enumerable:!0}):r,t));var p=y(i=>{i.label="dep"});var u={};h(u,{get:()=>k});function k(){return m.default.label}var m,c=w(()=>{m=l(p())});var f=l(p());async function z(){let t=await Promise.resolve().then(()=>(c(),u));return f.default.label+"|"+t.get()}export{z as run};"#;
+
+#[test]
+fn commonjs_factory_called_in_an_esm_initializer_keeps_its_callable() {
+    // The initializer is a function of an ES module: its call cannot become
+    // a `require`.
+    let pairs = expect_unpack(COMMONJS_IMPORTED_BY_A_LAZY_ES_MODULE, "bundle.js");
+    let dep = module_code(&pairs, "p.js");
+    assert!(dep.contains("let __wakaru_p_cache"), "{dep}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
+/// from "./dep.cjs"; export function run() { return String(dep.sloppy) }`),
+/// where `dep.cjs` reads its own strictness (`(function () { return this
+/// === undefined })()`) and replaces `module.exports` in a branch, so it
+/// stays CommonJS.
+const STRICT_COMMONJS_IMPORT: &str = r#"var f=Object.create;var i=Object.defineProperty;var a=Object.getOwnPropertyDescriptor;var g=Object.getOwnPropertyNames;var y=Object.getPrototypeOf,d=Object.prototype.hasOwnProperty;var h=(p,n)=>()=>(n||p((n={exports:{}}).exports,n),n.exports);var c=(p,n,o,t)=>{if(n&&typeof n=="object"||typeof n=="function")for(let r of g(n))!d.call(p,r)&&r!==o&&i(p,r,{get:()=>n[r],enumerable:!(t=a(n,r))||t.enumerable});return p};var m=(p,n,o)=>(o=p!=null?f(y(p)):{},c(n||!p||!p.__esModule?i(o,"default",{value:p,enumerable:!0}):o,p));var s=h((l,e)=>{l.sloppy=(function(){return this===void 0})();typeof globalThis.alphaFlag=="string"&&(e.exports={sloppy:null})});var u=m(s());function b(){return String(u.default.sloppy)}export{b as run};"#;
+
+/// [`STRICT_COMMONJS_IMPORT`] with `--format=iife`, and `print.js`
+/// (`console.log(run())`) as the entry.
+const SLOPPY_COMMONJS_IMPORT: &str = r#"(()=>{var g=Object.create;var l=Object.defineProperty;var a=Object.getOwnPropertyDescriptor;var m=Object.getOwnPropertyNames;var y=Object.getPrototypeOf,c=Object.prototype.hasOwnProperty;var d=(n,o)=>()=>(o||n((o={exports:{}}).exports,o),o.exports);var h=(n,o,r,t)=>{if(o&&typeof o=="object"||typeof o=="function")for(let p of m(o))!c.call(n,p)&&p!==r&&l(n,p,{get:()=>o[p],enumerable:!(t=a(o,p))||t.enumerable});return n};var x=(n,o,r)=>(r=n!=null?g(y(n)):{},h(o||!n||!n.__esModule?l(r,"default",{value:n,enumerable:!0}):r,n));var s=d((i,e)=>{i.sloppy=(function(){return this===void 0})();typeof globalThis.alphaFlag=="string"&&(e.exports={sloppy:null})});var u=x(s());function f(){return String(u.default.sloppy)}console.log(f());})();"#;
+
+#[test]
+fn commonjs_module_of_an_esm_bundle_is_strict() {
+    // The factory ran in the strict ES module bundle.
+    let pairs = expect_unpack(STRICT_COMMONJS_IMPORT, "bundle.js");
+    let dep = module_code(&pairs, "s.js");
+    assert!(dep.starts_with("\"use strict\";\nexports.sloppy"), "{dep}");
+    // An iife bundle is a script, sloppy as the module.
+    let pairs = expect_unpack(SLOPPY_COMMONJS_IMPORT, "bundle.js");
+    let dep = module_code(&pairs, "s.js");
+    assert!(dep.starts_with("exports.sloppy"), "{dep}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js`, which
+/// imports `alpha.js` and `beta.js` as namespaces, so each is a
+/// scope-hoisted module with an `__export` call; each imports the
+/// CommonJS `counter.cjs` (`module.exports = { next: () => ++count }`).
+const COMMONJS_IMPORTED_BY_TWO_SPLIT_MODULES: &str = r#"var l=Object.create;var n=Object.defineProperty;var b=Object.getOwnPropertyDescriptor;var h=Object.getOwnPropertyNames;var j=Object.getPrototypeOf,v=Object.prototype.hasOwnProperty;var A=(t,o)=>()=>(o||t((o={exports:{}}).exports,o),o.exports),s=(t,o)=>{for(var r in o)n(t,r,{get:o[r],enumerable:!0})},B=(t,o,r,c)=>{if(o&&typeof o=="object"||typeof o=="function")for(let e of h(o))!v.call(t,e)&&e!==r&&n(t,e,{get:()=>o[e],enumerable:!(c=b(o,e))||c.enumerable});return t};var f=(t,o,r)=>(r=t!=null?l(j(t)):{},B(o||!t||!t.__esModule?n(r,"default",{value:t,enumerable:!0}):r,t));var p=A((w,u)=>{var O=0;u.exports={next:()=>++O}});var m={};s(m,{fromAlpha:()=>d});var x=f(p()),d=()=>x.default.next();var a={};s(a,{fromBeta:()=>g});var i=f(p()),g=()=>i.default.next();var k=[m,a];function y(){return k.map(t=>Object.values(t)[0]()).join(",")}export{y as run};"#;
+
+#[test]
+fn commonjs_factory_imported_by_two_split_modules_stays_lazy() {
+    // The `__export` call before each import declaration may become a
+    // barrier where unpack makes its helper an import, so neither
+    // declaration is one UnEsm is sure to lower.
+    let pairs = expect_unpack(COMMONJS_IMPORTED_BY_TWO_SPLIT_MODULES, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let counter = module_code(&pairs, "p.js");
+    assert!(counter.contains("let __wakaru_p_cache"), "{counter}");
 }
 
 /// esbuild@0.25 `--bundle --format=esm --minify --external:alpha-ext

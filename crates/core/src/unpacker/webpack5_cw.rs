@@ -58,10 +58,11 @@ use crate::unpacker::surrounding::{IdentNameCollector, SurroundingCode, Surround
 use crate::unpacker::webpack5::{prepare_translated_webpack_factories, TranslatedWebpackFactory};
 use crate::unpacker::webpack_common::webpack_module_filename;
 use crate::unpacker::{
-    emit_module_with_positions, source_fallback_for_stmts, spans_byte_ranges,
-    stmts_have_function_level_arguments_or_new_target, stmts_have_function_level_return,
-    stmts_have_function_level_special_bindings, BundleFormat, DetectedBundle, SourcePositions,
-    UnpackResult, UnpackedModule,
+    emit_module_with_positions, has_use_strict_directive, source_fallback_for_stmts,
+    spans_byte_ranges, stmts_have_function_level_arguments_or_new_target,
+    stmts_have_function_level_return, stmts_have_function_level_special_bindings,
+    use_strict_directive, BundleFormat, DetectedBundle, SourcePositions, UnpackResult,
+    UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
@@ -1729,35 +1730,6 @@ impl VisitMut for ClearContexts {
     fn visit_mut_syntax_context(&mut self, ctxt: &mut SyntaxContext) {
         *ctxt = SyntaxContext::empty();
     }
-}
-
-fn is_use_strict(stmt: &Stmt) -> bool {
-    matches!(
-        stmt,
-        Stmt::Expr(ExprStmt { expr, .. })
-            if matches!(&**expr, Expr::Lit(Lit::Str(value)) if value.value == *"use strict")
-    )
-}
-
-/// Whether the directive prologue of `stmts` has `"use strict"`.
-fn has_use_strict_directive(stmts: &[Stmt]) -> bool {
-    stmts
-        .iter()
-        .take_while(|stmt| {
-            matches!(stmt, Stmt::Expr(ExprStmt { expr, .. }) if matches!(&**expr, Expr::Lit(Lit::Str(_))))
-        })
-        .any(is_use_strict)
-}
-
-fn use_strict_directive() -> Stmt {
-    Stmt::Expr(ExprStmt {
-        span: DUMMY_SP,
-        expr: Box::new(Expr::Lit(Lit::Str(Str {
-            span: DUMMY_SP,
-            value: "use strict".into(),
-            raw: None,
-        }))),
-    })
 }
 
 /// The bootstrap's own prologue or the file's makes the wrapped bodies strict.

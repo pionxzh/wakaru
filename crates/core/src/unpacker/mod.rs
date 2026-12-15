@@ -1826,6 +1826,39 @@ pub fn unpack_webpack4_raw(source: &str) -> Option<UnpackResult> {
     webpack4::detect_and_extract_raw(source)
 }
 
+fn is_use_strict(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::Expr(swc_core::ecma::ast::ExprStmt { expr, .. })
+            if matches!(&**expr, Expr::Lit(swc_core::ecma::ast::Lit::Str(value)) if value.value == *"use strict")
+    )
+}
+
+/// Whether the directive prologue of `stmts` has `"use strict"`.
+pub(super) fn has_use_strict_directive(stmts: &[Stmt]) -> bool {
+    stmts
+        .iter()
+        .take_while(|stmt| {
+            matches!(stmt, Stmt::Expr(swc_core::ecma::ast::ExprStmt { expr, .. })
+                if matches!(&**expr, Expr::Lit(swc_core::ecma::ast::Lit::Str(_))))
+        })
+        .any(is_use_strict)
+}
+
+/// A `"use strict"` directive.
+pub(super) fn use_strict_directive() -> Stmt {
+    Stmt::Expr(swc_core::ecma::ast::ExprStmt {
+        span: swc_core::common::DUMMY_SP,
+        expr: Box::new(Expr::Lit(swc_core::ecma::ast::Lit::Str(
+            swc_core::ecma::ast::Str {
+                span: swc_core::common::DUMMY_SP,
+                value: "use strict".into(),
+                raw: None,
+            },
+        ))),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

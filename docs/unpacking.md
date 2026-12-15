@@ -151,13 +151,32 @@ attempted in order — first match wins:
    bindings take their glob key as their name instead, below the output root
    (`../pages/home.js` names `pages/home.js`). An ES module's `import` of a
    bundled CommonJS module becomes a top-level `var import_x =
-   __toESM(require_x())`. When that is the factory's only call, no statement
-   before it is a hoisting barrier or may discard the result of a call
-   through a top-level binding (unpack may turn that binding into an import,
-   and a discarded call into an import is a barrier), and the factory body reads no top-level binding of
-   the bundle, the body is
-   emitted as a plain CommonJS module and the call as `require("./x.js")`,
-   which `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
+   __toESM(require_x())`. Unpack emits a set of CommonJS factories as plain
+   CommonJS modules and every call of them as `require("./x.js")`: the
+   largest set where each factory's body reads and writes no top-level
+   binding of the bundle but the factories of the set, and each call sits
+   in the body of a factory of the set (inside a function of it too, which
+   stays a lazy `require` there) or is such a top-level declaration that
+   `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
+   declaration qualifies when no statement before it is a hoisting barrier
+   or may discard the result of a call through a top-level binding (unpack
+   may turn that binding into an import, and a discarded call into an
+   import is a barrier). Node's module cache runs each module once, at its
+   first `require`, and returns the same `module.exports` to every later
+   one, as the factory's cache does. A factory may be imported by several
+   ES modules and required by several CommonJS ones. A factory on a cycle
+   of such calls keeps its cached callable: the modules would later convert
+   to ESM, where a member of the cycle that reads another one's partial
+   exports meets bindings not yet initialized.
+   One call that is none of these, such as a call in a function of an ES
+   module or of an `__esm` initializer, or a use other than a call, keeps
+   the factory's cached callable, and with it every factory of the set that
+   calls it or that it calls. A factory ran in the bundle's strict mode: a
+   module unpack emits starts with `"use strict"` when the bundle has
+   top-level ES module syntax or a `"use strict"` prologue (an `--format=esm`
+   build that exports something), unless its own prologue has one. An
+   `--format=iife` build is sloppy, and so is an `--format=esm` build with
+   no import or export, which reads as a script. The
    import reads what the module becomes: `__toESM` counts as a wildcard
    interop in its require edges, so `import_x.default` becomes the
    namespace when the module converts to named exports, the default import
@@ -165,9 +184,8 @@ attempted in order — first match wins:
    write through `import_x.default` keeps an unmarked module CommonJS. The
    declaration may also hold other declarators, as after a minifier merges
    it with its neighbours; a declarator before the call counts as a
-   statement before it. The `isNodeMode` form `__toESM(require_x(), 1)`, a
-   call inside a function, and a factory called from more than one place
-   keep the cached callable
+   statement before it. The `isNodeMode` form `__toESM(require_x(), 1)`
+   keeps the cached callable
    (`unpacker/esbuild/eager_commonjs.rs` lists every condition). The body
    may test its module object as a UMD wrapper does (`typeof module`,
    `module && !module.nodeType && module`, `module.exports`), directly or

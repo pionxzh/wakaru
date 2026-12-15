@@ -32,7 +32,9 @@ use bindings::{
     TopLevelRefCollector,
 };
 use dynamic_require::plan_dynamic_require;
-use eager_commonjs::{plan_eager_commonjs, rewrite_eager_calls, EagerCalls};
+use eager_commonjs::{
+    plan_eager_commonjs, rewrite_eager_calls, rewrite_eager_calls_in_body, EagerCalls, FactoryReach,
+};
 use emit::{
     emit_eager_commonjs_module, emit_entry, emit_merged_module_plan, emit_standalone_group,
     group_standalone_factories, redirect_stub_modules,
@@ -409,42 +411,60 @@ fn detect_from_prepared_factories(
         })
         .collect();
 
-    let mut eager_commonjs = plan_eager_commonjs(
+    // Read each resolved body from the analysis module by location instead
+    // of retaining a second cloned body for every factory.
+    let factory_bindings: Vec<(HashSet<BindingId>, HashSet<BindingId>)> = factories
+        .iter()
+        .map(|factory| {
+            collect_factory_analysis_bindings(
+                &analysis_module,
+                factory.analysis_location,
+                &all_top_level_bindings,
+            )
+            .unwrap_or_else(|| {
+                collect_factory_body_bindings(
+                    FactoryBodyRef::Stmts(&factory.body_stmts),
+                    &all_top_level_bindings,
+                )
+            })
+        })
+        .collect();
+    // A factory emitted as a CommonJS module stands alone: its body reads
+    // no top-level binding but other factories emitted so, and writes none.
+    let eager_commonjs = plan_eager_commonjs(
         &analysis_module,
         &factories,
         &commonjs_helper_syms,
+        &factories
+            .iter()
+            .zip(&factory_bindings)
+            .map(|(factory, (references, writes))| {
+                (
+                    factory.binding.clone(),
+                    FactoryReach {
+                        references,
+                        writes: !writes.is_empty(),
+                    },
+                )
+            })
+            .collect(),
         unresolved_mark,
     );
     let mut eager_calls = EagerCalls::default();
     let mut eager_modules: Vec<PendingFactory> = Vec::new();
     let mut pending_factories: Vec<PendingFactory> = Vec::new();
-    for factory in factories {
+    for (factory, (referenced_bindings, write_bindings)) in
+        factories.into_iter().zip(factory_bindings)
+    {
         let filename = planned_factory_filenames
             .get(&factory.binding)
             .cloned()
             .unwrap_or_else(|| dedup_filename(&factory.filename, &mut global_seen));
 
-        // Read the resolved body from the analysis module by location instead
-        // of retaining a second cloned body for every factory.
-        let (referenced_bindings, write_bindings) = collect_factory_analysis_bindings(
-            &analysis_module,
-            factory.analysis_location,
-            &all_top_level_bindings,
-        )
-        .unwrap_or_else(|| {
-            collect_factory_body_bindings(
-                FactoryBodyRef::Stmts(&factory.body_stmts),
-                &all_top_level_bindings,
-            )
-        });
-
-        // A factory emitted as a CommonJS module stands alone: its body
-        // reads and writes no top-level binding another module would own.
-        if !referenced_bindings.is_empty() || !write_bindings.is_empty() {
-            eager_commonjs.remove(&factory.binding);
-        }
-        if let Some(call) = eager_commonjs.call_span(&factory.binding) {
-            eager_calls.insert(call, filename.clone());
+        if let Some(calls) = eager_commonjs.call_spans(&factory.binding) {
+            for call in calls {
+                eager_calls.insert(*call, filename.clone());
+            }
             eager_modules.push(PendingFactory {
                 body_stmts: eager_commonjs.module_body(&factory.binding, factory.body_stmts),
                 binding: factory.binding,
@@ -682,7 +702,9 @@ fn detect_from_prepared_factories(
             positions,
         ));
     }
-    for factory in eager_modules {
+    for mut factory in eager_modules {
+        // A planned body requires the planned factories it called.
+        rewrite_eager_calls_in_body(&mut factory.body_stmts, &eager_calls);
         modules.push(emit_eager_commonjs_module(factory, cm.clone(), positions));
     }
     modules.extend(redirect_stub_modules(&ownership.redirects));

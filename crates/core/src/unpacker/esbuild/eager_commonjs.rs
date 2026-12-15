@@ -1,5 +1,5 @@
-//! A CommonJS module that an ES module imports, required once at the top
-//! level.
+//! CommonJS factories emitted as CommonJS modules, which ES modules import
+//! and CommonJS modules require.
 //!
 //! esbuild lowers an `import` of a bundled CommonJS module to a lazy factory
 //! and a `__toESM` call of it among the importer's first statements
@@ -12,30 +12,60 @@
 //! var import_dep = __toESM(require_dep());
 //! ```
 //!
-//! When that call is the factory's only reference, the factory runs exactly
-//! once, at the call. A CommonJS module runs at its first `require` too, so
-//! [`plan_eager_commonjs`] picks such factories: unpack emits each body as a
-//! plain CommonJS module and its call as `require("./dep.cjs")`, which
-//! returns the same `module.exports`. `UnEsm` then lowers
-//! `var import_dep = __toESM(require("./dep.cjs"))` to a namespace import as
-//! for any other esbuild `__toESM` (`import_hoisting_eagerness` in
-//! `docs/rewrite-assumptions.md`).
+//! and a `require` in a bundled CommonJS module to a call of the factory
+//! (`var dep = require_dep();`), anywhere in its body.
 //!
-//! A factory is planned only when that lowering is certain, since a
-//! `require` left in an ES module throws: the wrapper is esbuild's one-argument
-//! `__toESM` (the `isNodeMode` form keeps its call), the declarator's binding
-//! has one declaration and is never written, and no statement before it is
-//! a hoisting barrier in the emitted module. The declarator may share its
-//! declaration with others, as when a minifier merges neighbouring
-//! declarations (`var a = 1, import_dep = __toESM(require_dep()), b =
-//! f(import_dep)`): the rules before UnEsm split it into one declaration per
-//! declarator, so each declarator before it counts as a statement before it.
-//! Whichever module the declaration lands in, what precedes it there is
-//! imports, statements that preceded it in the bundle, in bundle order, and
-//! declarations unpack synthesizes (a demoted factory, a namespace object and
-//! its `Object.defineProperty` calls), so each bundle statement before it
-//! must be no barrier in the bundle and unable to become one
-//! ([`first_unproven_position`]).
+//! A CommonJS module runs at its first `require` and returns the same
+//! `module.exports` to every later one, as the factory's cached callable
+//! does; Node registers the module before its body runs, so a cycle sees
+//! the partial exports, as the factory's preset `mod` gives them. So
+//! [`plan_eager_commonjs`] picks a set of factories that can all be emitted
+//! as plain CommonJS modules, with every call as `require("./dep.cjs")`.
+//! `UnEsm` then lowers `var import_dep = __toESM(require("./dep.cjs"))` to a
+//! namespace import as for any other esbuild `__toESM`
+//! (`import_hoisting_eagerness` in `docs/rewrite-assumptions.md`), and a
+//! call in a planned body stays a `require` at the same place.
+//!
+//! The set is the greatest one where each factory:
+//!
+//! - has a body that means the same as a module body (below);
+//! - reads and writes no top-level binding of the bundle but factories of
+//!   the set (it calls them);
+//! - occurs only as a zero-argument call, each in the body of a factory of
+//!   the set, at any depth, or as a top-level `__toESM` declaration UnEsm
+//!   will lower, and at least once.
+//!
+//! A factory on a cycle of such calls, a call of itself included, keeps
+//! its cached callable too. Node runs a cycle of CommonJS modules as the
+//! factories do, but the modules later convert to ESM, where a member that
+//! reads another one's partial exports meets bindings not yet initialized.
+//!
+//! Any other occurrence keeps the factory a cached callable, and then the
+//! factories that call it or that it calls too: a call in a function of an
+//! ES module or of an `__esm` initializer, a call with arguments, an
+//! `export { require_dep as a }` to another chunk, or a top-level call in
+//! any other form. A `require` there would stay in an ES module and throw.
+//!
+//! A top-level declaration is lowered only when that is certain: the
+//! wrapper is esbuild's one-argument `__toESM` (the `isNodeMode` form keeps
+//! its call), the declarator's binding has one declaration and is never
+//! written, and no statement before it is a hoisting barrier in the emitted
+//! module. The declarator may share its declaration with others, as when a
+//! minifier merges neighbouring declarations (`var a = 1, import_dep =
+//! __toESM(require_dep()), b = f(import_dep)`): the rules before UnEsm split
+//! it into one declaration per declarator, so each declarator before it
+//! counts as a statement before it. Whichever module the declaration lands
+//! in, what precedes it there is imports, statements that preceded it in
+//! the bundle, in bundle order, and declarations unpack synthesizes (a
+//! demoted factory, a namespace object and its `Object.defineProperty`
+//! calls), so each bundle statement before it must be no barrier in the
+//! bundle and unable to become one ([`first_unproven_position`]).
+//!
+//! A factory ran in the bundle's strict mode, and a module is sloppy unless
+//! its prologue says otherwise: an emitted module starts with `"use
+//! strict"` when the bundle has top-level ES module syntax or a `"use
+//! strict"` prologue ([`runs_strict`]), unless its own prologue has one.
+//!
 //! The body must also mean the same as a module body: no `return`, `this`,
 //! or `arguments` of the factory function, `module` used only
 //! in the ways below, no other binding or global named `exports`, `module`,
@@ -49,8 +79,7 @@
 //! call now loads the package instead of throwing `Dynamic require of "lib"
 //! is not supported`, as for every restored helper call
 //! (`dynamic_require.rs`). A variable or relative specifier, or any other
-//! use of `require`, keeps the factory. The factory body must read and write
-//! no top-level binding of the bundle.
+//! use of `require`, keeps the factory.
 //!
 //! The factory's `module` is `{ exports: {} }`; a CommonJS module object
 //! has more properties. A use of `module` is allowed only where both
@@ -98,12 +127,13 @@ use crate::analysis::binding_uses::BindingUseIndex;
 use crate::collections::{HashMap, HashSet};
 use crate::rules::{esbuild_to_esm_helpers, first_hoisting_barrier_declarator};
 use crate::unpacker::{
-    stmts_have_function_level_return, stmts_have_function_level_special_bindings, BindingId,
+    has_use_strict_directive, stmts_have_function_level_return,
+    stmts_have_function_level_special_bindings, use_strict_directive, BindingId,
 };
 use crate::utils::paren::strip_parens;
 
 use super::factories::Factory;
-use super::lazy_import::{binding_of, BindingOccurrences, PLACEHOLDER_PREFIX};
+use super::lazy_import::{binding_of, PLACEHOLDER_PREFIX};
 
 /// Names a CommonJS module body gets from its wrapper or reads as globals.
 const MODULE_SCOPE_NAMES: [&str; 5] = ["exports", "module", "require", "__filename", "__dirname"];
@@ -112,11 +142,14 @@ const MODULE_SCOPE_NAMES: [&str; 5] = ["exports", "module", "require", "__filena
 #[derive(Default)]
 pub(super) struct EagerCommonJsPlan {
     factories: HashMap<BindingId, EagerFactory>,
+    /// The factories ran in strict code: the bundle has top-level ES module
+    /// syntax or a `"use strict"` prologue.
+    strict: bool,
 }
 
 struct EagerFactory {
-    /// Span of the one call, `require_dep()`.
-    call: (u32, u32),
+    /// Spans of every call, `require_dep()`.
+    calls: Vec<(u32, u32)>,
     /// Parameter references in the body to rename to `exports` or `module`,
     /// by identifier span.
     renames: HashMap<(u32, u32), (Atom, Atom)>,
@@ -125,19 +158,24 @@ struct EagerFactory {
 /// The calls to rewrite, by span, with the filename each one requires.
 pub(super) type EagerCalls = HashMap<(u32, u32), String>;
 
-impl EagerCommonJsPlan {
-    /// Keeps the factory's cached callable after all.
-    pub(super) fn remove(&mut self, binding: &BindingId) {
-        self.factories.remove(binding);
-    }
+/// What a factory body reaches outside itself: the top-level bindings it
+/// references, and whether it writes one.
+pub(super) struct FactoryReach<'a> {
+    pub(super) references: &'a HashSet<BindingId>,
+    pub(super) writes: bool,
+}
 
-    /// The span of a planned factory's one call.
-    pub(super) fn call_span(&self, binding: &BindingId) -> Option<(u32, u32)> {
-        self.factories.get(binding).map(|factory| factory.call)
+impl EagerCommonJsPlan {
+    /// The spans of a planned factory's calls.
+    pub(super) fn call_spans(&self, binding: &BindingId) -> Option<&[(u32, u32)]> {
+        self.factories
+            .get(binding)
+            .map(|factory| factory.calls.as_slice())
     }
 
     /// The factory body as a module body: the parameters take the names the
-    /// CommonJS wrapper gives them.
+    /// CommonJS wrapper gives them, and a body that ran in strict code
+    /// starts with `"use strict"` unless its own prologue has it.
     pub(super) fn module_body(&self, binding: &BindingId, mut stmts: Vec<Stmt>) -> Vec<Stmt> {
         if let Some(factory) = self.factories.get(binding) {
             let mut renamer = ParamRenamer {
@@ -146,18 +184,25 @@ impl EagerCommonJsPlan {
             for stmt in &mut stmts {
                 stmt.visit_mut_with(&mut renamer);
             }
+            if self.strict && !has_use_strict_directive(&stmts) {
+                stmts.insert(0, use_strict_directive());
+            }
         }
         stmts
     }
 }
 
 /// Find the CommonJS factories of a bundle whose resolved AST is
-/// `analysis_module` that are called once by a `__toESM` declaration UnEsm
-/// will lower.
+/// `analysis_module` that can all be emitted as CommonJS modules: the
+/// greatest set whose every factory has a module body, reaches no top-level
+/// binding but factories of the set, and is called only from bodies of the
+/// set or by a `__toESM` declaration UnEsm will lower. `reach` gives each
+/// factory's [`FactoryReach`].
 pub(super) fn plan_eager_commonjs(
     analysis_module: &Module,
     factories: &[Factory],
     commonjs_helper_syms: &HashSet<Atom>,
+    reach: &HashMap<BindingId, FactoryReach<'_>>,
     unresolved_mark: Mark,
 ) -> EagerCommonJsPlan {
     let commonjs_factories: HashMap<&BindingId, &Factory> = factories
@@ -181,8 +226,7 @@ pub(super) fn plan_eager_commonjs(
         return EagerCommonJsPlan::default();
     }
 
-    let mut occurrences = BindingOccurrences::default();
-    analysis_module.visit_with(&mut occurrences);
+    // The top-level `__toESM` declarators UnEsm will lower, by call span.
     // Positions are `(item, declarator)`: the rules before UnEsm split a
     // declaration into one per declarator, so a declarator before the call
     // in the same declaration is a statement before it there.
@@ -190,36 +234,267 @@ pub(super) fn plan_eager_commonjs(
     let first_unproven = first_unproven_position(body, unresolved_mark);
     let to_esm = esbuild_to_esm_helpers(analysis_module, unresolved_mark);
     let uses = BindingUseIndex::collect(analysis_module);
-
-    let mut plan = EagerCommonJsPlan::default();
-    for candidate in candidates {
-        let factory = commonjs_factories[&candidate.factory];
-        let (factory_item, factory_declarator) = factory.analysis_item_and_declarator();
-        // The declaration and the call are the factory's only occurrences.
-        if occurrences.count(&candidate.factory) != 2
-            || (factory_item, factory_declarator) >= candidate.position
-            || first_barrier.is_some_and(|barrier| barrier <= candidate.position)
-            || first_unproven.is_some_and(|unproven| unproven < candidate.position)
-            || !to_esm.contains(&candidate.helper)
-            || !uses.has_single_declaration(&candidate.binding)
-            || uses.has_direct_write(&candidate.binding)
-        {
-            continue;
-        }
-        let Some(renames) =
-            module_body_renames(&body[factory_item], factory_declarator, unresolved_mark)
-        else {
-            continue;
-        };
-        plan.factories.insert(
-            candidate.factory,
-            EagerFactory {
-                call: candidate.call,
-                renames,
-            },
-        );
+    let lowered: HashSet<(u32, u32)> = candidates
+        .iter()
+        .filter(|candidate| {
+            let factory = commonjs_factories[&candidate.factory];
+            factory.analysis_item_and_declarator() < candidate.position
+                && first_barrier.is_none_or(|barrier| barrier > candidate.position)
+                && first_unproven.is_none_or(|unproven| unproven >= candidate.position)
+                && to_esm.contains(&candidate.helper)
+                && uses.has_single_declaration(&candidate.binding)
+                && !uses.has_direct_write(&candidate.binding)
+        })
+        .map(|candidate| candidate.call)
+        .collect();
+    if lowered.is_empty() {
+        return EagerCommonJsPlan::default();
     }
-    plan
+
+    let sites = CallSites::collect(body, &commonjs_factories);
+    let mut renames: HashMap<BindingId, HashMap<(u32, u32), (Atom, Atom)>> = commonjs_factories
+        .iter()
+        // A factory nothing calls stays as it was.
+        .filter(|(binding, _)| {
+            !sites.other_uses.contains(**binding) && sites.calls.contains_key(**binding)
+        })
+        .filter(|(binding, _)| {
+            reach.get(**binding).is_some_and(|reach| {
+                !reach.writes
+                    && reach
+                        .references
+                        .iter()
+                        .all(|reference| commonjs_factories.contains_key(reference))
+            })
+        })
+        .filter_map(|(binding, factory)| {
+            let (item, declarator) = factory.analysis_item_and_declarator();
+            let renames = module_body_renames(&body[item], declarator, unresolved_mark)?;
+            Some(((*binding).clone(), renames))
+        })
+        .collect();
+
+    // A factory on a cycle of calls keeps its cached callable: its module
+    // would convert to ESM, where a member of the cycle that reads another
+    // one's partial exports meets bindings not yet initialized.
+    let cyclic = sites.cyclic();
+    // The greatest fixed point: drop a factory whose body references one
+    // outside the set or that is called from outside it, until none is.
+    let mut planned: HashSet<BindingId> = renames
+        .keys()
+        .filter(|binding| !cyclic.contains(*binding))
+        .cloned()
+        .collect();
+    loop {
+        let dropped: Vec<BindingId> = planned
+            .iter()
+            .filter(|binding| {
+                let references_outside = reach[*binding]
+                    .references
+                    .iter()
+                    .any(|reference| !planned.contains(reference));
+                let called_outside = sites.calls.get(*binding).is_some_and(|calls| {
+                    calls.iter().any(|(span, caller)| match caller {
+                        Caller::Factory(caller) => !planned.contains(caller),
+                        Caller::TopLevel => !lowered.contains(span),
+                        Caller::Function => true,
+                    })
+                });
+                references_outside || called_outside
+            })
+            .cloned()
+            .collect();
+        if dropped.is_empty() {
+            break;
+        }
+        for binding in &dropped {
+            planned.remove(binding);
+        }
+    }
+
+    let factories = planned
+        .into_iter()
+        .map(|binding| {
+            let calls = sites
+                .calls
+                .get(&binding)
+                .map(|calls| calls.iter().map(|(span, _)| *span).collect())
+                .unwrap_or_default();
+            let renames = renames.remove(&binding).unwrap_or_default();
+            (binding, EagerFactory { calls, renames })
+        })
+        .collect();
+    EagerCommonJsPlan {
+        factories,
+        strict: runs_strict(body),
+    }
+}
+
+/// Whether code at the top level of the bundle (a module, or the body of
+/// the IIFE unpack unwrapped) is strict: the bundle has an import or export
+/// declaration, or a `"use strict"` prologue. An ES module bundle with
+/// neither reads as a script and counts as sloppy.
+fn runs_strict(body: &[ModuleItem]) -> bool {
+    if body
+        .iter()
+        .any(|item| matches!(item, ModuleItem::ModuleDecl(_)))
+    {
+        return true;
+    }
+    let prologue: Vec<Stmt> = body
+        .iter()
+        .map_while(|item| match item {
+            ModuleItem::Stmt(stmt @ Stmt::Expr(ExprStmt { expr, .. }))
+                if matches!(&**expr, Expr::Lit(Lit::Str(_))) =>
+            {
+                Some(stmt.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    has_use_strict_directive(&prologue)
+}
+
+/// Where a factory is called from.
+enum Caller {
+    /// The body of a CommonJS factory, at any depth.
+    Factory(BindingId),
+    /// Top-level code outside every function.
+    TopLevel,
+    /// A function outside every CommonJS factory: an ES module function or
+    /// an `__esm` initializer.
+    Function,
+}
+
+/// Every occurrence of a CommonJS factory binding but its declaration.
+struct CallSites<'a> {
+    factories: &'a HashMap<&'a BindingId, &'a Factory>,
+    /// The CommonJS factory whose body the walk is in.
+    current: Option<BindingId>,
+    /// Functions entered outside every CommonJS factory body.
+    depth: usize,
+    /// Each zero-argument call of a factory, by factory, with its caller.
+    calls: HashMap<BindingId, Vec<((u32, u32), Caller)>>,
+    /// Factories that occur other than as a zero-argument call: passed,
+    /// stored, exported, or called with arguments.
+    other_uses: HashSet<BindingId>,
+}
+
+impl<'a> CallSites<'a> {
+    fn collect(body: &[ModuleItem], factories: &'a HashMap<&'a BindingId, &'a Factory>) -> Self {
+        let declarations: HashMap<(usize, usize), &BindingId> = factories
+            .iter()
+            .map(|(binding, factory)| (factory.analysis_item_and_declarator(), *binding))
+            .collect();
+        let mut sites = Self {
+            factories,
+            current: None,
+            depth: 0,
+            calls: HashMap::default(),
+            other_uses: HashSet::default(),
+        };
+        for (index, item) in body.iter().enumerate() {
+            let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
+                item.visit_with(&mut sites);
+                continue;
+            };
+            for (declarator_index, declarator) in var.decls.iter().enumerate() {
+                let Some(binding) = declarations.get(&(index, declarator_index)) else {
+                    declarator.visit_with(&mut sites);
+                    continue;
+                };
+                // The factory's own name and its helper are no use of a
+                // factory; its function is its body.
+                sites.current = Some((*binding).clone());
+                if let Some(Expr::Call(init)) = declarator.init.as_deref().map(strip_parens) {
+                    init.args.visit_with(&mut sites);
+                }
+                sites.current = None;
+            }
+        }
+        sites
+    }
+
+    /// The factories that a chain of calls from their own body reaches
+    /// again, a call of itself included.
+    fn cyclic(&self) -> HashSet<BindingId> {
+        let mut callees: HashMap<&BindingId, Vec<&BindingId>> = HashMap::default();
+        for (callee, calls) in &self.calls {
+            for (_, caller) in calls {
+                if let Caller::Factory(caller) = caller {
+                    callees.entry(caller).or_default().push(callee);
+                }
+            }
+        }
+        callees
+            .keys()
+            .filter(|start| {
+                let mut seen: HashSet<&BindingId> = HashSet::default();
+                let mut stack: Vec<&BindingId> = callees[*start].clone();
+                while let Some(next) = stack.pop() {
+                    if next == **start {
+                        return true;
+                    }
+                    if seen.insert(next) {
+                        stack.extend(callees.get(next).into_iter().flatten().copied());
+                    }
+                }
+                false
+            })
+            .map(|binding| (*binding).clone())
+            .collect()
+    }
+
+    fn caller(&self) -> Caller {
+        match &self.current {
+            Some(factory) => Caller::Factory(factory.clone()),
+            None if self.depth == 0 => Caller::TopLevel,
+            None => Caller::Function,
+        }
+    }
+}
+
+impl Visit for CallSites<'_> {
+    fn visit_function(&mut self, function: &Function) {
+        self.depth += 1;
+        function.visit_children_with(self);
+        self.depth -= 1;
+    }
+
+    fn visit_arrow_expr(&mut self, arrow: &ArrowExpr) {
+        self.depth += 1;
+        arrow.visit_children_with(self);
+        self.depth -= 1;
+    }
+
+    fn visit_class(&mut self, class: &Class) {
+        self.depth += 1;
+        class.visit_children_with(self);
+        self.depth -= 1;
+    }
+
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        if let Some(callee) = ident_callee(call) {
+            let binding = binding_of(callee);
+            if self.factories.contains_key(&binding) && call.args.is_empty() && call.span.lo.0 != 0
+            {
+                let caller = self.caller();
+                self.calls
+                    .entry(binding)
+                    .or_default()
+                    .push(((call.span.lo.0, call.span.hi.0), caller));
+                return;
+            }
+        }
+        call.visit_children_with(self);
+    }
+
+    fn visit_ident(&mut self, ident: &Ident) {
+        let binding = binding_of(ident);
+        if self.factories.contains_key(&binding) {
+            self.other_uses.insert(binding);
+        }
+    }
 }
 
 /// Rewrite each planned call in `items` to `require()` of a placeholder
@@ -237,6 +512,17 @@ pub(super) fn rewrite_eager_calls(
     let mut rewriter = CallRewriter { calls, ctxt };
     for item in items {
         item.visit_mut_with(&mut rewriter);
+    }
+}
+
+/// [`rewrite_eager_calls`] in the unresolved body of a planned factory.
+pub(super) fn rewrite_eager_calls_in_body(stmts: &mut [Stmt], calls: &EagerCalls) {
+    let mut rewriter = CallRewriter {
+        calls,
+        ctxt: SyntaxContext::empty(),
+    };
+    for stmt in stmts {
+        stmt.visit_mut_with(&mut rewriter);
     }
 }
 
@@ -886,5 +1172,30 @@ impl VisitMut for CallRewriter<'_> {
             }
         }
         expr.visit_mut_children_with(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use swc_core::common::{sync::Lrc, SourceMap};
+
+    use super::*;
+
+    fn strict(source: &str) -> bool {
+        let module =
+            crate::driver::io::parse_js(source, "bundle.js", Lrc::new(SourceMap::default()))
+                .expect("the source parses");
+        runs_strict(&module.body)
+    }
+
+    #[test]
+    fn top_level_module_syntax_or_a_strict_prologue_makes_the_bundle_strict() {
+        assert!(strict("var a = 1; export { a };"));
+        assert!(strict("import 'side';"));
+        assert!(strict("'use strict'; var a = 1;"));
+        assert!(strict("'other'; \"use strict\"; var a = 1;"));
+        assert!(!strict("var a = 1;"));
+        // A string after the prologue is no directive.
+        assert!(!strict("var a = 1; 'use strict';"));
     }
 }
