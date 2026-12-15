@@ -699,6 +699,7 @@ fn prepare_webpack4_modules(
                 generated_source_map,
                 verbatim_source_offset,
                 mapped_in_every_mode: false,
+                to_esm_namespace_imports: false,
             });
         }
         if modules.is_empty() {

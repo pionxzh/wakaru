@@ -180,6 +180,7 @@ fn emit_define_modules(
             generated_source_map: emitted.points,
             verbatim_source_offset: None,
             mapped_in_every_mode: false,
+            to_esm_namespace_imports: false,
         });
     }
 
@@ -228,6 +229,7 @@ fn emit_plain_umd_module(
             generated_source_map: emitted.points,
             verbatim_source_offset: None,
             mapped_in_every_mode: false,
+            to_esm_namespace_imports: false,
         }],
         BundleFormat::Amd,
     ))

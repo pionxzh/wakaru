@@ -322,7 +322,12 @@ Turbopack translator does); what stays dummy is a call with no input call
 behind it, such as the requires in Turbopack's synthesized facade and loader
 modules. The webpack extractors inline `require.n(require(x))`
 (`RequireNRewriter`) by cloning the inner call, so the clones share one span
-and get no key.
+and get no key. The esbuild unpacker lowers some `var x =
+__toESM(require_x())` declarations to `import * as x from "./x.js"` itself
+and marks the module it imports (`UnpackedModule::to_esm_namespace_imports`);
+each namespace import of such a module is one edge too, keyed by the
+import's span, read as the top-level wildcard interop declarator it stands
+for, with the binding's uses.
 
 What crosses barrier 0 is the plan (`InterfacePlan`,
 `crates/core/src/interface_plan.rs`), built from each module's require edges

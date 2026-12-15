@@ -152,13 +152,16 @@ attempted in order — first match wins:
    (`../pages/home.js` names `pages/home.js`). An ES module's `import` of a
    bundled CommonJS module becomes a top-level `var import_x =
    __toESM(require_x())`. Unpack emits a set of CommonJS factories as plain
-   CommonJS modules and every call of them as `require("./x.js")`: the
-   largest set where each factory's body reads and writes no top-level
-   binding of the bundle but the factories of the set, and each call sits
-   in the body of a factory of the set (inside a function of it too, which
-   stays a lazy `require` there) or is such a top-level declaration that
-   `UnEsm` lowers to an import (`import_hoisting_eagerness`). The
-   declaration qualifies when no statement before it is a hoisting barrier
+   CommonJS modules, every call of them in a factory body as
+   `require("./x.js")`, and every such top-level declaration as `import *
+   as import_x from "./x.js"` (`import_hoisting_eagerness`): the largest
+   set where each factory's body reads and writes no top-level binding of
+   the bundle but the factories of the set, and each call sits in the body
+   of a factory of the set (inside a function of it too, which stays a lazy
+   `require` there) or is such a declaration. Unpack decides each
+   declaration on the bundle, with its own proof of `__toESM`, wherever the
+   helper's declaration ends up; a `__toESM` helper nothing calls any more
+   is dropped. The declaration qualifies when no statement before it is a hoisting barrier
    or may discard the result of a call through a top-level binding (unpack
    may turn that binding into an import, and a discarded call into an
    import is a barrier). Node's module cache runs each module once, at its
@@ -177,8 +180,9 @@ attempted in order — first match wins:
    build that exports something), unless its own prologue has one. An
    `--format=iife` build is sloppy, and so is an `--format=esm` build with
    no import or export, which reads as a script. The
-   import reads what the module becomes: `__toESM` counts as a wildcard
-   interop in its require edges, so `import_x.default` becomes the
+   import reads what the module becomes: unpack reads it as the `__toESM`
+   call it stands for, a wildcard interop in the importer's require edges,
+   so `import_x.default` becomes the
    namespace when the module converts to named exports, the default import
    when it becomes `export default v`, and stays when it stays CommonJS. A
    write through `import_x.default` keeps an unmarked module CommonJS. The

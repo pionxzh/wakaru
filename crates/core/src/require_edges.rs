@@ -40,9 +40,9 @@ use swc_core::atoms::Atom;
 use swc_core::common::{BytePos, Mark, Span};
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignTarget, BinExpr, BinaryOp, CallExpr, Callee, Class, Decl, Expr,
-    ExprStmt, Function, ImportSpecifier, Lit, MemberExpr, MemberProp, Module, ModuleDecl,
-    ModuleItem, NewExpr, ObjectPatProp, OptCall, OptChainBase, OptChainExpr, Pat, Prop, PropName,
-    SimpleAssignTarget, Stmt, TaggedTpl, UnaryExpr, UnaryOp, UpdateExpr, VarDeclarator,
+    ExprStmt, Function, ImportDecl, ImportSpecifier, Lit, MemberExpr, MemberProp, Module,
+    ModuleDecl, ModuleItem, NewExpr, ObjectPatProp, OptCall, OptChainBase, OptChainExpr, Pat, Prop,
+    PropName, SimpleAssignTarget, Stmt, TaggedTpl, UnaryExpr, UnaryOp, UpdateExpr, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
@@ -298,7 +298,23 @@ pub struct RequireEdges {
 impl RequireEdges {
     /// Collects the edges of `module`, the resolved input before any rule:
     /// each call's form, top-level position, and interop.
+    #[cfg(test)]
     pub(crate) fn collect(module: &Module, unresolved_mark: Mark) -> Self {
+        Self::collect_with_to_esm_imports(module, unresolved_mark, &HashSet::default())
+    }
+
+    /// [`Self::collect`], reading each top-level `import * as x from "src"`
+    /// whose binding is in `to_esm_imports` as the
+    /// `var x = __toESM(require("src"))` it stands for
+    /// ([`crate::unpacker::UnpackedModule::to_esm_namespace_imports`]): an
+    /// edge keyed by the import's span, with the wildcard interop, whose
+    /// uses are the binding's. The passes after the fact barrier then treat
+    /// the import as the one `UnEsm` makes of that declaration.
+    pub(crate) fn collect_with_to_esm_imports(
+        module: &Module,
+        unresolved_mark: Mark,
+        to_esm_imports: &HashSet<BindingId>,
+    ) -> Self {
         let local_helpers = LocalHelperContext::collect_with_mark(module, unresolved_mark);
         let local_helpers = InteropHelpers::new(module, unresolved_mark, &local_helpers);
         let forms = FormCollector::collect(module, unresolved_mark, &local_helpers);
@@ -326,6 +342,10 @@ impl RequireEdges {
             if let Some(index) = index_of.get(call) {
                 bindings.insert(binding.clone(), *index);
             }
+        }
+        for (binding, edge) in to_esm_import_edges(module, to_esm_imports) {
+            bindings.insert(binding, edges.len());
+            edges.push(edge);
         }
         let getters = default_getters(module, &bindings, unresolved_mark);
         let mut marks = InteropMarks {
@@ -1087,6 +1107,57 @@ impl Visit for FormVisitor<'_> {
     }
 }
 
+/// The edge each top-level namespace import whose binding is in
+/// `to_esm_imports` stands for: `var x = __toESM(require("src"))`, keyed by
+/// the import's span.
+fn to_esm_import_edges(
+    module: &Module,
+    to_esm_imports: &HashSet<BindingId>,
+) -> Vec<(BindingId, RequireEdge)> {
+    if to_esm_imports.is_empty() {
+        return Vec::new();
+    }
+    module
+        .body
+        .iter()
+        .filter_map(|item| {
+            let (binding, import) = to_esm_import(item, to_esm_imports)?;
+            let edge = RequireEdge {
+                call: import.span,
+                source: import.src.value.as_str()?.into(),
+                form: RequireForm::HelperArg {
+                    helper: Interop::Wildcard,
+                    inline: false,
+                    binding: binding.0.clone(),
+                },
+                top_level: true,
+                interop: Interop::Wildcard,
+                esmodule_tested: false,
+                default_getter_reads: None,
+                interop_outside_default_getter: false,
+                uses: None,
+                via: None,
+            };
+            Some((binding, edge))
+        })
+        .collect()
+}
+
+/// `import * as x from "src"` whose binding is in `to_esm_imports`.
+fn to_esm_import<'a>(
+    item: &'a ModuleItem,
+    to_esm_imports: &HashSet<BindingId>,
+) -> Option<(BindingId, &'a ImportDecl)> {
+    let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
+        return None;
+    };
+    let [ImportSpecifier::Namespace(namespace)] = import.specifiers.as_slice() else {
+        return None;
+    };
+    let binding = binding_id(&namespace.local);
+    (!import.type_only && to_esm_imports.contains(&binding)).then_some((binding, import))
+}
+
 /// Creates one edge per `require()` call, with its form and position.
 struct EdgeCollector<'a> {
     unresolved_mark: Mark,
@@ -1364,6 +1435,22 @@ impl CallSites<'_> {
 }
 
 impl Visit for CallSites<'_> {
+    /// A namespace import that stands for `__toESM(require("src"))`
+    /// ([`RequireEdges::collect_with_to_esm_imports`]) holds its edge's
+    /// value in its binding, as the declarator did.
+    fn visit_import_decl(&mut self, import: &ImportDecl) {
+        let key = key_of(import.span);
+        if !self.keys.contains(&key) {
+            return;
+        }
+        if let [ImportSpecifier::Namespace(namespace)] = import.specifiers.as_slice() {
+            *self.seen.entry(key).or_default() += 1;
+            let binding = binding_id(&namespace.local);
+            self.bindings.insert(binding.clone(), key);
+            self.interop_bindings.insert(binding);
+        }
+    }
+
     fn visit_call_expr(&mut self, call: &CallExpr) {
         let key = key_of(call.span);
         if self.keys.contains(&key) && require_call_source(call, self.unresolved_mark).is_some() {
@@ -2762,6 +2849,54 @@ f.default.value;"#,
         assert_eq!(only(&edges, "./a.js").interop, Interop::Wildcard);
         assert!(edges.uses_only_wildcard_interop("./a.js"));
         assert_eq!(only(&edges, "./node.js").interop, Interop::None);
+    }
+
+    #[test]
+    fn a_namespace_import_named_as_to_esm_is_a_wildcard_declarator_edge() {
+        let edges = with_module(
+            r#"import * as a from "./a.js";
+import * as b from "./b.js";
+a.default.extra = 1;
+a.value;
+b.value;"#,
+            |module, mark| {
+                let bindings: HashSet<BindingId> = module
+                    .body
+                    .iter()
+                    .filter_map(|item| match item {
+                        ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => {
+                            match import.specifiers.as_slice() {
+                                [ImportSpecifier::Namespace(namespace)]
+                                    if namespace.local.sym == "a" =>
+                                {
+                                    Some(binding_id(&namespace.local))
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let mut edges = RequireEdges::collect_with_to_esm_imports(module, mark, &bindings);
+                edges.add_uses(
+                    module,
+                    mark,
+                    &LocalHelperContext::collect_with_mark(module, mark),
+                );
+                edges
+            },
+        );
+        // Only the named import is an edge, read as
+        // `var a = __toESM(require("./a.js"))`.
+        assert_eq!(edges.iter().count(), 1, "{edges:?}");
+        let a = only(&edges, "./a.js");
+        assert_eq!(a.interop, Interop::Wildcard);
+        assert!(a.top_level);
+        assert!(edges.uses_only_wildcard_interop("./a.js"));
+        assert_eq!(
+            a.uses.expect("uses").to_string(),
+            "reads default, value, writes a member of its interop default"
+        );
     }
 
     #[test]

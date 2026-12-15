@@ -35,9 +35,11 @@
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Span, Spanned};
 use swc_core::ecma::ast::{
-    ArrowExpr, ArrowFunctionBody, CallExpr, Callee, Decl, Expr, ExprOrSpread, ExprStmt, Function,
-    Ident, Import, Lit, MemberProp, Module, ModuleItem, Pat, Prop, PropOrSpread, Stmt, Str,
-    VarDecl, VarDeclKind, VarDeclarator,
+    ArrowExpr, ArrowFunctionBody, CallExpr, Callee, Decl, ExportDecl, ExportNamedSpecifier,
+    ExportSpecifier, Expr, ExprOrSpread, ExprStmt, Function, Ident, Import, ImportDecl,
+    ImportSpecifier, ImportStarAsSpecifier, Lit, MemberProp, Module, ModuleDecl, ModuleExportName,
+    ModuleItem, NamedExport, Pat, Prop, PropOrSpread, Stmt, Str, VarDecl, VarDeclKind,
+    VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -58,6 +60,12 @@ use super::synthesis::{dedup_filename, relative_import_path};
 /// emission knows the importing module's filename. NUL never appears in a
 /// bundler's module path.
 pub(super) const PLACEHOLDER_PREFIX: &str = "\0wakaru-esbuild-lazy-import:";
+
+/// Prefix of the `require()` specifier that `eager_commonjs` puts in place
+/// of a top-level `__toESM(require_dep())` it lowers to a namespace import:
+/// emission turns `var import_dep = require(placeholder)` into
+/// `import * as import_dep from "./dep.cjs"`.
+pub(super) const NAMESPACE_IMPORT_PREFIX: &str = "\0wakaru-esbuild-namespace-import:";
 
 /// A lazily loaded module that unpack emits as a plain ES module.
 pub(super) struct LazyModule {
@@ -368,12 +376,138 @@ impl LazyImportPlan {
 }
 
 /// Replace each placeholder `import()` or `require()` specifier in `items`
-/// with the path from `from_filename` to the module it names.
-pub(super) fn resolve_lazy_import_placeholders(items: &mut [ModuleItem], from_filename: &str) {
+/// with the path from `from_filename` to the module it names, and each
+/// top-level declarator `x = require(namespace import placeholder)` with
+/// `import * as x from path`.
+pub(super) fn resolve_lazy_import_placeholders(items: &mut Vec<ModuleItem>, from_filename: &str) {
+    lower_namespace_import_placeholders(items, from_filename);
     let mut resolver = PlaceholderResolver { from_filename };
     for item in items {
         item.visit_mut_with(&mut resolver);
     }
+}
+
+/// Split each top-level variable declaration around its declarators that
+/// hold a namespace import placeholder, each of which becomes a namespace
+/// import of the module the placeholder names, in the same place. An
+/// exported declarator is exported again by name.
+fn lower_namespace_import_placeholders(items: &mut Vec<ModuleItem>, from_filename: &str) {
+    let holds_placeholder = |item: &ModuleItem| {
+        let var = match item {
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => var,
+            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {
+                decl: Decl::Var(var),
+                ..
+            })) => var,
+            _ => return false,
+        };
+        var.decls
+            .iter()
+            .any(|declarator| namespace_import_placeholder(declarator).is_some())
+    };
+    if !items.iter().any(holds_placeholder) {
+        return;
+    }
+    for item in std::mem::take(items) {
+        let (var, exported) = match item {
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => (var, None),
+            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {
+                span,
+                decl: Decl::Var(var),
+            })) => (var, Some(span)),
+            item => {
+                items.push(item);
+                continue;
+            }
+        };
+        let declaration = |decls: Vec<VarDeclarator>| {
+            let decl = Decl::Var(Box::new(VarDecl {
+                span: var.span,
+                ctxt: var.ctxt,
+                kind: var.kind,
+                declare: var.declare,
+                decls,
+            }));
+            match exported {
+                Some(span) => {
+                    ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { span, decl }))
+                }
+                None => ModuleItem::Stmt(Stmt::Decl(decl)),
+            }
+        };
+        let mut run = Vec::new();
+        for declarator in &var.decls {
+            let Some((local, target)) = namespace_import_placeholder(declarator) else {
+                run.push(declarator.clone());
+                continue;
+            };
+            if !run.is_empty() {
+                items.push(declaration(std::mem::take(&mut run)));
+            }
+            items.push(ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
+                span: declarator.span,
+                specifiers: vec![ImportSpecifier::Namespace(ImportStarAsSpecifier {
+                    span: local.span,
+                    local: local.clone(),
+                })],
+                src: Box::new(Str {
+                    span: declarator.span,
+                    value: relative_import_path(from_filename, target).into(),
+                    raw: None,
+                }),
+                type_only: false,
+                with: None,
+                phase: Default::default(),
+            })));
+            if let Some(span) = exported {
+                items.push(ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(
+                    NamedExport {
+                        span,
+                        specifiers: vec![ExportSpecifier::Named(ExportNamedSpecifier {
+                            span,
+                            orig: ModuleExportName::Ident(local.clone()),
+                            exported: None,
+                            is_type_only: false,
+                        })],
+                        src: None,
+                        type_only: false,
+                        with: None,
+                    },
+                )));
+            }
+        }
+        if !run.is_empty() {
+            items.push(declaration(run));
+        }
+    }
+}
+
+/// `x = require(namespace import placeholder)`: the binding and the
+/// filename the placeholder names.
+fn namespace_import_placeholder(declarator: &VarDeclarator) -> Option<(&Ident, &str)> {
+    let Pat::Ident(binding) = &declarator.name else {
+        return None;
+    };
+    let Expr::Call(call) = strip_parens(declarator.init.as_deref()?) else {
+        return None;
+    };
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    if !matches!(&**callee, Expr::Ident(id) if id.sym == "require") {
+        return None;
+    }
+    let [ExprOrSpread { spread: None, expr }] = call.args.as_slice() else {
+        return None;
+    };
+    let Expr::Lit(Lit::Str(specifier)) = &**expr else {
+        return None;
+    };
+    let target = specifier
+        .value
+        .as_str()?
+        .strip_prefix(NAMESPACE_IMPORT_PREFIX)?;
+    Some((&binding.id, target))
 }
 
 struct Loader {
@@ -859,12 +993,23 @@ impl VisitMut for PlaceholderResolver<'_> {
         let Expr::Lit(Lit::Str(specifier)) = &mut **expr else {
             return;
         };
-        let Some(target) = specifier
-            .value
-            .as_str()
-            .and_then(|value| value.strip_prefix(PLACEHOLDER_PREFIX))
-        else {
+        let Some(value) = specifier.value.as_str() else {
             return;
+        };
+        let target = match value.strip_prefix(PLACEHOLDER_PREFIX) {
+            Some(target) => target,
+            None => {
+                // A namespace import placeholder sits in a top-level
+                // declarator, which emission already lowered.
+                let Some(target) = value.strip_prefix(NAMESPACE_IMPORT_PREFIX) else {
+                    return;
+                };
+                debug_assert!(
+                    false,
+                    "namespace import placeholder outside a top-level declarator"
+                );
+                target
+            }
         };
         specifier.value = relative_import_path(self.from_filename, target).into();
         specifier.raw = None;

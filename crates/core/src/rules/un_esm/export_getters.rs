@@ -188,6 +188,19 @@ pub(crate) fn esbuild_to_esm_helpers(
     GetterHelpers::collect(module, &uses, unresolved_mark).to_esm
 }
 
+/// [`esbuild_to_esm_helpers`], with the bindings only the module's proven
+/// getter helpers use (esbuild `__copyProps`, `__hasOwnProp`, and the
+/// `Object` method aliases they read). A declaration of either set has no
+/// effect when it runs: a function, or a read of an `Object` member.
+pub(crate) fn esbuild_to_esm_helpers_with_dependencies(
+    module: &Module,
+    unresolved_mark: Mark,
+) -> (HashSet<BindingKey>, HashSet<BindingKey>) {
+    let uses = BindingUseIndex::collect(module);
+    let helpers = GetterHelpers::collect(module, &uses, unresolved_mark);
+    (helpers.to_esm, helpers.dependencies)
+}
+
 /// A top-level statement shaped like a helper call: `f(exports, { ... })`,
 /// `f(binding, "a", "b")`, or `module.exports = f(binding)`. Most modules
 /// have none, and then no binding analysis runs.

@@ -351,6 +351,7 @@ pub(super) fn emit_standalone_group(
         generated_source_map: code.points,
         verbatim_source_offset: None,
         mapped_in_every_mode: false,
+        to_esm_namespace_imports: false,
     }
 }
 
@@ -383,6 +384,9 @@ pub(super) fn emit_eager_commonjs_module(
         generated_source_map: code.points,
         verbatim_source_offset: None,
         mapped_in_every_mode: false,
+        // Each namespace import of the module is a `__toESM` declaration
+        // of one of its calls (`eager_commonjs`).
+        to_esm_namespace_imports: true,
     }
 }
 
@@ -406,6 +410,7 @@ pub(super) fn redirect_stub_modules(redirects: &HashMap<String, String>) -> Vec<
                 generated_source_map: Vec::new(),
                 verbatim_source_offset: None,
                 mapped_in_every_mode: false,
+                to_esm_namespace_imports: false,
             }
         })
         .collect()
@@ -489,6 +494,7 @@ pub(super) fn emit_entry(
         generated_source_map: code.points,
         verbatim_source_offset: None,
         mapped_in_every_mode: false,
+        to_esm_namespace_imports: false,
     }
 }
 

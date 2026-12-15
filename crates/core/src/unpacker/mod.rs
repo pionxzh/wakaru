@@ -107,6 +107,13 @@ pub struct UnpackedModule {
     /// Set when `code` is a byte-for-byte copy of the input starting at this
     /// offset, so every code offset maps to the input by a constant shift.
     pub verbatim_source_offset: Option<u32>,
+    /// Every namespace import of this CommonJS module in the output stands
+    /// for esbuild's one-argument `__toESM(require(...))` of it, which the
+    /// unpacker lowered itself: for a module not marked `__esModule`, a copy
+    /// of `module.exports` with `default` set to it, as a wildcard interop
+    /// helper returns. Unpack reads each such import as that call
+    /// ([`crate::require_edges::RequireEdges::collect`]).
+    pub to_esm_namespace_imports: bool,
 }
 
 /// Whether extraction records where printed code came from in the input

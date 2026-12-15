@@ -91,6 +91,7 @@ pub(super) fn detect_from_module(
             generated_source_map: emitted.points,
             verbatim_source_offset: emitted.verbatim_source_offset,
             mapped_in_every_mode: false,
+            to_esm_namespace_imports: false,
         });
     }
 

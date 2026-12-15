@@ -235,6 +235,7 @@ fn prepared_raw_scope_split_keeps_runnable_normalization() {
                 verbatim_source_offset: None,
                 mapped_in_every_mode: false,
                 code: "if (ready) run();".to_string(),
+                to_esm_namespace_imports: false,
             }],
             report_import_cycle_warnings: false,
             external_consumers: false,

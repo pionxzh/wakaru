@@ -170,6 +170,7 @@ pub(super) fn detect_from_module_prepared(
             generated_source_map: Vec::new(),
             verbatim_source_offset: None,
             mapped_in_every_mode: false,
+            to_esm_namespace_imports: false,
         });
         prepared.push(Some(prepared_module));
     }

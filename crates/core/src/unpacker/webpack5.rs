@@ -434,6 +434,7 @@ pub(super) fn detect_runtime_entry_from_module(
                     generated_source_map: Vec::new(),
                     verbatim_source_offset: Some(0),
                     mapped_in_every_mode: false,
+                    to_esm_namespace_imports: false,
                 }],
                 BundleFormat::Webpack5,
             ));
@@ -2307,6 +2308,7 @@ fn extract_modules_from_container(
             generated_source_map: Vec::new(),
             verbatim_source_offset: None,
             mapped_in_every_mode: false,
+            to_esm_namespace_imports: false,
         });
     }
 
@@ -2539,6 +2541,7 @@ fn extract_webpack5_modules_from_bootstrap(
                 generated_source_map: Vec::new(),
                 verbatim_source_offset: None,
                 mapped_in_every_mode: false,
+                to_esm_namespace_imports: false,
             });
         }
     }
@@ -2991,6 +2994,7 @@ fn append_synthetic_entry(
         generated_source_map,
         verbatim_source_offset: None,
         mapped_in_every_mode: false,
+        to_esm_namespace_imports: false,
     });
     prepared.push(None);
     true

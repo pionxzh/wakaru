@@ -535,6 +535,41 @@ fn import_repair_keeps_assigned_relocated_bindings_visible() {
 }
 
 #[test]
+fn namespace_import_placeholders_become_imports_in_place() {
+    GLOBALS.set(&Default::default(), || {
+        let cm: Lrc<SourceMap> = Default::default();
+        let module = super::super::parse_es_module(
+            r#"var a = 1, ns = require("\0wakaru-esbuild-namespace-import:lib/dep.js"), b = f(ns);
+export var other = require("\0wakaru-esbuild-namespace-import:dep2.js");
+var c = require("\0wakaru-esbuild-lazy-import:lib/dep.js");"#,
+            "dir/main.js",
+            cm.clone(),
+        )
+        .expect("fixture should parse");
+        let output = emit_items(
+            module.body,
+            "dir/main.js".to_string(),
+            cm,
+            SourcePositions::Discard,
+        )
+        .code;
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "var a = 1;",
+                "import * as ns from \"../lib/dep.js\";",
+                "var b = f(ns);",
+                "import * as other from \"../dep2.js\";",
+                "export { other };",
+                "var c = require(\"../lib/dep.js\");",
+            ],
+            "{output}"
+        );
+    });
+}
+
+#[test]
 fn import_augmentation_only_adds_specifiers_to_existing_sources() {
     let mut binding_to_filename = HashMap::default();
     binding_to_filename.insert((Atom::from("NT"), Default::default()), "NT.js".to_string());

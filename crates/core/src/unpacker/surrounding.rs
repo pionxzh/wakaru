@@ -234,6 +234,7 @@ impl SurroundingCode {
             generated_source_map,
             verbatim_source_offset: None,
             mapped_in_every_mode: false,
+            to_esm_namespace_imports: false,
         })
     }
 
@@ -646,6 +647,7 @@ pub(super) fn prelude_module(
         generated_source_map,
         verbatim_source_offset: None,
         mapped_in_every_mode: false,
+        to_esm_namespace_imports: false,
     })
 }
 

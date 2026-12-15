@@ -1288,7 +1288,8 @@ whole-chain recovery of `exports.a = exports.b = require("x")`),
 every fact-consuming recovery that imports a proven provider, the esbuild
 unpacker's writer relocation, which moves a top-level state writer into the
 module that owns the state, and its CommonJS factories that top-level
-`__toESM` declarations call, which become modules that `require` loads
+`__toESM` declarations call, which become modules that those
+declarations, now namespace imports, load
 (`unpacker/esbuild/eager_commonjs.rs`). esbuild writes that declaration for
 an `import` statement of the source, so the import ESM hoists is the
 source's own. Each of those modules runs at the first such import, as the

@@ -20,11 +20,19 @@
 //! does; Node registers the module before its body runs, so a cycle sees
 //! the partial exports, as the factory's preset `mod` gives them. So
 //! [`plan_eager_commonjs`] picks a set of factories that can all be emitted
-//! as plain CommonJS modules, with every call as `require("./dep.cjs")`.
-//! `UnEsm` then lowers `var import_dep = __toESM(require("./dep.cjs"))` to a
-//! namespace import as for any other esbuild `__toESM`
-//! (`import_hoisting_eagerness` in `docs/rewrite-assumptions.md`), and a
-//! call in a planned body stays a `require` at the same place.
+//! as plain CommonJS modules. A call in a planned body becomes
+//! `require("./dep.cjs")` at the same place, and a top-level
+//! `var import_dep = __toESM(require_dep())` becomes
+//! `import * as import_dep from "./dep.cjs"`, as `UnEsm` lowers any other
+//! esbuild `__toESM` (`import_hoisting_eagerness` in
+//! `docs/rewrite-assumptions.md`). Unpack lowers the declaration itself,
+//! proving `__toESM` and the absence of barriers on the bundle, so the
+//! decision does not depend on where the helper's declaration lands or what
+//! the emitted module looks like to `UnEsm`. The emitted module is marked
+//! ([`crate::unpacker::UnpackedModule::to_esm_namespace_imports`]), and
+//! unpack reads each namespace import of it as the `__toESM` call it
+//! replaced. The helper and the helpers only it used are dropped once
+//! nothing calls it ([`drop_unused_to_esm_helpers`]).
 //!
 //! The set is the greatest one where each factory:
 //!
@@ -32,8 +40,8 @@
 //! - reads and writes no top-level binding of the bundle but factories of
 //!   the set (it calls them);
 //! - occurs only as a zero-argument call, each in the body of a factory of
-//!   the set, at any depth, or as a top-level `__toESM` declaration UnEsm
-//!   will lower, and at least once.
+//!   the set, at any depth, or as a top-level `__toESM` declaration that
+//!   may become an import, and at least once.
 //!
 //! A factory on a cycle of such calls, a call of itself included, keeps
 //! its cached callable too. Node runs a cycle of CommonJS modules as the
@@ -46,12 +54,13 @@
 //! `export { require_dep as a }` to another chunk, or a top-level call in
 //! any other form. A `require` there would stay in an ES module and throw.
 //!
-//! A top-level declaration is lowered only when that is certain: the
+//! A top-level declaration becomes an import only when that is certain: the
 //! wrapper is esbuild's one-argument `__toESM` (the `isNodeMode` form keeps
 //! its call), the declarator's binding has one declaration and is never
-//! written, and no statement before it is a hoisting barrier in the emitted
-//! module. The declarator may share its declaration with others, as when a
-//! minifier merges neighbouring declarations (`var a = 1, import_dep =
+//! written, and no statement before it is a hoisting barrier, as `UnEsm`
+//! would count one in the emitted module ([`Hoisting`]). The declarator may
+//! share its declaration with others, as when a minifier merges
+//! neighbouring declarations (`var a = 1, import_dep =
 //! __toESM(require_dep()), b = f(import_dep)`): the rules before UnEsm split
 //! it into one declaration per declarator, so each declarator before it
 //! counts as a statement before it. Whichever module the declaration lands
@@ -125,7 +134,8 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::collections::{HashMap, HashSet};
-use crate::rules::{esbuild_to_esm_helpers, first_hoisting_barrier_declarator};
+use crate::rules::helper_matcher::removable_without_remaining_refs;
+use crate::rules::{esbuild_to_esm_helpers_with_dependencies, first_hoisting_barrier_declarator};
 use crate::unpacker::{
     has_use_strict_directive, stmts_have_function_level_return,
     stmts_have_function_level_special_bindings, use_strict_directive, BindingId,
@@ -133,7 +143,7 @@ use crate::unpacker::{
 use crate::utils::paren::strip_parens;
 
 use super::factories::Factory;
-use super::lazy_import::{binding_of, PLACEHOLDER_PREFIX};
+use super::lazy_import::{binding_of, NAMESPACE_IMPORT_PREFIX, PLACEHOLDER_PREFIX};
 
 /// Names a CommonJS module body gets from its wrapper or reads as globals.
 const MODULE_SCOPE_NAMES: [&str; 5] = ["exports", "module", "require", "__filename", "__dirname"];
@@ -145,18 +155,35 @@ pub(super) struct EagerCommonJsPlan {
     /// The factories ran in strict code: the bundle has top-level ES module
     /// syntax or a `"use strict"` prologue.
     strict: bool,
+    /// The proven `__toESM` helpers and the bindings only proven helpers
+    /// use, when a declaration becomes a namespace import: what may be left
+    /// unused once those declarations no longer call `__toESM`
+    /// ([`drop_unused_to_esm_helpers`]).
+    to_esm_helpers: HashSet<BindingId>,
 }
 
 struct EagerFactory {
-    /// Spans of every call, `require_dep()`.
-    calls: Vec<(u32, u32)>,
+    /// Spans of every call, `require_dep()`, with what it becomes.
+    calls: Vec<((u32, u32), EagerCall)>,
     /// Parameter references in the body to rename to `exports` or `module`,
     /// by identifier span.
     renames: HashMap<(u32, u32), (Atom, Atom)>,
 }
 
+/// What a call of a planned factory becomes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EagerCall {
+    /// `require("./dep.cjs")` in place of the call: a call in a planned
+    /// factory body.
+    Require,
+    /// `import * as import_dep from "./dep.cjs"` in place of the top-level
+    /// declaration `var import_dep = __toESM(require_dep())` holding the
+    /// call.
+    NamespaceImport,
+}
+
 /// The calls to rewrite, by span, with the filename each one requires.
-pub(super) type EagerCalls = HashMap<(u32, u32), String>;
+pub(super) type EagerCalls = HashMap<(u32, u32), (String, EagerCall)>;
 
 /// What a factory body reaches outside itself: the top-level bindings it
 /// references, and whether it writes one.
@@ -166,8 +193,8 @@ pub(super) struct FactoryReach<'a> {
 }
 
 impl EagerCommonJsPlan {
-    /// The spans of a planned factory's calls.
-    pub(super) fn call_spans(&self, binding: &BindingId) -> Option<&[(u32, u32)]> {
+    /// The spans of a planned factory's calls, with what each becomes.
+    pub(super) fn calls(&self, binding: &BindingId) -> Option<&[((u32, u32), EagerCall)]> {
         self.factories
             .get(binding)
             .map(|factory| factory.calls.as_slice())
@@ -196,8 +223,8 @@ impl EagerCommonJsPlan {
 /// `analysis_module` that can all be emitted as CommonJS modules: the
 /// greatest set whose every factory has a module body, reaches no top-level
 /// binding but factories of the set, and is called only from bodies of the
-/// set or by a `__toESM` declaration UnEsm will lower. `reach` gives each
-/// factory's [`FactoryReach`].
+/// set or by a `__toESM` declaration that becomes an import. `reach` gives
+/// each factory's [`FactoryReach`].
 pub(super) fn plan_eager_commonjs(
     analysis_module: &Module,
     factories: &[Factory],
@@ -226,21 +253,20 @@ pub(super) fn plan_eager_commonjs(
         return EagerCommonJsPlan::default();
     }
 
-    // The top-level `__toESM` declarators UnEsm will lower, by call span.
-    // Positions are `(item, declarator)`: the rules before UnEsm split a
-    // declaration into one per declarator, so a declarator before the call
+    // The top-level `__toESM` declarators that may become imports, by call
+    // span. Positions are `(item, declarator)`: the rules before UnEsm split
+    // a declaration into one per declarator, so a declarator before the call
     // in the same declaration is a statement before it there.
-    let first_barrier = first_hoisting_barrier_declarator(analysis_module, unresolved_mark, false);
-    let first_unproven = first_unproven_position(body, unresolved_mark);
-    let to_esm = esbuild_to_esm_helpers(analysis_module, unresolved_mark);
+    let hoisting = Hoisting::of(analysis_module, unresolved_mark);
+    let (to_esm, to_esm_dependencies) =
+        esbuild_to_esm_helpers_with_dependencies(analysis_module, unresolved_mark);
     let uses = BindingUseIndex::collect(analysis_module);
     let lowered: HashSet<(u32, u32)> = candidates
         .iter()
         .filter(|candidate| {
             let factory = commonjs_factories[&candidate.factory];
             factory.analysis_item_and_declarator() < candidate.position
-                && first_barrier.is_none_or(|barrier| barrier > candidate.position)
-                && first_unproven.is_none_or(|unproven| unproven >= candidate.position)
+                && hoisting.allows_import_at(candidate.position)
                 && to_esm.contains(&candidate.helper)
                 && uses.has_single_declaration(&candidate.binding)
                 && !uses.has_direct_write(&candidate.binding)
@@ -312,22 +338,190 @@ pub(super) fn plan_eager_commonjs(
         }
     }
 
-    let factories = planned
+    let factories: HashMap<BindingId, EagerFactory> = planned
         .into_iter()
         .map(|binding| {
+            // A top-level call left in a planned factory is a lowered
+            // declaration's.
             let calls = sites
                 .calls
                 .get(&binding)
-                .map(|calls| calls.iter().map(|(span, _)| *span).collect())
+                .map(|calls| {
+                    calls
+                        .iter()
+                        .map(|(span, caller)| match caller {
+                            Caller::TopLevel => (*span, EagerCall::NamespaceImport),
+                            _ => (*span, EagerCall::Require),
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             let renames = renames.remove(&binding).unwrap_or_default();
             (binding, EagerFactory { calls, renames })
         })
         .collect();
+    let imports = factories.values().any(|factory| {
+        factory
+            .calls
+            .iter()
+            .any(|(_, kind)| *kind == EagerCall::NamespaceImport)
+    });
     EagerCommonJsPlan {
         factories,
         strict: runs_strict(body),
+        to_esm_helpers: if imports {
+            let object_reads = object_member_aliases_read_by(body, &to_esm, unresolved_mark);
+            to_esm
+                .into_iter()
+                .chain(to_esm_dependencies)
+                .chain(object_reads)
+                .collect()
+        } else {
+            HashSet::default()
+        },
     }
+}
+
+/// The top-level `alias = Object.name` declarators (`var __create =
+/// Object.create`) whose binding the declarator of a helper in `helpers`
+/// reads.
+fn object_member_aliases_read_by(
+    body: &[ModuleItem],
+    helpers: &HashSet<BindingId>,
+    unresolved_mark: Mark,
+) -> HashSet<BindingId> {
+    let declarators = || {
+        body.iter()
+            .filter_map(|item| match item {
+                ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => Some(var),
+                _ => None,
+            })
+            .flat_map(|var| &var.decls)
+            .filter_map(
+                |declarator| match (&declarator.name, declarator.init.as_deref()) {
+                    (Pat::Ident(binding), Some(init)) => Some((binding_of(&binding.id), init)),
+                    _ => None,
+                },
+            )
+    };
+    let aliases: HashSet<BindingId> = declarators()
+        .filter(|(_, init)| {
+            let Expr::Member(MemberExpr {
+                obj,
+                prop: MemberProp::Ident(_),
+                ..
+            }) = strip_parens(init)
+            else {
+                return false;
+            };
+            matches!(strip_parens(obj), Expr::Ident(object)
+                if object.sym == "Object" && object.ctxt.outer() == unresolved_mark)
+        })
+        .map(|(binding, _)| binding)
+        .collect();
+    let mut reads = ReadsOf {
+        targets: &aliases,
+        found: HashSet::default(),
+    };
+    for (binding, init) in declarators() {
+        if helpers.contains(&binding) {
+            init.visit_with(&mut reads);
+        }
+    }
+    reads.found
+}
+
+/// The bindings of `targets` an expression reads.
+struct ReadsOf<'a> {
+    targets: &'a HashSet<BindingId>,
+    found: HashSet<BindingId>,
+}
+
+impl Visit for ReadsOf<'_> {
+    fn visit_ident(&mut self, ident: &Ident) {
+        let binding = binding_of(ident);
+        if self.targets.contains(&binding) {
+            self.found.insert(binding);
+        }
+    }
+}
+
+/// Remove the declarators of the plan's `__toESM` helpers and their
+/// dependencies that nothing references any more, from the entry items
+/// (`source_items` and the resolved `analysis_items`, item for item).
+/// `references` holds the top-level bindings the factory bodies reference.
+/// A helper still referenced keeps the helpers it references. Returns the
+/// indices of the items removed whole, in order.
+pub(super) fn drop_unused_to_esm_helpers(
+    plan: &EagerCommonJsPlan,
+    source_items: &mut Vec<ModuleItem>,
+    analysis_items: &mut Vec<ModuleItem>,
+    references: &HashSet<BindingId>,
+) -> Vec<usize> {
+    // Only variable declarators go; a helper declared as a function keeps
+    // the helpers it references.
+    let declarators: HashSet<BindingId> = analysis_items
+        .iter()
+        .filter_map(|item| match item {
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => Some(var),
+            _ => None,
+        })
+        .flat_map(|var| &var.decls)
+        .filter_map(|declarator| match &declarator.name {
+            Pat::Ident(binding) => Some(binding_of(&binding.id)),
+            _ => None,
+        })
+        .collect();
+    let candidates: HashSet<BindingId> = plan
+        .to_esm_helpers
+        .iter()
+        .filter(|helper| declarators.contains(*helper) && !references.contains(*helper))
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let removable = removable_without_remaining_refs(&*analysis_items, &candidates);
+    if removable.is_empty() {
+        return Vec::new();
+    }
+    let mut removed_items = Vec::new();
+    for (index, (source, analysis)) in source_items
+        .iter_mut()
+        .zip(analysis_items.iter_mut())
+        .enumerate()
+    {
+        let (
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(source))),
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(analysis))),
+        ) = (source, analysis)
+        else {
+            continue;
+        };
+        if source.decls.len() != analysis.decls.len() {
+            continue;
+        }
+        let keep: Vec<bool> = analysis
+            .decls
+            .iter()
+            .map(|declarator| {
+                !matches!(&declarator.name, Pat::Ident(binding)
+                    if removable.contains(&binding_of(&binding.id)))
+            })
+            .collect();
+        let mut kept = keep.iter();
+        source.decls.retain(|_| *kept.next().unwrap_or(&true));
+        let mut kept = keep.iter();
+        analysis.decls.retain(|_| *kept.next().unwrap_or(&true));
+        if analysis.decls.is_empty() {
+            removed_items.push(index);
+        }
+    }
+    for index in removed_items.iter().rev() {
+        source_items.remove(*index);
+        analysis_items.remove(*index);
+    }
+    removed_items
 }
 
 /// Whether code at the top level of the bundle (a module, or the body of
@@ -592,12 +786,47 @@ fn ident_callee(call: &CallExpr) -> Option<&Ident> {
     }
 }
 
+/// Where in the bundle a namespace import may take the place of a
+/// top-level declaration. An import runs before every statement of its
+/// module, so the statements of the bundle before the declaration must not
+/// observe the module it imports running early.
+struct Hoisting {
+    /// The first hoisting barrier in the bundle: a write of a global, a
+    /// require that stays a call, or a discarded call into a binding a
+    /// `__toESM` declaration holds ([`first_hoisting_barrier_declarator`]).
+    first_barrier: Option<(usize, usize)>,
+    /// The first statement that could become one in the module unpack
+    /// emits ([`first_unproven_position`]).
+    first_unproven: Option<(usize, usize)>,
+}
+
+impl Hoisting {
+    fn of(analysis_module: &Module, unresolved_mark: Mark) -> Self {
+        Self {
+            first_barrier: first_hoisting_barrier_declarator(
+                analysis_module,
+                unresolved_mark,
+                false,
+            ),
+            first_unproven: first_unproven_position(&analysis_module.body, unresolved_mark),
+        }
+    }
+
+    /// Whether the declarator at `(item, declarator)` may become an import.
+    fn allows_import_at(&self, position: (usize, usize)) -> bool {
+        self.first_barrier.is_none_or(|barrier| barrier > position)
+            && self
+                .first_unproven
+                .is_none_or(|unproven| unproven >= position)
+    }
+}
+
 /// The `(item, declarator)` position of the first statement that could be a
 /// hoisting barrier in the module unpack emits, placed before a planned
 /// declaration, with each variable declaration read per declarator.
 ///
-/// UnEsm finds barriers in the emitted module after the earlier rules ran,
-/// not in the bundle. A statement keeps its text there, but a top-level
+/// A barrier counts as UnEsm would count one in the emitted module after
+/// the earlier rules ran, not in the bundle. A statement keeps its text there, but a top-level
 /// binding it calls through may have become an import, which UnEsm counts as
 /// a required binding: `setup();` or `helper.run();` then is a discarded
 /// call into a required module. The earlier rules also split sequences into
@@ -1146,23 +1375,50 @@ struct CallRewriter<'a> {
     ctxt: SyntaxContext,
 }
 
+impl CallRewriter<'_> {
+    /// The planned call `call` holds: itself, or for `__toESM(call)` of a
+    /// call that becomes a namespace import, its argument.
+    fn planned<'c>(&self, call: &'c CallExpr) -> Option<(&'c CallExpr, &str, EagerCall)> {
+        let span = |call: &CallExpr| (call.span.lo.0, call.span.hi.0);
+        if let Some((filename, EagerCall::Require)) = self.calls.get(&span(call)) {
+            return Some((call, filename, EagerCall::Require));
+        }
+        let [ExprOrSpread { spread: None, expr }] = call.args.as_slice() else {
+            return None;
+        };
+        let Expr::Call(argument) = strip_parens(expr) else {
+            return None;
+        };
+        match self.calls.get(&span(argument)) {
+            Some((filename, EagerCall::NamespaceImport)) => {
+                Some((argument, filename, EagerCall::NamespaceImport))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl VisitMut for CallRewriter<'_> {
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
         if let Expr::Call(call) = expr {
-            if let Some(filename) = self.calls.get(&(call.span.lo.0, call.span.hi.0)) {
+            if let Some((planned, filename, kind)) = self.planned(call) {
+                let prefix = match kind {
+                    EagerCall::Require => PLACEHOLDER_PREFIX,
+                    EagerCall::NamespaceImport => NAMESPACE_IMPORT_PREFIX,
+                };
                 *expr = Expr::Call(CallExpr {
-                    span: call.span,
-                    ctxt: call.ctxt,
+                    span: planned.span,
+                    ctxt: planned.ctxt,
                     callee: Callee::Expr(Box::new(Expr::Ident(Ident::new(
                         "require".into(),
-                        call.span,
+                        planned.span,
                         self.ctxt,
                     )))),
                     args: vec![ExprOrSpread {
                         spread: None,
                         expr: Box::new(Expr::Lit(Lit::Str(Str {
-                            span: call.span,
-                            value: format!("{PLACEHOLDER_PREFIX}{filename}").into(),
+                            span: planned.span,
+                            value: format!("{prefix}{filename}").into(),
                             raw: None,
                         }))),
                     }],

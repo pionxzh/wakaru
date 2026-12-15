@@ -33,7 +33,8 @@ use bindings::{
 };
 use dynamic_require::plan_dynamic_require;
 use eager_commonjs::{
-    plan_eager_commonjs, rewrite_eager_calls, rewrite_eager_calls_in_body, EagerCalls, FactoryReach,
+    drop_unused_to_esm_helpers, plan_eager_commonjs, rewrite_eager_calls,
+    rewrite_eager_calls_in_body, EagerCalls, FactoryReach,
 };
 use emit::{
     emit_eager_commonjs_module, emit_entry, emit_merged_module_plan, emit_standalone_group,
@@ -461,9 +462,9 @@ fn detect_from_prepared_factories(
             .cloned()
             .unwrap_or_else(|| dedup_filename(&factory.filename, &mut global_seen));
 
-        if let Some(calls) = eager_commonjs.call_spans(&factory.binding) {
-            for call in calls {
-                eager_calls.insert(*call, filename.clone());
+        if let Some(calls) = eager_commonjs.calls(&factory.binding) {
+            for (call, kind) in calls {
+                eager_calls.insert(*call, (filename.clone(), *kind));
             }
             eager_modules.push(PendingFactory {
                 body_stmts: eager_commonjs.module_body(&factory.binding, factory.body_stmts),
@@ -568,6 +569,26 @@ fn detect_from_prepared_factories(
             &eager_calls,
             Some(unresolved_mark),
         );
+        // The declarations that became namespace imports no longer call
+        // `__toESM`.
+        let factory_references: HashSet<BindingId> = pending_factories
+            .iter()
+            .chain(&eager_modules)
+            .flat_map(|factory| factory.referenced_bindings.iter().cloned())
+            .collect();
+        let removed = drop_unused_to_esm_helpers(
+            &eager_commonjs,
+            &mut entry_items,
+            &mut analysis_entry_items,
+            &factory_references,
+        );
+        if !removed.is_empty() {
+            drop_unowned_helper_sibling_indices = drop_unowned_helper_sibling_indices
+                .into_iter()
+                .filter(|index| removed.binary_search(index).is_err())
+                .map(|index| index - removed.partition_point(|removed| *removed < index))
+                .collect();
+        }
     }
 
     // Phase 5: split scope-hoisted modules out of the entry items.

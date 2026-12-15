@@ -7,8 +7,9 @@ use std::sync::Arc;
 use anyhow::{bail, Result};
 use swc_core::common::{sync::Lrc, Globals, Mark, SourceMap, SyntaxContext, DUMMY_SP, GLOBALS};
 use swc_core::ecma::ast::{
-    AssignExpr, AssignOp, AssignTarget, Decl, Expr, ExprStmt, Ident, IdentName, MemberExpr,
-    MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit, SimpleAssignTarget, Stmt, VarDeclKind,
+    AssignExpr, AssignOp, AssignTarget, Decl, Expr, ExprStmt, Ident, IdentName, ImportSpecifier,
+    MemberExpr, MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit, SimpleAssignTarget, Stmt,
+    VarDeclKind,
 };
 use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
@@ -45,13 +46,16 @@ use super::schedule::par_map_largest_first;
 use super::source_index::{build_composed_output_sourcemap, InputOrigin};
 use super::webpack_commonjs_runtime::normalize_webpack_commonjs_runtime;
 use super::{recover_late_esm_from_factory_iifes, LateEsmRecoveryOptions};
+use crate::analysis::{binding_id, BindingId};
+use crate::collections::HashSet;
 use crate::facts::{
-    add_proven_helper_exports, collect_commonjs_default_object, collect_commonjs_value_is_default,
-    collect_default_object_tail, collect_esbuild_object_helper_exports, collect_input_is_es_module,
-    collect_marks_es_module, collect_module_facts_with_helpers, collect_module_facts_with_mark,
+    add_proven_helper_exports, canonical_module_key, collect_commonjs_default_object,
+    collect_commonjs_value_is_default, collect_default_object_tail,
+    collect_esbuild_object_helper_exports, collect_input_is_es_module, collect_marks_es_module,
+    collect_module_facts_with_helpers, collect_module_facts_with_mark,
     collect_never_names_es_module, collect_replaces_module_exports,
-    collect_require_returns_exports_object, is_normalized_commonjs_default, HelperFacts,
-    ModuleFactsMap,
+    collect_require_returns_exports_object, is_normalized_commonjs_default, resolve_module_key,
+    HelperFacts, ModuleFactsMap,
 };
 use crate::interface_plan::{
     exports_from_requires, exports_only_whole_value, passthrough_source, required_whole_value,
@@ -302,13 +306,17 @@ fn phase_2_range() -> RulePipelineOptions<'static> {
 /// Phase 1a's rule range: every rule before `UnEsm`. Returns the module's
 /// require edges: each call's form and interop, read on the input, and its
 /// uses, read on the AST `UnEsm` will see.
+/// `to_esm_imports` names the namespace imports that stand for
+/// `__toESM(require(...))` ([`to_esm_namespace_import_bindings`]).
 fn run_rules_before_un_esm(
     module: &mut Module,
     unresolved_mark: Mark,
     level: RewriteLevel,
     filename: &str,
+    to_esm_imports: &HashSet<BindingId>,
 ) -> RequireEdges {
-    let mut edges = RequireEdges::collect(module, unresolved_mark);
+    let mut edges =
+        RequireEdges::collect_with_to_esm_imports(module, unresolved_mark, to_esm_imports);
     apply_rules(
         module,
         unresolved_mark,
@@ -322,6 +330,35 @@ fn run_rules_before_un_esm(
         edges.add_uses(module, unresolved_mark, &local_helpers);
     }
     edges
+}
+
+/// The bindings of the namespace imports in `module` of a module whose
+/// every namespace import stands for esbuild's `__toESM(require(...))` of it
+/// ([`crate::unpacker::UnpackedModule::to_esm_namespace_imports`]);
+/// `to_esm_providers` holds the canonical keys of those modules.
+fn to_esm_namespace_import_bindings(
+    module: &Module,
+    filename: &str,
+    to_esm_providers: &HashSet<String>,
+) -> HashSet<BindingId> {
+    if to_esm_providers.is_empty() {
+        return HashSet::default();
+    }
+    module
+        .body
+        .iter()
+        .filter_map(|item| {
+            let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
+                return None;
+            };
+            let [ImportSpecifier::Namespace(namespace)] = import.specifiers.as_slice() else {
+                return None;
+            };
+            let source = import.src.value.as_str()?;
+            resolve_module_key(|key| to_esm_providers.contains(key), Some(filename), source)?;
+            Some(binding_id(&namespace.local))
+        })
+        .collect()
 }
 
 /// Phase 1b's rule range: `UnEsm` alone, on the AST Phase 1a left. Returns
@@ -746,6 +783,11 @@ pub(super) fn unpack_multi_module_with_plan(
     let report_import_cycle_warnings = modules
         .iter()
         .all(|module| module.report_import_cycle_warnings);
+    let to_esm_providers: HashSet<String> = modules
+        .iter()
+        .filter(|prepared| prepared.module.to_esm_namespace_imports)
+        .map(|prepared| canonical_module_key(&prepared.module.filename))
+        .collect();
     let reserved_public_paths = modules
         .iter()
         .filter(|module| module.reserved_public_path)
@@ -962,6 +1004,11 @@ pub(super) fn unpack_multi_module_with_plan(
             };
             let esbuild_object_helpers =
                 collect_esbuild_object_helper_exports(&module, unresolved_mark);
+            let to_esm_imports = to_esm_namespace_import_bindings(
+                &module,
+                &unpacked.module.filename,
+                &to_esm_providers,
+            );
             let require_edges = {
                 let span = tracing::info_span!("phase1: rules");
                 let _enter = span.enter();
@@ -970,6 +1017,7 @@ pub(super) fn unpack_multi_module_with_plan(
                     unresolved_mark,
                     options.level,
                     &unpacked.module.filename,
+                    &to_esm_imports,
                 )
             };
             let exports_object_writable = !module
@@ -2005,7 +2053,13 @@ mod tests {
             let unresolved_mark = Mark::new();
             module.visit_mut_with(&mut resolver(unresolved_mark, Mark::new(), false));
             let level = RewriteLevel::Standard;
-            let edges = run_rules_before_un_esm(&mut module, unresolved_mark, level, "consumer.js");
+            let edges = run_rules_before_un_esm(
+                &mut module,
+                unresolved_mark,
+                level,
+                "consumer.js",
+                &HashSet::default(),
+            );
             let tags = run_un_esm_range(&mut module, unresolved_mark, level, "consumer.js", None);
             let mut keys: Vec<_> = tags
                 .iter()

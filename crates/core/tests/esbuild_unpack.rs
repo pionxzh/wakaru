@@ -6611,16 +6611,17 @@ fn esm_import_of_a_commonjs_module_becomes_an_import() {
 }
 
 #[test]
-fn esm_import_of_a_commonjs_module_raw_requires_the_module() {
+fn esm_import_of_a_commonjs_module_raw_imports_the_module() {
     let pairs = expect_unpack_raw(ESM_IMPORT_OF_COMMONJS);
     let provider = module_code(&pairs, "alpha.cjs");
     assert!(provider.contains("module.exports = value"), "{provider}");
     assert!(!provider.contains("require_alpha"), "{provider}");
     let entry = entry_code(&pairs);
     assert!(
-        entry.contains(r#"var import_alpha = __toESM(require("./alpha.cjs"));"#),
+        entry.contains(r#"import * as import_alpha from "./alpha.cjs";"#),
         "{entry}"
     );
+    assert!(!entry.contains("__toESM"), "{entry}");
 }
 
 #[test]
@@ -7101,8 +7102,9 @@ fn keeps_a_cached_callable(pairs: &[(String, String)]) -> bool {
 #[test]
 fn commonjs_factories_that_require_each_other_become_modules() {
     // Every call of the three factories sits in another one's body or is
-    // a declaration UnEsm lowers: each becomes a module, and each call a
-    // `require` the modules convert to imports.
+    // a declaration that becomes an import: each becomes a module, each
+    // declaration an import, and each call a `require` the modules convert
+    // to imports.
     let pairs = expect_unpack(COMMONJS_REQUIRE_CHAIN, "bundle.js");
     assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
     assert!(!keeps_a_cached_callable(&pairs), "{pairs:#?}");
@@ -7112,6 +7114,45 @@ fn commonjs_factories_that_require_each_other_become_modules() {
     );
     let entry = entry_code(&pairs);
     assert!(entry.contains("return `${label}|${label_1}`"), "{entry}");
+}
+
+#[test]
+fn commonjs_import_declarations_become_namespace_imports_in_unpack() {
+    // Unpack writes each import itself, so the entry it emits imports both
+    // modules and keeps neither `__toESM` nor the helpers only it used.
+    let pairs = expect_unpack_raw(COMMONJS_REQUIRE_CHAIN);
+    let entry = entry_code(&pairs);
+    assert_eq!(entry.matches("import * as ").count(), 2, "{entry}");
+    for gone in [
+        "__esModule",
+        "Object.create",
+        "getOwnPropertyNames",
+        "require",
+    ] {
+        assert!(!entry.contains(gone), "{gone}: {entry}");
+    }
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.mjs` (`import
+/// alpha from "./alpha.cjs"; import { fromBeta } from "./other.js"; export
+/// function run() { return alpha.tag + ":" + fromBeta() }`), where
+/// `other.js` imports `beta.cjs` and exports `fromBeta = () => beta.tag`.
+/// An `.mjs` importer calls `__toESM` in its `isNodeMode` form.
+const NODE_MODE_AND_PLAIN_COMMONJS_IMPORTS: &str = r#"var l=Object.create;var e=Object.defineProperty;var x=Object.getOwnPropertyDescriptor;var B=Object.getOwnPropertyNames;var s=Object.getPrototypeOf,d=Object.prototype.hasOwnProperty;var p=(r,t)=>()=>(t||r((t={exports:{}}).exports,t),t.exports);var j=(r,t,a,m)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of B(t))!d.call(r,o)&&o!==a&&e(r,o,{get:()=>t[o],enumerable:!(m=x(t,o))||m.enumerable});return r};var f=(r,t,a)=>(a=r!=null?l(s(r)):{},j(t||!r||!r.__esModule?e(a,"default",{value:r,enumerable:!0}):a,r));var g=p(n=>{n.tag="alpha"});var u=p(i=>{i.tag="beta"});var h=f(g(),1);var b=f(u()),c=()=>b.default.tag;function z(){return h.default.tag+":"+c()}export{z as run};"#;
+
+#[test]
+fn to_esm_helper_still_called_stays_when_a_declaration_becomes_an_import() {
+    // The `isNodeMode` declaration keeps `alpha`'s cached callable and its
+    // `__toESM` call; `beta`'s becomes an import.
+    let pairs = expect_unpack_raw(NODE_MODE_AND_PLAIN_COMMONJS_IMPORTS);
+    let entry = entry_code(&pairs);
+    assert_eq!(entry.matches("import * as ").count(), 1, "{entry}");
+    assert!(entry.contains("__esModule"), "{entry}");
+    let pairs = expect_unpack(NODE_MODE_AND_PLAIN_COMMONJS_IMPORTS, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    assert!(keeps_a_cached_callable(&pairs), "{pairs:#?}");
+    let entry = entry_code(&pairs);
+    assert!(!entry.contains("require"), "{entry}");
 }
 
 /// esbuild@0.25 `--bundle --format=esm --minify` of `main.js`, which calls
@@ -7246,7 +7287,7 @@ const COMMONJS_IMPORTED_BY_TWO_SPLIT_MODULES: &str = r#"var l=Object.create;var 
 fn commonjs_factory_imported_by_two_split_modules_stays_lazy() {
     // The `__export` call before each import declaration may become a
     // barrier where unpack makes its helper an import, so neither
-    // declaration is one UnEsm is sure to lower.
+    // declaration may become an import.
     let pairs = expect_unpack(COMMONJS_IMPORTED_BY_TWO_SPLIT_MODULES, "bundle.js");
     assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
     let counter = module_code(&pairs, "p.js");

@@ -118,6 +118,7 @@ pub(super) fn detect_from_module(
             generated_source_map: emitted.source_map,
             verbatim_source_offset: None,
             mapped_in_every_mode: true,
+            to_esm_namespace_imports: false,
         });
     }
 
