@@ -37,8 +37,8 @@
 //! must be no barrier in the bundle and unable to become one
 //! ([`first_unproven_position`]).
 //! The body must also mean the same as a module body: no `return`, `this`,
-//! or `arguments` of the factory function, `module` read only as
-//! `module.exports`, no other binding or global named `exports`, `module`,
+//! or `arguments` of the factory function, `module` used only
+//! in the ways below, no other binding or global named `exports`, `module`,
 //! `require`, `__filename`, or `__dirname`, and no shorthand property naming
 //! a parameter that takes a new name. One use of the global `require` is
 //! allowed: a direct call of one string literal that is not a path,
@@ -51,14 +51,46 @@
 //! (`dynamic_require.rs`). A variable or relative specifier, or any other
 //! use of `require`, keeps the factory. The factory body must read and write
 //! no top-level binding of the bundle.
+//!
+//! The factory's `module` is `{ exports: {} }`; a CommonJS module object
+//! has more properties. A use of `module` is allowed only where both
+//! objects give the same result, which covers UMD wrappers that test their
+//! host (`typeof module == "object" && typeof module.exports == "object"`,
+//! `module && !module.nodeType && module`):
+//! - `module.exports`, read or written: the same property on both.
+//! - `typeof module`: `"object"` for both.
+//! - `module` where only its truthiness counts: the operand of `!`, the
+//!   test of `?:`, `if`, `while`, `do … while`, or `for`, and the left
+//!   operand of `&&`, whose value is the result only when falsy. Inside a
+//!   tested expression the operands of `&&`, `||`, `??`, and the branches
+//!   of `?:` are tested too. Both objects are truthy. `module || x` whose
+//!   value is used is refused, since its result is the object itself.
+//! - `module.nodeType`: neither object nor its prototype chain has the
+//!   property, so a read gives `undefined` on both and a write adds an own
+//!   property to both.
+//!
+//! A local may hold the module object when its declarator's initializer is
+//! `module` or a `&&` chain ending in it (`var hostModule = hostExports &&
+//! module && !module.nodeType && module`), maybe through another such
+//! local: every operand of the chain gives the same result on both objects,
+//! so the local holds the module object on both or the same falsy value on
+//! both. Every other use of the local must be one allowed for `module`
+//! above; another declaration or a write of it, or `hostModule.require`,
+//! keeps the factory. `module.id`, `module.hot`, `module` passed to a
+//! function or stored elsewhere, and any other property read through
+//! `module` keep it too, since they read what only one object has.
+//! Every reference to the parameter, bare uses included, is renamed to
+//! `module`.
+//!
 //! Every other factory keeps its cached callable.
 
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Spanned, SyntaxContext};
 use swc_core::ecma::ast::{
-    ArrowExpr, ArrowFunctionBody, AssignPatProp, CallExpr, Callee, Class, Decl, ExportDecl, Expr,
-    ExprOrSpread, ExprStmt, Function, Ident, Lit, MemberExpr, MemberProp, Module, ModuleDecl,
-    ModuleItem, Pat, Prop, PropOrSpread, SeqExpr, Stmt, Str, VarDeclarator,
+    ArrowExpr, ArrowFunctionBody, AssignPatProp, BinExpr, BinaryOp, CallExpr, Callee, Class,
+    CondExpr, Decl, DoWhileStmt, ExportDecl, Expr, ExprOrSpread, ExprStmt, ForStmt, Function,
+    Ident, IfStmt, Lit, MemberExpr, MemberProp, Module, ModuleDecl, ModuleItem, Pat, Prop,
+    PropOrSpread, SeqExpr, Stmt, Str, UnaryExpr, UnaryOp, VarDeclarator, WhileStmt,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -434,9 +466,12 @@ fn module_body_renames(
         .zip(["exports", "module"])
         .map(|(param, name)| (binding_of(param), Atom::from(name)))
         .collect();
+    let module_param = params.get(1).map(|(binding, _)| binding);
+    let aliases = module_aliases(stmts, module_param);
     let mut check = BodyNames {
         params: &params,
-        module_param: params.get(1).map(|(binding, _)| binding),
+        module_param,
+        aliases: &aliases,
         unresolved_mark,
         renames: HashMap::default(),
         valid: true,
@@ -507,12 +542,72 @@ fn factory_function(
     Some((params, FactoryBody::Stmts(&function.body.as_ref()?.stmts)))
 }
 
+/// The locals of a factory body that hold its module object: each is
+/// declared by a declarator whose initializer is the module object or a
+/// `&&` chain ending in it (`var hostModule = module && !module.nodeType &&
+/// module`), maybe through another such local. [`BodyNames`] then allows
+/// each use of these locals only where it allows the module object itself.
+fn module_aliases(stmts: &[Stmt], module_param: Option<&BindingId>) -> HashSet<BindingId> {
+    let mut aliases = HashSet::default();
+    let Some(module_param) = module_param else {
+        return aliases;
+    };
+    let mut declarators = ChainDeclarators::default();
+    for stmt in stmts {
+        stmt.visit_with(&mut declarators);
+    }
+    loop {
+        let found: Vec<BindingId> = declarators
+            .0
+            .iter()
+            .filter(|(binding, last)| {
+                !aliases.contains(binding) && (last == module_param || aliases.contains(last))
+            })
+            .map(|(binding, _)| binding.clone())
+            .collect();
+        if found.is_empty() {
+            return aliases;
+        }
+        aliases.extend(found);
+    }
+}
+
+/// The identifier `expr` evaluates to unless a `&&` operand before it is
+/// falsy: `expr` itself or the last operand of its `&&` chain.
+fn chain_last_ident(expr: &Expr) -> Option<&Ident> {
+    match strip_parens(expr) {
+        Expr::Ident(ident) => Some(ident),
+        Expr::Bin(bin) if bin.op == BinaryOp::LogicalAnd => chain_last_ident(&bin.right),
+        _ => None,
+    }
+}
+
+/// `(name, last)` of each `name = … && last` declarator, whose plain
+/// identifier name is not one the module scope reserves.
+#[derive(Default)]
+struct ChainDeclarators(Vec<(BindingId, BindingId)>);
+
+impl Visit for ChainDeclarators {
+    fn visit_var_declarator(&mut self, declarator: &VarDeclarator) {
+        if let (Pat::Ident(name), Some(init)) = (&declarator.name, declarator.init.as_deref()) {
+            if let Some(last) = chain_last_ident(init) {
+                if !MODULE_SCOPE_NAMES.contains(&name.id.sym.as_ref()) {
+                    self.0.push((binding_of(&name.id), binding_of(last)));
+                }
+            }
+        }
+        declarator.visit_children_with(self);
+    }
+}
+
 /// Checks the names a factory body uses and records its parameter
 /// references.
 struct BodyNames<'a> {
     /// `(parameter, wrapper name)`: `exports`, then `module`.
     params: &'a [(BindingId, Atom)],
     module_param: Option<&'a BindingId>,
+    /// Locals that hold the module object ([`module_aliases`]).
+    aliases: &'a HashSet<BindingId>,
     unresolved_mark: Mark,
     renames: HashMap<(u32, u32), (Atom, Atom)>,
     valid: bool,
@@ -535,16 +630,89 @@ impl Visit for BodyNames<'_> {
 
     fn visit_member_expr(&mut self, member: &MemberExpr) {
         // `module.exports` is the one property a factory's module object
-        // shares with a CommonJS module's.
+        // shares with a CommonJS module's, and neither has a `nodeType`.
         if let Expr::Ident(object) = &*member.obj {
-            if self.module_param == Some(&binding_of(object))
-                && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "exports")
+            if self.is_module_object(object)
+                && matches!(&member.prop, MemberProp::Ident(prop)
+                    if prop.sym == "exports" || prop.sym == "nodeType")
             {
                 self.record(object);
                 return;
             }
         }
         member.visit_children_with(self);
+    }
+
+    fn visit_unary_expr(&mut self, unary: &UnaryExpr) {
+        match unary.op {
+            UnaryOp::TypeOf => {
+                if let Expr::Ident(object) = strip_parens(&unary.arg) {
+                    if self.is_module_object(object) {
+                        self.record(object);
+                        return;
+                    }
+                }
+                unary.visit_children_with(self);
+            }
+            UnaryOp::Bang => self.visit_test(&unary.arg),
+            _ => unary.visit_children_with(self),
+        }
+    }
+
+    fn visit_bin_expr(&mut self, bin: &BinExpr) {
+        // The left operand of `&&` is the result only when it is falsy, and
+        // the module object never is.
+        if bin.op == BinaryOp::LogicalAnd {
+            self.visit_test(&bin.left);
+            bin.right.visit_with(self);
+        } else {
+            bin.visit_children_with(self);
+        }
+    }
+
+    fn visit_cond_expr(&mut self, cond: &CondExpr) {
+        self.visit_test(&cond.test);
+        cond.cons.visit_with(self);
+        cond.alt.visit_with(self);
+    }
+
+    fn visit_if_stmt(&mut self, stmt: &IfStmt) {
+        self.visit_test(&stmt.test);
+        stmt.cons.visit_with(self);
+        stmt.alt.visit_with(self);
+    }
+
+    fn visit_while_stmt(&mut self, stmt: &WhileStmt) {
+        self.visit_test(&stmt.test);
+        stmt.body.visit_with(self);
+    }
+
+    fn visit_do_while_stmt(&mut self, stmt: &DoWhileStmt) {
+        stmt.body.visit_with(self);
+        self.visit_test(&stmt.test);
+    }
+
+    fn visit_for_stmt(&mut self, stmt: &ForStmt) {
+        stmt.init.visit_with(self);
+        if let Some(test) = &stmt.test {
+            self.visit_test(test);
+        }
+        stmt.update.visit_with(self);
+        stmt.body.visit_with(self);
+    }
+
+    fn visit_var_declarator(&mut self, declarator: &VarDeclarator) {
+        // An alias's own declarator: its initializer hands it the module
+        // object through the last operand of its `&&` chain.
+        if let (Pat::Ident(name), Some(init)) = (&declarator.name, declarator.init.as_deref()) {
+            if self.aliases.contains(&binding_of(&name.id))
+                && chain_last_ident(init).is_some_and(|last| self.is_module_object(last))
+            {
+                self.visit_alias_init(init);
+                return;
+            }
+        }
+        declarator.visit_children_with(self);
     }
 
     fn visit_call_expr(&mut self, call: &CallExpr) {
@@ -555,11 +723,13 @@ impl Visit for BodyNames<'_> {
     }
 
     fn visit_ident(&mut self, ident: &Ident) {
-        let binding = binding_of(ident);
-        if self.module_param == Some(&binding) {
+        // Any use of the module object, or of an alias, that the visits
+        // above did not allow.
+        if self.is_module_object(ident) {
             self.valid = false;
             return;
         }
+        let binding = binding_of(ident);
         if self.params.iter().any(|(param, _)| *param == binding) {
             self.record(ident);
         } else if MODULE_SCOPE_NAMES.contains(&ident.sym.as_ref()) {
@@ -569,6 +739,53 @@ impl Visit for BodyNames<'_> {
 }
 
 impl BodyNames<'_> {
+    /// The module parameter or a local that holds the module object.
+    fn is_module_object(&self, ident: &Ident) -> bool {
+        let binding = binding_of(ident);
+        self.module_param == Some(&binding) || self.aliases.contains(&binding)
+    }
+
+    /// Visits an expression whose value is only tested for truthiness: the
+    /// module object may stand there, since both module objects are truthy.
+    /// Its operands keep that position through `&&`, `||`, `??`, and the
+    /// branches of `?:`.
+    fn visit_test(&mut self, expr: &Expr) {
+        match strip_parens(expr) {
+            Expr::Ident(ident) if self.is_module_object(ident) => self.record(ident),
+            Expr::Bin(bin)
+                if matches!(
+                    bin.op,
+                    BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::NullishCoalescing
+                ) =>
+            {
+                self.visit_test(&bin.left);
+                self.visit_test(&bin.right);
+            }
+            Expr::Cond(cond) => {
+                self.visit_test(&cond.test);
+                self.visit_test(&cond.cons);
+                self.visit_test(&cond.alt);
+            }
+            other => other.visit_with(self),
+        }
+    }
+
+    /// Visits the initializer of an alias: the last operand of its `&&`
+    /// chain is the module object or an alias, every other one a test.
+    fn visit_alias_init(&mut self, expr: &Expr) {
+        match strip_parens(expr) {
+            Expr::Ident(ident) if self.is_module_object(ident) => self.record(ident),
+            Expr::Bin(bin) if bin.op == BinaryOp::LogicalAnd => {
+                self.visit_test(&bin.left);
+                self.visit_alias_init(&bin.right);
+            }
+            other => {
+                self.valid = false;
+                other.visit_with(self);
+            }
+        }
+    }
+
     /// `require("lib")`: the global `require` called directly with one
     /// string literal that is not a relative or absolute path, so the
     /// module's own `require` resolves it as the host's did.

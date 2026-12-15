@@ -7214,3 +7214,167 @@ fn commonjs_factory_with_another_require_use_stays_lazy() {
         assert!(!entry.contains("require("), "{entry}");
     }
 }
+
+/// esbuild@0.25 `--bundle --format=esm` of `main.js` (`import alpha from
+/// "./alpha.cjs"; export function run() { return alpha.value; }`), where
+/// `alpha.cjs` is a UMD wrapper that tests the module object:
+/// `(function (root, factory) { if (typeof module === "object" && typeof
+/// module.exports === "object") { module.exports = factory(); } else if
+/// (typeof define === "function" && define.amd) { define([], factory); }
+/// else { root.alpha = factory(); } })(globalThis, function () { return {
+/// value: "alpha" }; });`.
+const ESM_IMPORT_OF_UMD: &str = r#"var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+
+// alpha.cjs
+var require_alpha = __commonJS({
+  "alpha.cjs"(exports, module) {
+    (function(root, factory) {
+      if (typeof module === "object" && typeof module.exports === "object") {
+        module.exports = factory();
+      } else if (typeof define === "function" && define.amd) {
+        define([], factory);
+      } else {
+        root.alpha = factory();
+      }
+    })(globalThis, function() {
+      return { value: "alpha" };
+    });
+  }
+});
+
+// main.js
+var import_alpha = __toESM(require_alpha());
+function run() {
+  return import_alpha.default.value;
+}
+export {
+  run
+};
+"#;
+
+/// [`ESM_IMPORT_OF_UMD`] with `--minify`.
+const MINIFIED_ESM_IMPORT_OF_UMD: &str = r#"var a=Object.create;var p=Object.defineProperty;var r=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,d=Object.prototype.hasOwnProperty;var h=(n,e)=>()=>(e||n((e={exports:{}}).exports,e),e.exports);var b=(n,e,o,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let t of s(e))!d.call(n,t)&&t!==o&&p(n,t,{get:()=>e[t],enumerable:!(i=r(e,t))||i.enumerable});return n};var m=(n,e,o)=>(o=n!=null?a(c(n)):{},b(e||!n||!n.__esModule?p(o,"default",{value:n,enumerable:!0}):o,n));var l=h((j,f)=>{(function(n,e){typeof f=="object"&&typeof f.exports=="object"?f.exports=e():typeof define=="function"&&define.amd?define([],e):n.alpha=e()})(globalThis,function(){return{value:"alpha"}})});var u=m(l());function v(){return u.default.value}export{v as run};"#;
+
+/// [`ESM_IMPORT_OF_UMD`] with `--format=iife --minify`.
+const MINIFIED_IIFE_IMPORT_OF_UMD: &str = r#"(()=>{var a=Object.create;var p=Object.defineProperty;var r=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var c=Object.getPrototypeOf,d=Object.prototype.hasOwnProperty;var h=(n,e)=>()=>(e||n((e={exports:{}}).exports,e),e.exports);var b=(n,e,o,i)=>{if(e&&typeof e=="object"||typeof e=="function")for(let t of s(e))!d.call(n,t)&&t!==o&&p(n,t,{get:()=>e[t],enumerable:!(i=r(e,t))||i.enumerable});return n};var m=(n,e,o)=>(o=n!=null?a(c(n)):{},b(e||!n||!n.__esModule?p(o,"default",{value:n,enumerable:!0}):o,n));var l=h((j,f)=>{(function(n,e){typeof f=="object"&&typeof f.exports=="object"?f.exports=e():typeof define=="function"&&define.amd?define([],e):n.alpha=e()})(globalThis,function(){return{value:"alpha"}})});var u=m(l());function v(){return u.default.value}})();"#;
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (as for
+/// [`ESM_IMPORT_OF_UMD`]), where `alpha.cjs` detects its module object
+/// through locals: `var hostExports = typeof exports == "object" && exports
+/// && !exports.nodeType && exports; var hostModule = hostExports && typeof
+/// module == "object" && module && !module.nodeType && module; var
+/// sharedExports = hostModule && hostModule.exports === hostExports;
+/// function beta() { return "beta"; } beta.value = sharedExports; if
+/// (hostModule) { (hostModule.exports = beta).beta = beta; hostExports.beta
+/// = beta; } else { globalThis.beta = beta; }`.
+const MINIFIED_ESM_IMPORT_OF_ALIASED_MODULE: &str = r#"var v=Object.create;var l=Object.defineProperty;var x=Object.getOwnPropertyDescriptor;var c=Object.getOwnPropertyNames;var d=Object.getPrototypeOf,y=Object.prototype.hasOwnProperty;var m=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports);var T=(t,e,o,f)=>{if(e&&typeof e=="object"||typeof e=="function")for(let r of c(e))!y.call(t,r)&&r!==o&&l(t,r,{get:()=>e[r],enumerable:!(f=x(e,r))||f.enumerable});return t};var h=(t,e,o)=>(o=t!=null?v(d(t)):{},T(e||!t||!t.__esModule?l(o,"default",{value:t,enumerable:!0}):o,t));var s=m((p,n)=>{var b=typeof p=="object"&&p&&!p.nodeType&&p,u=b&&typeof n=="object"&&n&&!n.nodeType&&n,j=u&&u.exports===b;function a(){return"beta"}a.value=j;u?((u.exports=a).beta=a,b.beta=a):globalThis.beta=a});var i=h(s());function g(){return i.default.value}export{g as run};"#;
+
+/// [`MINIFIED_ESM_IMPORT_OF_ALIASED_MODULE`] with `--format=iife`.
+const MINIFIED_IIFE_IMPORT_OF_ALIASED_MODULE: &str = r#"(()=>{var v=Object.create;var l=Object.defineProperty;var x=Object.getOwnPropertyDescriptor;var c=Object.getOwnPropertyNames;var d=Object.getPrototypeOf,y=Object.prototype.hasOwnProperty;var m=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports);var T=(t,e,o,f)=>{if(e&&typeof e=="object"||typeof e=="function")for(let r of c(e))!y.call(t,r)&&r!==o&&l(t,r,{get:()=>e[r],enumerable:!(f=x(e,r))||f.enumerable});return t};var h=(t,e,o)=>(o=t!=null?v(d(t)):{},T(e||!t||!t.__esModule?l(o,"default",{value:t,enumerable:!0}):o,t));var s=m((p,n)=>{var b=typeof p=="object"&&p&&!p.nodeType&&p,u=b&&typeof n=="object"&&n&&!n.nodeType&&n,j=u&&u.exports===b;function a(){return"beta"}a.value=j;u?((u.exports=a).beta=a,b.beta=a):globalThis.beta=a});var i=h(s());function g(){return i.default.value}})();"#;
+
+#[test]
+fn esm_import_of_a_umd_module_becomes_an_import() {
+    for bundle in [
+        ESM_IMPORT_OF_UMD,
+        MINIFIED_ESM_IMPORT_OF_UMD,
+        MINIFIED_IIFE_IMPORT_OF_UMD,
+        MINIFIED_ESM_IMPORT_OF_ALIASED_MODULE,
+        MINIFIED_IIFE_IMPORT_OF_ALIASED_MODULE,
+    ] {
+        let (provider, entry) = commonjs_import_outputs(bundle);
+        // The factory body runs as module code, and its tests read the
+        // module's own `module`.
+        assert!(!provider.contains("__wakaru_"), "{provider}");
+        assert!(!provider.contains("export function"), "{provider}");
+        assert!(
+            provider.contains(r#"typeof module === "object""#),
+            "{provider}"
+        );
+        assert!(
+            provider
+                .contains(r#"typeof module === "object" && typeof module.exports === "object""#)
+                || provider.contains("module && !module.nodeType && module;"),
+            "{provider}"
+        );
+        // The entry imports it.
+        assert!(entry.starts_with("import * as "), "{entry}");
+        for leftover in ["__esModule", "getOwnPropertyNames", "require"] {
+            assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
+        }
+    }
+}
+
+#[test]
+fn commonjs_factory_with_another_module_use_stays_lazy() {
+    // Edits of [`MINIFIED_ESM_IMPORT_OF_UMD`] and
+    // [`MINIFIED_ESM_IMPORT_OF_ALIASED_MODULE`] (`f` and `n` are the module
+    // parameters, `u` the local that holds the module object): a property a
+    // CommonJS module object has and the factory's lacks, the module object
+    // passed to a function, and the local read for such a property, or
+    // assigned the module object through `||`, whose result is the object,
+    // or written.
+    let umd = |replacement: &str| {
+        let original = r#"typeof f=="object"&&typeof f.exports=="object"?f.exports=e()"#;
+        let bundle = MINIFIED_ESM_IMPORT_OF_UMD.replace(original, replacement);
+        assert_ne!(bundle, MINIFIED_ESM_IMPORT_OF_UMD);
+        (bundle, "l")
+    };
+    let free = |replacement: &str| {
+        let original = "j=u&&u.exports===b;";
+        let bundle = MINIFIED_ESM_IMPORT_OF_ALIASED_MODULE.replace(original, replacement);
+        assert_ne!(bundle, MINIFIED_ESM_IMPORT_OF_ALIASED_MODULE);
+        (bundle, "s")
+    };
+    for ((bundle, factory), kept) in [
+        (
+            umd(r#"typeof f=="object"&&typeof f.id=="string"?f.exports=e()"#),
+            ".id",
+        ),
+        (umd(r#"typeof f=="object"&&f.hot?f.exports=e()"#), ".hot"),
+        (
+            umd(r#"typeof f=="object"&&typeof f.exports=="object"?f.exports=e(f)"#),
+            "e(f)",
+        ),
+        (
+            free("j=u&&u.exports===b,k=u&&u.require&&u.require(\"util\");"),
+            ".require",
+        ),
+        (free("j=u&&u.exports===b,k=n||{};"), "|| {}"),
+        (free("j=u&&u.exports===b;u=null;"), "u = null"),
+    ] {
+        let pairs = expect_unpack(&bundle, "bundle.js");
+        assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+        let provider = module_code(&pairs, &format!("{factory}.js"));
+        assert!(
+            provider.contains(&format!("export function {factory}()")),
+            "{provider}"
+        );
+        assert!(provider.contains(kept), "{kept}:\n{provider}");
+        let entry = entry_code(&pairs);
+        assert!(entry.contains(&format!("{factory}()")), "{entry}");
+    }
+}

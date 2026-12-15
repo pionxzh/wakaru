@@ -163,7 +163,12 @@ attempted in order — first match wins:
    statement before it. The `isNodeMode` form `__toESM(require_x(), 1)`, a
    call inside a function, and a factory called from more than one place
    keep the cached callable
-   (`unpacker/esbuild/eager_commonjs.rs` lists every condition). esbuild's
+   (`unpacker/esbuild/eager_commonjs.rs` lists every condition). The body
+   may test its module object as a UMD wrapper does (`typeof module`,
+   `module && !module.nodeType && module`, `module.exports`), directly or
+   through a local that holds it; a property only a CommonJS module object
+   has (`module.id`, `module.hot`), or `module` passed along, keeps the
+   cached callable, since the factory's `module` is `{ exports: {} }`. esbuild's
    dynamic-require helper (`var __require = ((x) => typeof require !==
    "undefined" ? require : …)(…)`), proven by the same body check as in
    heuristic splitting, is dropped and each call becomes the `require` call
