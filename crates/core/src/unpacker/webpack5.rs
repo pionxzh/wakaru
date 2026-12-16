@@ -33,11 +33,11 @@ use crate::unpacker::webpack_common::{
 };
 use crate::unpacker::{chunk_prelude, surrounding};
 use crate::unpacker::{
-    deconflict_runtime_binding_renames, emit_module_with_positions, source_fallback_for_stmts,
-    spans_byte_ranges, stmts_have_function_level_return,
-    stmts_have_function_level_special_bindings, BundleFormat, DetectedBundle,
-    DetectedModuleFailure, MappedCode, PreparedModuleAst, SourcePositions, UnpackResult,
-    UnpackedModule,
+    deconflict_runtime_binding_renames, emit_module_with_positions, has_use_strict_directive,
+    module_runs_strict, source_fallback_for_stmts, spans_byte_ranges,
+    stmts_have_function_level_return, stmts_have_function_level_special_bindings,
+    use_strict_directive, BundleFormat, DetectedBundle, DetectedModuleFailure, MappedCode,
+    PreparedModuleAst, SourcePositions, UnpackResult, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
@@ -312,6 +312,7 @@ pub(super) fn detect_from_module_prepared(
 ) -> Option<DetectedBundle> {
     let span = tracing::info_span!("webpack5: detect_from_module");
     let _enter = span.enter();
+    let outer_strict = module_runs_strict(&module.body);
     for (idx, item) in module.body.iter().enumerate() {
         let ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) = item else {
             continue;
@@ -325,6 +326,7 @@ pub(super) fn detect_from_module_prepared(
             None,
             positions,
             SurroundingItems::around(&module.body, idx),
+            outer_strict,
         ) {
             return Some(result);
         }
@@ -401,12 +403,15 @@ fn detect_webpack5_top_level(
         span: DUMMY_SP,
         stmts,
     };
+    // The statements are the file's, so their own prologue says whether the
+    // factories ran strict.
     extract_webpack5_modules_with_plan(
         &bootstrap_body,
         cm,
         Some(require_plan),
         positions,
         SurroundingItems::default(),
+        false,
     )
 }
 
@@ -783,6 +788,10 @@ pub(super) fn detect_chunk_from_module_prepared(
     // Prelude items before the first push: only their declarations can be
     // bound for the chunk's modules (see `PreludeNames::plan`).
     let mut prelude_before_push = 0;
+    // With every module strict, webpack writes one `"use strict"` at the top
+    // of the chunk file instead of one per factory; an ES module chunk is
+    // strict as a whole.
+    let strict = module_runs_strict(&module.body);
     for (idx, item) in module.body.iter().enumerate() {
         if push_items.is_empty() {
             prelude_before_push = prelude_items.len();
@@ -803,7 +812,7 @@ pub(super) fn detect_chunk_from_module_prepared(
             } else if idx == chunk.modules_item {
                 first_chunk_id = first_numeric_chunk_id(chunk.ids);
                 let extracted = because(
-                    extract_modules_from_container(&chunk.modules, cm.clone()),
+                    extract_modules_from_container(&chunk.modules, cm.clone(), strict),
                     SplitRefusalReason::FactoryRecovery,
                 )?;
                 push_items.push(item);
@@ -829,7 +838,7 @@ pub(super) fn detect_chunk_from_module_prepared(
                 first_chunk_id = first_numeric_chunk_id(chunk_ids);
             }
             let extracted = because(
-                extract_modules_from_container(&modules_container, cm.clone()),
+                extract_modules_from_container(&modules_container, cm.clone(), strict),
                 SplitRefusalReason::FactoryRecovery,
             )?;
             push_items.push(item);
@@ -844,7 +853,7 @@ pub(super) fn detect_chunk_from_module_prepared(
             all_absent_string_ids.extend(extracted.absent_string_ids);
         } else if let Some(modules_container) = extract_commonjs_chunk_modules(expr) {
             has_commonjs_chunk = true;
-            let extracted = extract_modules_from_container(&modules_container, cm.clone())?;
+            let extracted = extract_modules_from_container(&modules_container, cm.clone(), strict)?;
             all_modules.extend(extracted.modules);
             all_prepared.extend(extracted.prepared);
             all_failures.extend(extracted.failures);
@@ -2146,10 +2155,12 @@ struct PreparedWebpack5Factories {
 /// Runtime-parameter reuse and free-name capture keep one factory opaque.
 /// `isolate_fatal` does the same for any other normalization failure; only
 /// translated factories opt in, because their detector already reports
-/// failures per module.
+/// failures per module. `strict` says the factories ran in strict code:
+/// see [`normalize_extracted_webpack_module`].
 fn prepare_webpack5_factories(
     module_entries: &[Webpack5ModuleDescriptor<'_>],
     isolate_fatal: bool,
+    strict: bool,
 ) -> Option<PreparedWebpack5Factories> {
     let mut opaque_filenames: HashMap<String, DetectedModuleFailure> = HashMap::default();
     // Webpack 4 chunks prepared through this path may carry the generated
@@ -2199,6 +2210,7 @@ fn prepare_webpack5_factories(
                 &id_to_filename,
                 &str_id_to_filename,
                 &module_decorator_ids,
+                strict,
             ) {
                 Ok((ast, absent)) => {
                     if !absent.is_empty() {
@@ -2250,7 +2262,8 @@ pub(super) struct TranslatedWebpackFactory {
 
 /// Prepare translated factories with the webpack 5 normalizer. The prepared
 /// sidecar is aligned with `factories`; `None` means the whole container must
-/// keep its original fallback.
+/// keep its original fallback. A translated body carries its own
+/// `"use strict"` when it needs one.
 pub(super) fn prepare_translated_webpack_factories(
     factories: &[TranslatedWebpackFactory],
 ) -> Option<(
@@ -2267,7 +2280,7 @@ pub(super) fn prepare_translated_webpack_factories(
             body_stmts: &factory.body,
         })
         .collect::<Vec<_>>();
-    let prepared = prepare_webpack5_factories(&descriptors, true)?;
+    let prepared = prepare_webpack5_factories(&descriptors, true, false)?;
     Some((prepared.prepared, prepared.failures))
 }
 
@@ -2284,6 +2297,7 @@ struct ExtractedWebpack5Modules {
 fn extract_modules_from_container(
     modules_container: &Webpack5ModulesContainer<'_>,
     cm: Lrc<SourceMap>,
+    strict: bool,
 ) -> Option<ExtractedWebpack5Modules> {
     let span = tracing::info_span!(
         "webpack5: extract_modules_from_object",
@@ -2293,7 +2307,7 @@ fn extract_modules_from_container(
 
     let module_entries = collect_module_descriptors(modules_container)?;
 
-    let prepared_factories = prepare_webpack5_factories(&module_entries, false)?;
+    let prepared_factories = prepare_webpack5_factories(&module_entries, false, strict)?;
 
     let mut modules = Vec::new();
     for entry in &module_entries {
@@ -2327,7 +2341,13 @@ fn extract_modules_from_container(
 
 /// `require_plan`, when the caller already gated the region, is reused for
 /// container validation and entry extraction instead of resolving the region
-/// again. `surrounding` is the input's top-level code around a bootstrap IIFE.
+/// again. `surrounding` is the input's top-level code around a bootstrap IIFE,
+/// and `outer_strict` says that code is strict.
+///
+/// With every module strict, webpack writes one `"use strict"` at the top of
+/// the bootstrap (or of the file) and drops it from each factory. The
+/// factories, and the startup when entry.js holds nothing else, ran in that
+/// strict code, so their modules start with `"use strict"`.
 ///
 /// A bootstrap IIFE whose concatenated root wraps modules in the `.cw`
 /// runtime first splits with those modules as extra table modules (see
@@ -2339,9 +2359,12 @@ fn extract_webpack5_modules_with_plan(
     require_plan: Option<RequireFnPlan>,
     positions: SourcePositions,
     surrounding: SurroundingItems<'_>,
+    outer_strict: bool,
 ) -> Option<DetectedBundle> {
     if require_plan.is_none() {
-        if let Some(split) = super::webpack5_cw::split_table_wrappers(bootstrap_body, &cm) {
+        if let Some(split) =
+            super::webpack5_cw::split_table_wrappers(bootstrap_body, &cm, outer_strict)
+        {
             // A refusal here is not the input's: the plain split runs next.
             let (result, _) = refusal::capture(|| {
                 extract_webpack5_modules_from_bootstrap(
@@ -2350,6 +2373,7 @@ fn extract_webpack5_modules_with_plan(
                     None,
                     positions,
                     surrounding,
+                    outer_strict,
                     Some(&split),
                 )
             });
@@ -2364,6 +2388,7 @@ fn extract_webpack5_modules_with_plan(
         require_plan,
         positions,
         surrounding,
+        outer_strict,
         None,
     )
 }
@@ -2377,10 +2402,12 @@ fn extract_webpack5_modules_from_bootstrap(
     mut require_plan: Option<RequireFnPlan>,
     positions: SourcePositions,
     surrounding: SurroundingItems<'_>,
+    outer_strict: bool,
     wrapped: Option<&super::webpack5_cw::TableWrapperSplit>,
 ) -> Option<DetectedBundle> {
     let span = tracing::info_span!("webpack5: extract_modules");
     let _enter = span.enter();
+    let strict = outer_strict || has_use_strict_directive(&bootstrap_body.stmts);
 
     // The top-level fallback found its table with the strict scan and passes
     // its plan; only an IIFE bootstrap may own an empty table.
@@ -2502,7 +2529,7 @@ fn extract_webpack5_modules_from_bootstrap(
         str_id_to_filename,
         absent_string_ids,
     } = because(
-        prepare_webpack5_factories(&module_entries, false),
+        prepare_webpack5_factories(&module_entries, false, strict),
         SplitRefusalReason::FactoryRecovery,
     )?;
     // An opaque wrapped module would keep its raw body, which still calls
@@ -2586,6 +2613,9 @@ fn extract_webpack5_modules_from_bootstrap(
         str_id_to_filename,
         positions,
         surrounding: &surrounding,
+        // Code around a strict bootstrap in a sloppy file stays sloppy, so
+        // entry.js can take the directive only when it holds no such code.
+        strict: outer_strict || strict && surrounding.is_empty(),
     };
 
     let (direct_entry_id, direct_entry_consumer) = match require_plan.as_ref() {
@@ -3036,6 +3066,8 @@ struct EntryEmitter<'a> {
     str_id_to_filename: &'a HashMap<String, String>,
     positions: SourcePositions,
     surrounding: &'a SurroundingCode,
+    /// All of entry.js ran in strict code.
+    strict: bool,
 }
 
 impl EntryEmitter<'_> {
@@ -3068,6 +3100,11 @@ impl EntryEmitter<'_> {
             .is_none()
         {
             return (ranges, None);
+        }
+        if self.strict && !module_runs_strict(&synthetic_module.body) {
+            synthetic_module
+                .body
+                .insert(0, ModuleItem::Stmt(use_strict_directive()));
         }
         if apply_fixer(&mut synthetic_module).is_err() {
             return (ranges, None);
@@ -5138,6 +5175,7 @@ fn prepare_webpack5_module(
     id_to_filename: &HashMap<usize, String>,
     str_id_to_filename: &HashMap<String, String>,
     module_decorator_ids: &HashSet<String>,
+    strict: bool,
 ) -> Result<(PreparedModuleAst, HashSet<String>), FactoryNormalizationError> {
     let span = tracing::info_span!("webpack5: prepare_module");
     let _enter = span.enter();
@@ -5150,6 +5188,7 @@ fn prepare_webpack5_module(
                 id_to_filename,
                 str_id_to_filename,
                 module_decorator_ids,
+                strict,
             )?;
         let span = tracing::info_span!("webpack5: fixer");
         let _enter = span.enter();
@@ -5193,11 +5232,16 @@ fn factory_param_syms(params: &Webpack5FactoryParams<'_>) -> Vec<Atom> {
 /// rewrites extracted module references, expands `require.n`, and removes
 /// webpack runtime helper/decorator noise. General decompiler rules run later
 /// in the driver pipeline.
+///
+/// A factory that ran in strict code (`strict`) keeps its strictness as a
+/// file of its own: the module starts with `"use strict"` unless its own
+/// prologue has one.
 fn normalize_extracted_webpack_module(
     descriptor: &Webpack5ModuleDescriptor<'_>,
     id_to_filename: &HashMap<usize, String>,
     str_id_to_filename: &HashMap<String, String>,
     module_decorator_ids: &HashSet<String>,
+    strict: bool,
 ) -> Result<(Module, Mark, HashSet<String>), FactoryNormalizationError> {
     let mut synthetic_module = build_module_from_stmts(descriptor.body_stmts.to_vec());
 
@@ -5328,6 +5372,12 @@ fn normalize_extracted_webpack_module(
         // the shared structural detector prepares through this path. Expose
         // the generated wrapper body before the driver reaches UnEsm.
         unwrap_webpack_global_envelopes(&mut synthetic_module, unresolved_mark, decorated_module);
+    }
+
+    if strict && !module_runs_strict(&synthetic_module.body) {
+        synthetic_module
+            .body
+            .insert(0, ModuleItem::Stmt(use_strict_directive()));
     }
 
     Ok((synthetic_module, unresolved_mark, absent_string_ids))

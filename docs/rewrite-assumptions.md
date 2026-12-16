@@ -1433,10 +1433,12 @@ and webpack 4's module decorator reduces to `module`
 Every other read stays and reads Node's field.
 
 Strict mode is no part of this assumption: an emitted module has to run in
-the mode its factory ran in. The esbuild closure and the webpack 5 `cw`
-path give a module a `"use strict"` directive when the bundle code around
-its factory was strict ([unpacking.md](unpacking.md#detection-order-and-supported-shapes),
-[unpacking.md](unpacking.md#webpack-5-concatenated-commonjs-modules)).
+the mode its factory ran in. The esbuild closure, the webpack 5 `cw` path,
+and webpack 5 module tables and chunks give a module a `"use strict"`
+directive when the bundle code around its factory was strict
+([unpacking.md](unpacking.md#detection-order-and-supported-shapes),
+[unpacking.md](unpacking.md#webpack-5-concatenated-commonjs-modules),
+[unpacking.md](unpacking.md#factory-normalization-and-failure-boundaries)).
 
 Affects: every unpacker that emits a factory as a CommonJS module: webpack 4
 and 5 module tables and chunks, the webpack 5 `cw` path, browserify and

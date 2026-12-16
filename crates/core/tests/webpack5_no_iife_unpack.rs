@@ -165,3 +165,30 @@ console.log(__webpack_require__(0));
         entry.1
     );
 }
+
+#[test]
+fn webpack5_no_iife_strict_file_keeps_commonjs_modules_strict() {
+    // producer webpack@5.113.0 mode production target node output.iife false
+    // optimization.concatenateModules false: the file's prologue holds the
+    // one `"use strict"` and the factories have none. 626 stays CommonJS;
+    // 557 becomes an ES module.
+    let source = r#""use strict";var __webpack_modules__={557(_,e){e.J=function(){return void 0===this}()},626(_){globalThis.never?_.exports=1:_.exports=function(){return void 0===this}}};const __webpack_module_cache__={};function __webpack_require__(_){const e=__webpack_module_cache__[_];if(void 0!==e)return e.exports;const r=__webpack_module_cache__[_]={exports:{}};return __webpack_modules__[_](r,r.exports,__webpack_require__),r.exports}let __webpack_exports__={};var _flag_js__WEBPACK_IMPORTED_MODULE_0__=__webpack_require__(557),_probe_cjs__WEBPACK_IMPORTED_MODULE_1__=__webpack_require__(626);globalThis.result=[_flag_js__WEBPACK_IMPORTED_MODULE_0__.J,_probe_cjs__WEBPACK_IMPORTED_MODULE_1__()].join();"#;
+    let modules = expect_unpack(source, "bundle.js");
+    let module = |filename: &str| {
+        modules
+            .iter()
+            .find(|(name, _)| name == filename)
+            .map(|(_, code)| code.as_str())
+            .unwrap_or_else(|| panic!("missing {filename}"))
+    };
+    let provider = module("module-626.js");
+    assert!(
+        provider.starts_with("\"use strict\";") && provider.contains("module.exports = function"),
+        "{provider}"
+    );
+    let flag = module("module-557.js");
+    assert!(
+        flag.contains("export const") && !flag.contains("use strict"),
+        "{flag}"
+    );
+}

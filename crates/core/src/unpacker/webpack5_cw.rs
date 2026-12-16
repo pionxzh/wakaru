@@ -58,11 +58,11 @@ use crate::unpacker::surrounding::{IdentNameCollector, SurroundingCode, Surround
 use crate::unpacker::webpack5::{prepare_translated_webpack_factories, TranslatedWebpackFactory};
 use crate::unpacker::webpack_common::webpack_module_filename;
 use crate::unpacker::{
-    emit_module_with_positions, has_use_strict_directive, source_fallback_for_stmts,
-    spans_byte_ranges, stmts_have_function_level_arguments_or_new_target,
-    stmts_have_function_level_return, stmts_have_function_level_special_bindings,
-    use_strict_directive, BundleFormat, DetectedBundle, SourcePositions, UnpackResult,
-    UnpackedModule,
+    emit_module_with_positions, has_use_strict_directive, module_runs_strict,
+    source_fallback_for_stmts, spans_byte_ranges,
+    stmts_have_function_level_arguments_or_new_target, stmts_have_function_level_return,
+    stmts_have_function_level_special_bindings, use_strict_directive, BundleFormat, DetectedBundle,
+    SourcePositions, UnpackResult, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
@@ -151,7 +151,10 @@ pub(super) fn detect_from_bootstrap(
         )?;
     }
 
-    let strict = bootstrap_is_strict(module_items, bundle_idx, bootstrap_body);
+    // The bootstrap's own prologue or the file's makes the wrapped bodies
+    // strict.
+    let strict =
+        has_use_strict_directive(&bootstrap_body.stmts) || module_runs_strict(module_items);
     let filenames = wrapper_filenames(&cm, &stmts, &wrappers);
     let id_to_filename: HashMap<Id, String> = wrappers
         .iter()
@@ -1732,29 +1735,6 @@ impl VisitMut for ClearContexts {
     }
 }
 
-/// The bootstrap's own prologue or the file's makes the wrapped bodies strict.
-fn bootstrap_is_strict(
-    module_items: &[ModuleItem],
-    bundle_idx: usize,
-    bootstrap_body: &FunctionBody,
-) -> bool {
-    if has_use_strict_directive(&bootstrap_body.stmts) {
-        return true;
-    }
-    let prologue: Vec<Stmt> = module_items[..bundle_idx]
-        .iter()
-        .map_while(|item| match item {
-            ModuleItem::Stmt(stmt @ Stmt::Expr(ExprStmt { expr, .. }))
-                if matches!(&**expr, Expr::Lit(Lit::Str(_))) =>
-            {
-                Some(stmt.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    prologue.len() == bundle_idx && has_use_strict_directive(&prologue)
-}
-
 /// One filename per wrapper: the path in webpack's `// MODULE: <path>`
 /// comment right before a single-declarator declaration, otherwise
 /// `module-cw-<n>.js` by declaration order. Names are unique and never
@@ -1913,9 +1893,14 @@ struct ScopeBinding {
 /// one of the orders above does not hold, a body reads another binding
 /// around it or observes its function boundary, or the bootstrap has a
 /// `with` statement or a direct `eval`.
+///
+/// `outer_strict` says the code around the bootstrap is strict; the wrapped
+/// bodies then start with `"use strict"` as when the bootstrap's own
+/// prologue has it.
 pub(super) fn split_table_wrappers(
     bootstrap_body: &FunctionBody,
     cm: &SourceMap,
+    outer_strict: bool,
 ) -> Option<TableWrapperSplit> {
     if !bootstrap_body.stmts.iter().any(stmt_holds_runtime) {
         return None;
@@ -2429,7 +2414,8 @@ pub(super) fn split_table_wrappers(
         (0..namespaces.len())
             .map(|index| webpack_module_filename(&format!("cw-namespace-{index}"))),
     );
-    let strict = has_use_strict_directive(&bootstrap_body.stmts)
+    let strict = outer_strict
+        || has_use_strict_directive(&bootstrap_body.stmts)
         || matches!(scope, WrapperScope::Iife { .. }) && has_use_strict_directive(scope_body);
     let removed: HashSet<(usize, usize)> = wrapped
         .iter()

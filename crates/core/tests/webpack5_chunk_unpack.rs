@@ -859,10 +859,14 @@ fn assert_prelude_required_by_every_module(pairs: &[(String, String)]) {
         "the ESM module must import the prelude first, got:\n{}",
         file(pairs, "module-240.js")
     );
+    // A strict chunk file gives the CommonJS module its directive first.
+    let commonjs = file(pairs, "module-311.js");
+    let body = commonjs
+        .strip_prefix("\"use strict\";\n")
+        .unwrap_or(commonjs);
     assert!(
-        file(pairs, "module-311.js").starts_with(r#"require("./prelude-204.js");"#),
-        "the CommonJS module must require the prelude first, got:\n{}",
-        file(pairs, "module-311.js")
+        body.starts_with(r#"require("./prelude-204.js");"#),
+        "the CommonJS module must require the prelude first, got:\n{commonjs}"
     );
 }
 
@@ -1010,10 +1014,14 @@ fn chunk_module_reading_a_prelude_declaration_imports_it() {
             && reader.contains("export const label = l(function"),
         "module 240 must import the helper and export `label`, got:\n{reader}"
     );
-    // Module 311 stays CommonJS (its `require` is inside a function).
+    // Module 311 stays CommonJS (its `require` is inside a function), and
+    // keeps the strict mode of the chunk file.
     let commonjs = file(&pairs, "module-311.js");
     assert!(
-        commonjs.starts_with(r#"const { l } = require("./prelude-204.js");"#),
+        commonjs.starts_with(
+            r#""use strict";
+const { l } = require("./prelude-204.js");"#
+        ),
         "module 311 must bind the helper, got:\n{commonjs}"
     );
     let other = file(&pairs, "module-312.js");
@@ -1378,4 +1386,78 @@ fn module_exporting_a_modules_table_without_ids_is_not_a_chunk() {
     let source =
         "export const modules = {\n  11111: (module, exports) => { exports.value = 1; }\n};\n";
     assert_stays_one_file(source);
+}
+
+#[test]
+fn webpack5_strict_chunk_keeps_commonjs_modules_strict() {
+    // producer webpack@5.113.0 `import()` of a strict CommonJS module that
+    // stays CommonJS: with every module strict, the chunk file starts with
+    // the one `"use strict"` and the factory has none.
+    for (source, filename) in [
+        // mode production target web (JSONP push)
+        (
+            r#""use strict";(Array.isArray(self.webpackChunk)?self.webpackChunk:self.webpackChunk=[]).push([["src_probe_cjs"],{626(e){globalThis.never?e.exports=1:e.exports=function(){return void 0===this}}}]);"#,
+            "module-626.js",
+        ),
+        // mode development target web
+        (
+            r#""use strict";
+(Array.isArray(self["webpackChunk"]) ? self["webpackChunk"] : (self["webpackChunk"] = [])).push([["src_probe_cjs"],{
+
+/***/ "./src/probe.cjs"
+/*!***********************!*\
+  !*** ./src/probe.cjs ***!
+  \***********************/
+(module) {
+
+
+if (globalThis.never) module.exports = 1;
+else module.exports = function probe() { return this === undefined; };
+
+
+/***/ }
+
+}]);"#,
+            "src/probe.cjs",
+        ),
+        // mode production target node (`exports.modules`)
+        (
+            r#""use strict";exports.ids=["src_probe_cjs"],exports.modules={626(s){globalThis.never?s.exports=1:s.exports=function(){return void 0===this}}};"#,
+            "module-626.js",
+        ),
+    ] {
+        let modules = expect_unpack(source, "chunk.js");
+        let (_, provider) = modules
+            .iter()
+            .find(|(name, _)| name == filename)
+            .unwrap_or_else(|| panic!("missing {filename}"));
+        assert!(
+            provider.starts_with("\"use strict\";")
+                && provider.contains("module.exports = function"),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn webpack5_sloppy_chunk_keeps_commonjs_modules_sloppy() {
+    // producer webpack@5.113.0 mode production, `import()` of a CommonJS
+    // module without `"use strict"` from a CommonJS entry: the chunk file has
+    // no directive.
+    for source in [
+        // target web
+        r#"(Array.isArray(self.webpackChunk)?self.webpackChunk:self.webpackChunk=[]).push([["src_s2_cjs"],{967(s){globalThis.never?s.exports=1:s.exports=function(){return void 0===this}}}]);"#,
+        // target node
+        r#"exports.ids=["src_s2_cjs"],exports.modules={967(s){globalThis.never?s.exports=1:s.exports=function(){return void 0===this}}};"#,
+    ] {
+        let modules = expect_unpack(source, "chunk.js");
+        let (_, provider) = modules
+            .iter()
+            .find(|(name, _)| name == "module-967.js")
+            .expect("module-967.js");
+        assert!(
+            provider.contains("module.exports = function") && !provider.contains("use strict"),
+            "{provider}"
+        );
+    }
 }

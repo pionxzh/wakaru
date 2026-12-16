@@ -76,7 +76,7 @@
 //! A factory ran in the bundle's strict mode, and a module is sloppy unless
 //! its prologue says otherwise: an emitted module starts with `"use
 //! strict"` when the bundle has top-level ES module syntax or a `"use
-//! strict"` prologue ([`runs_strict`]), unless its own prologue has one.
+//! strict"` prologue ([`module_runs_strict`]), unless its own prologue has one.
 //!
 //! The body must also mean the same as a module body: no `return`, `this`,
 //! or `arguments` of the factory function, `module` used only
@@ -142,7 +142,7 @@ use crate::rules::{
     esbuild_import_helpers, first_hoisting_barrier_declarator, EsbuildImportHelpers,
 };
 use crate::unpacker::{
-    has_use_strict_directive, stmts_have_function_level_return,
+    has_use_strict_directive, module_runs_strict, stmts_have_function_level_return,
     stmts_have_function_level_special_bindings, use_strict_directive, BindingId,
 };
 use crate::utils::paren::strip_parens;
@@ -373,7 +373,7 @@ pub(super) fn plan_eager_commonjs(
     });
     EagerCommonJsPlan {
         factories,
-        strict: runs_strict(body),
+        strict: module_runs_strict(body),
         to_esm_helpers: if imports {
             let object_reads = object_member_aliases_read_by(body, &to_esm, unresolved_mark);
             to_esm
@@ -527,31 +527,6 @@ pub(super) fn drop_unused_to_esm_helpers(
         analysis_items.remove(*index);
     }
     removed_items
-}
-
-/// Whether code at the top level of the bundle (a module, or the body of
-/// the IIFE unpack unwrapped) is strict: the bundle has an import or export
-/// declaration, or a `"use strict"` prologue. An ES module bundle with
-/// neither reads as a script and counts as sloppy.
-fn runs_strict(body: &[ModuleItem]) -> bool {
-    if body
-        .iter()
-        .any(|item| matches!(item, ModuleItem::ModuleDecl(_)))
-    {
-        return true;
-    }
-    let prologue: Vec<Stmt> = body
-        .iter()
-        .map_while(|item| match item {
-            ModuleItem::Stmt(stmt @ Stmt::Expr(ExprStmt { expr, .. }))
-                if matches!(&**expr, Expr::Lit(Lit::Str(_))) =>
-            {
-                Some(stmt.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    has_use_strict_directive(&prologue)
 }
 
 /// Where a factory is called from.
@@ -1525,7 +1500,7 @@ mod tests {
         let module =
             crate::driver::io::parse_js(source, "bundle.js", Lrc::new(SourceMap::default()))
                 .expect("the source parses");
-        runs_strict(&module.body)
+        module_runs_strict(&module.body)
     }
 
     #[test]

@@ -464,8 +464,8 @@ a body that replaces `module.exports` is honored. That is `require()` of the
 body as a CommonJS file. Each wrapped body becomes its own module with its
 parameters named `module` and `exports`, every accessor call becomes
 `require("./<file>")`, and the rest of the bootstrap becomes `entry.js`. A
-strict bootstrap gives each module a `"use strict"` directive. The file is
-the path of the `// MODULE: <path>` comment before the declaration,
+strict bootstrap or file gives each module a `"use strict"` directive. The
+file is the path of the `// MODULE: <path>` comment before the declaration,
 otherwise `module-cw-<n>.js` in declaration order.
 
 The runtime is recognized by its shape, not its names: as a property of the
@@ -1058,6 +1058,22 @@ name are hygienically renamed first. A pre-existing free reference cannot be
 renamed without changing host-environment lookup. Browserify/Cocos and Metro
 reject the candidate in that case, and normal fallback preserves the original
 bundle; webpack isolates the factory as described below.
+
+A webpack 5 factory keeps the strict mode it ran in. When every module is
+strict, webpack writes one `"use strict"` at the top of the bootstrap (or of
+the file, for `output.iife: false` and for chunk files) and drops the
+directive from each factory. The module table and chunk paths then start
+every emitted module with `"use strict"`, unless its own prologue has one,
+when the bootstrap's prologue has the directive or the file has a
+`"use strict"` prologue or ES module syntax (an ES module chunk). A module
+that stays CommonJS keeps the directive. One that becomes an ES module loses
+it at output, as any top-level directive does there, unless a `.cjs` file
+name keeps it. `entry.js` gets the directive the same way when it holds only
+the startup or when the file itself is strict. Code around a strict
+bootstrap in a sloppy file stays sloppy, so that `entry.js` gets none. An
+opaque factory keeps its raw body without one. Sloppy bundles stay sloppy.
+Webpack 4 needs none of this: it writes the directive into each strict
+factory.
 
 Webpack and translated (Turbopack) factories make one exception for a free
 `require`: when every free `require` is a direct call whose first argument is

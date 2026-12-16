@@ -1852,6 +1852,31 @@ pub(super) fn has_use_strict_directive(stmts: &[Stmt]) -> bool {
         .any(is_use_strict)
 }
 
+/// Whether code at the top level of `body` (a module, or the statements of
+/// a function body an unpacker treats as one) is strict: `body` has an import
+/// or export declaration, or a `"use strict"` prologue. An ES module input
+/// with neither reads as a script and counts as sloppy.
+pub(super) fn module_runs_strict(body: &[ModuleItem]) -> bool {
+    if body
+        .iter()
+        .any(|item| matches!(item, ModuleItem::ModuleDecl(_)))
+    {
+        return true;
+    }
+    let prologue: Vec<Stmt> = body
+        .iter()
+        .map_while(|item| match item {
+            ModuleItem::Stmt(stmt @ Stmt::Expr(swc_core::ecma::ast::ExprStmt { expr, .. }))
+                if matches!(&**expr, Expr::Lit(swc_core::ecma::ast::Lit::Str(_))) =>
+            {
+                Some(stmt.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    has_use_strict_directive(&prologue)
+}
+
 /// A `"use strict"` directive.
 pub(super) fn use_strict_directive() -> Stmt {
     Stmt::Expr(swc_core::ecma::ast::ExprStmt {

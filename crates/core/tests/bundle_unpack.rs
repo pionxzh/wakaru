@@ -6414,3 +6414,234 @@ fn webpack5_harmony_module_testing_its_module_parameter_stays_commonjs() {
     );
     assert!(!consumer.contains("require("), "{consumer}");
 }
+
+/// The code of `filename` among `modules`.
+fn webpack5_module_code<'a>(modules: &'a [(String, String)], filename: &str) -> &'a str {
+    modules
+        .iter()
+        .find(|(name, _)| name == filename)
+        .map(|(_, code)| code.as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "missing {filename}, got {:?}",
+                modules.iter().map(|(name, _)| name).collect::<Vec<_>>()
+            )
+        })
+}
+
+fn webpack5_unpacked_modules(source: &str) -> Vec<(String, String)> {
+    let output = unpack(source, DecompileOptions::default()).expect("bundle should unpack");
+    assert!(
+        !output.has_errors(),
+        "unexpected warnings: {:?}",
+        output.warnings
+    );
+    output.modules
+}
+
+/// Asserts the CommonJS module `commonjs` starts with `"use strict"` and
+/// the ES module `esm` and entry.js have none.
+fn assert_strict_bootstrap_modules(modules: &[(String, String)], commonjs: &str, esm: &str) {
+    let provider = webpack5_module_code(modules, commonjs);
+    assert!(
+        provider.starts_with("\"use strict\";") && provider.contains("module.exports = function"),
+        "the factory ran in the strict bootstrap and stays strict:\n{provider}"
+    );
+    let flag = webpack5_module_code(modules, esm);
+    assert!(
+        flag.contains("export const") && !flag.contains("use strict"),
+        "an ES module is strict without the directive:\n{flag}"
+    );
+    let entry = webpack5_module_code(modules, "entry.js");
+    assert!(!entry.contains("use strict"), "{entry}");
+}
+
+#[test]
+fn webpack5_strict_bootstrap_keeps_commonjs_modules_strict() {
+    // producer webpack@5.113.0 mode production target node
+    // optimization.concatenateModules false: every module is strict, so the
+    // bootstrap has the one `"use strict"` and the factories have none. 626
+    // assigns `module.exports` in a branch and stays CommonJS; 557 becomes an
+    // ES module. Node prints `true,true` for the bundle and the output.
+    let source = r#"(()=>{"use strict";var t={557(t,r){r.J=function(){return void 0===this}()},626(t){globalThis.never?t.exports=1:t.exports=function(){return void 0===this}}};const r={};function o(s){const n=r[s];if(void 0!==n)return n.exports;const e=r[s]={exports:{}};return t[s](e,e.exports,o),e.exports}var s=o(557),n=o(626);globalThis.result=[s.J,n()].join()})();"#;
+    let modules = webpack5_unpacked_modules(source);
+    assert_strict_bootstrap_modules(&modules, "module-626.js", "module-557.js");
+}
+
+#[test]
+fn webpack5_strict_development_bootstrap_keeps_commonjs_modules_strict() {
+    // producer webpack@5.113.0 mode development target node: the bundle
+    // above with path ids and the unminified bootstrap.
+    let source = r#"/******/ (() => { // webpackBootstrap
+/******/ 	"use strict";
+/******/ 	var __webpack_modules__ = ({
+
+/***/ "./src/flag.js"
+/*!*********************!*\
+  !*** ./src/flag.js ***!
+  \*********************/
+(__unused_webpack_module, exports) {
+
+
+exports.flag = (function () { return this === undefined; })();
+
+
+/***/ },
+
+/***/ "./src/probe.cjs"
+/*!***********************!*\
+  !*** ./src/probe.cjs ***!
+  \***********************/
+(module) {
+
+
+if (globalThis.never) module.exports = 1;
+else module.exports = function probe() { return this === undefined; };
+
+
+/***/ }
+
+/******/ 	});
+/************************************************************************/
+/******/ 	// The module cache
+/******/ 	const __webpack_module_cache__ = {};
+/******/ 	
+/******/ 	// The require function
+/******/ 	function __webpack_require__(moduleId) {
+/******/ 		// Check if module is in cache
+/******/ 		const cachedModule = __webpack_module_cache__[moduleId];
+/******/ 		if (cachedModule !== undefined) {
+/******/ 			return cachedModule.exports;
+/******/ 		}
+/******/ 		// Create a new module (and put it into the cache)
+/******/ 		const module = __webpack_module_cache__[moduleId] = {
+/******/ 			// no module.id needed
+/******/ 			// no module.loaded needed
+/******/ 			exports: {}
+/******/ 		};
+/******/ 	
+/******/ 		// Execute the module function
+/******/ 		if (!(moduleId in __webpack_modules__)) {
+/******/ 			delete __webpack_module_cache__[moduleId];
+/******/ 			const e = new Error("Cannot find module '" + moduleId + "'");
+/******/ 			e.code = 'MODULE_NOT_FOUND';
+/******/ 			throw e;
+/******/ 		}
+/******/ 		__webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+/******/ 	
+/******/ 		// Return the exports of the module
+/******/ 		return module.exports;
+/******/ 	}
+/******/ 	
+/************************************************************************/
+/******/ 	/* webpack/runtime/make namespace object */
+/******/ 	// define __esModule on exports
+/******/ 	__webpack_require__.r = (exports) => {
+/******/ 		Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
+/******/ 	};
+/******/ 	
+/************************************************************************/
+let __webpack_exports__ = {};
+// This entry needs to be wrapped in an IIFE because it needs to be isolated against other modules in the chunk.
+(() => {
+/*!**********************!*\
+  !*** ./src/main.mjs ***!
+  \**********************/
+__webpack_require__.r(__webpack_exports__);
+/* harmony import */ var _flag_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./flag.js */ "./src/flag.js");
+/* harmony import */ var _probe_cjs__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./probe.cjs */ "./src/probe.cjs");
+
+
+globalThis.result = [_flag_js__WEBPACK_IMPORTED_MODULE_0__.flag, _probe_cjs__WEBPACK_IMPORTED_MODULE_1__()].join();
+
+})();
+
+/******/ })()
+;"#;
+    let modules = webpack5_unpacked_modules(source);
+    assert_strict_bootstrap_modules(&modules, "src/probe.cjs", "src/flag.js");
+}
+
+#[test]
+fn webpack5_sloppy_bootstrap_keeps_commonjs_modules_sloppy() {
+    // producer webpack@5.113.0 target node, CommonJS sources without
+    // `"use strict"`: neither the bootstrap nor the factory is strict.
+    for (source, filename) in [
+        // mode production
+        (
+            r#"(()=>{var t={967(t){globalThis.never?t.exports=1:t.exports=function(){return void 0===this}}};const o={};var r=function r(n){const s=o[n];if(void 0!==s)return s.exports;const e=o[n]={exports:{}};return t[n](e,e.exports,r),e.exports}(967);globalThis.result=[function(){return void 0===this}(),r()].join()})();"#,
+            "module-967.js",
+        ),
+        // mode development
+        (
+            r#"/******/ (() => { // webpackBootstrap
+/******/ 	var __webpack_modules__ = ({
+
+/***/ "./src/s2.cjs"
+/*!********************!*\
+  !*** ./src/s2.cjs ***!
+  \********************/
+(module) {
+
+if (globalThis.never) module.exports = 1;
+else module.exports = function probe() { return this === undefined; };
+
+
+/***/ }
+
+/******/ 	});
+/************************************************************************/
+/******/ 	// The module cache
+/******/ 	const __webpack_module_cache__ = {};
+/******/ 	
+/******/ 	// The require function
+/******/ 	function __webpack_require__(moduleId) {
+/******/ 		// Check if module is in cache
+/******/ 		const cachedModule = __webpack_module_cache__[moduleId];
+/******/ 		if (cachedModule !== undefined) {
+/******/ 			return cachedModule.exports;
+/******/ 		}
+/******/ 		// Create a new module (and put it into the cache)
+/******/ 		const module = __webpack_module_cache__[moduleId] = {
+/******/ 			// no module.id needed
+/******/ 			// no module.loaded needed
+/******/ 			exports: {}
+/******/ 		};
+/******/ 	
+/******/ 		// Execute the module function
+/******/ 		if (!(moduleId in __webpack_modules__)) {
+/******/ 			delete __webpack_module_cache__[moduleId];
+/******/ 			const e = new Error("Cannot find module '" + moduleId + "'");
+/******/ 			e.code = 'MODULE_NOT_FOUND';
+/******/ 			throw e;
+/******/ 		}
+/******/ 		__webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+/******/ 	
+/******/ 		// Return the exports of the module
+/******/ 		return module.exports;
+/******/ 	}
+/******/ 	
+/************************************************************************/
+// This entry needs to be wrapped in an IIFE because it needs to be isolated against other modules in the chunk.
+(() => {
+/*!********************!*\
+  !*** ./src/s1.cjs ***!
+  \********************/
+var probe = __webpack_require__(/*! ./s2.cjs */ "./src/s2.cjs");
+globalThis.result = [(function () { return this === undefined; })(), probe()].join();
+
+})();
+
+/******/ })()
+;"#,
+            "src/s2.cjs",
+        ),
+    ] {
+        let modules = webpack5_unpacked_modules(source);
+        let provider = webpack5_module_code(&modules, filename);
+        assert!(
+            provider.contains("module.exports = function") && !provider.contains("use strict"),
+            "{provider}"
+        );
+    }
+}

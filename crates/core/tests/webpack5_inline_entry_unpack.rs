@@ -2019,8 +2019,12 @@ fn startup_binding_without_an_assignment_stays_a_bare_declaration() {
     );
     let pairs = expect_unpack(&source, "bundle.js");
     let entry = entry_of(&pairs);
+    // The startup ran in the strict bootstrap.
+    let body = entry
+        .strip_prefix("\"use strict\";\n")
+        .unwrap_or_else(|| panic!("the startup stays strict, got:\n{entry}"));
     assert!(
-        entry.starts_with("let e;") || entry.starts_with("var e;"),
+        body.starts_with("let e;") || body.starts_with("var e;"),
         "the binding must be declared before its use, got:\n{entry}"
     );
 }
@@ -2776,5 +2780,20 @@ fn runtime_only_file_keeps_its_jsonp_install_in_the_entry() {
     assert!(
         entry.contains("appChunk") && entry.contains("forEach"),
         "a runtime-only file keeps its install, got:\n{entry}"
+    );
+}
+
+#[test]
+fn webpack5_startup_of_a_strict_bootstrap_stays_strict() {
+    // producer webpack@5.113.0 mode production target node: the entry only
+    // loads a chunk with `import()`, so entry.js stays a script. Its startup
+    // ran in the strict bootstrap, where the function it calls gets an
+    // `undefined` receiver.
+    let source = r#"(()=>{"use strict";var e={};const t={};function r(o){const n=t[o];if(void 0!==n)return n.exports;const u=t[o]={exports:{}};return e[o](u,u.exports,r),u.exports}r.m=e,(()=>{const e=Object.getPrototypeOf;let t;r.t=function(o,n){if(1&n&&(o=this(o)),8&n)return o;if("object"==typeof o&&o){if(4&n&&o.__esModule)return o;if(16&n&&"function"==typeof o.then)return o}const u=Object.create(null);r.r(u);const c=Object.create(null);t=t||[null,e({}),e([]),e(e)];for(var i=2&n&&o;("object"==typeof i||"function"==typeof i)&&!~t.indexOf(i);i=e(i))Object.getOwnPropertyNames(i).forEach(e=>c[e]=()=>o[e]);return c.default=()=>o,r.d(u,c),u}})(),r.d=(e,t)=>{for(var o in t)r.o(t,o)&&!r.o(e,o)&&Object.defineProperty(e,o,{enumerable:!0,get:t[o]})},r.f={},r.e=e=>{const t=[];return r.f.require(e,t),Promise.all(t)},r.u=e=>"lazy-node."+e+".chunk.js",r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),r.r=e=>{Object.defineProperties(e,{[Symbol.toStringTag]:{value:"Module"},__esModule:{value:!0}})},(()=>{const e={main:1};r.f.require=t=>{if(!e[t]){const o=require("./"+r.u(t));e[t]||(t=>{const o=t.modules,n=t.ids,u=t.runtime;for(var c in o)r.o(o,c)&&(r.m[c]=o[c]);u&&u(r);for(var i=0;i<n.length;i++)e[n[i]]=1})(o)}}})(),globalThis.result=r.e("src_probe_cjs").then(()=>r.t(626,19)).then(e=>{const t=e.default;return[function(){return void 0===this}(),t()].join()})})();"#;
+    let modules = expect_unpack(source, "bundle.js");
+    let entry = entry_of(&modules);
+    assert!(
+        entry.starts_with("\"use strict\";") && entry.contains("return this === undefined"),
+        "{entry}"
     );
 }
