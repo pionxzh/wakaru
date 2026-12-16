@@ -89,11 +89,15 @@ pub enum RequireForm {
     /// `require("src").name`; `None` for a computed member.
     Member { name: Option<Atom> },
     /// `var x = helper(require("src"))` with an interop helper, declared in
-    /// the module or inlined at the call site (`inline`).
+    /// the module or inlined at the call site (`inline`). `live`: the
+    /// helper is esbuild's one-argument `__toESM`, whose copy reads each
+    /// property of the required value through a getter, so a read through
+    /// `x` sees a later write to the value.
     HelperArg {
         helper: Interop,
         inline: bool,
         binding: Atom,
+        live: bool,
     },
     /// `require("src");` as a statement.
     Bare,
@@ -564,6 +568,18 @@ impl RequireEdges {
             .is_some_and(|mut edges| edges.all(RequireEdge::is_top_level_wildcard_arg))
     }
 
+    /// Whether every call of `source` is a top-level wildcard interop
+    /// ([`Self::uses_only_wildcard_interop`]) whose copy is live: esbuild's
+    /// `__toESM`, or the namespace import the unpacker wrote in its place.
+    pub fn uses_only_live_wildcard_interop(&self, source: &str) -> bool {
+        self.of_source(source).is_some_and(|mut edges| {
+            edges.all(|edge| {
+                edge.is_top_level_wildcard_arg()
+                    && matches!(edge.form, RequireForm::HelperArg { live: true, .. })
+            })
+        })
+    }
+
     /// The keys of the default getter reads of `source`
     /// ([`RequireEdge::default_getter_reads`]), when they are its only
     /// interop: every call of the source is a top-level
@@ -763,6 +779,7 @@ impl fmt::Display for RequireForm {
                 helper,
                 inline,
                 binding,
+                live: _,
             } => write!(
                 f,
                 "{helper} helper argument{} `{binding}`",
@@ -1049,6 +1066,10 @@ impl Visit for FormVisitor<'_> {
                                 } else {
                                     (inline, true)
                                 };
+                                let live = !inline
+                                    && helper == Interop::Wildcard
+                                    && matches!(strip_parens(callee), Expr::Ident(ident)
+                                        if self.local_helpers.esbuild_to_esm.contains(&binding_id(ident)));
                                 if helper != Interop::None {
                                     self.record(
                                         call,
@@ -1056,6 +1077,7 @@ impl Visit for FormVisitor<'_> {
                                             helper,
                                             inline,
                                             binding: binding.id.sym.clone(),
+                                            live,
                                         },
                                     );
                                 }
@@ -1129,6 +1151,7 @@ fn to_esm_import_edges(
                     helper: Interop::Wildcard,
                     inline: false,
                     binding: binding.0.clone(),
+                    live: true,
                 },
                 top_level: true,
                 interop: Interop::Wildcard,
@@ -2729,7 +2752,8 @@ exports.y = require("./e").value;"#,
             RequireForm::HelperArg {
                 helper: Interop::Default,
                 inline: false,
-                binding: "a".into()
+                binding: "a".into(),
+                live: false,
             }
         );
         assert_eq!(only(&edges, "./b").interop, Interop::Default);
@@ -2832,6 +2856,8 @@ var b = w(require("./b")); var b2 = require("./b");"#,
         assert!(edges.uses_only_wildcard_interop("./a"));
         assert!(!edges.uses_only_wildcard_interop("./b"));
         assert_eq!(only(&edges, "./a").interop, Interop::Wildcard);
+        // The helper copies each value once: no live copy.
+        assert!(!edges.uses_only_live_wildcard_interop("./a"));
     }
 
     #[test]
@@ -2848,6 +2874,8 @@ f.default.value;"#,
         );
         assert_eq!(only(&edges, "./a.js").interop, Interop::Wildcard);
         assert!(edges.uses_only_wildcard_interop("./a.js"));
+        // `__toESM` copies each property as a getter.
+        assert!(edges.uses_only_live_wildcard_interop("./a.js"));
         assert_eq!(only(&edges, "./node.js").interop, Interop::None);
     }
 
@@ -2893,6 +2921,7 @@ b.value;"#,
         assert_eq!(a.interop, Interop::Wildcard);
         assert!(a.top_level);
         assert!(edges.uses_only_wildcard_interop("./a.js"));
+        assert!(edges.uses_only_live_wildcard_interop("./a.js"));
         assert_eq!(
             a.uses.expect("uses").to_string(),
             "reads default, value, writes a member of its interop default"

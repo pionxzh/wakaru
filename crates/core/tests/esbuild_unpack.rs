@@ -6726,7 +6726,8 @@ fn esm_import_of_a_commonjs_module_with_named_exports_passed_on_reads_its_namesp
 #[test]
 fn esm_import_of_a_commonjs_module_that_stays_commonjs_reads_its_default() {
     // `dep.cjs` replaces `module.exports` in a branch, so it stays
-    // CommonJS, and a namespace import's `default` is its `module.exports`.
+    // CommonJS. `__toESM` set the copy's `default` to `module.exports`,
+    // which the default import is.
     let bundle = minified_commonjs_import(
         r#"(p,u)=>{p.value=41;typeof globalThis.alphaFlag=="string"&&(u.exports={value:0})}"#,
         "function j(){return f.default.value+1}export{j as run};",
@@ -6734,11 +6735,12 @@ fn esm_import_of_a_commonjs_module_that_stays_commonjs_reads_its_default() {
     let (provider, entry, import) = commonjs_importer_outputs(&bundle);
     assert!(provider.contains("exports.value = 41"), "{provider}");
     assert!(!provider.contains("export "), "{provider}");
-    let ns = namespace_of(&import);
-    assert!(
-        entry.contains(&format!("{ns}.default.value + 1")),
-        "{entry}"
-    );
+    let local = import
+        .strip_prefix("import ")
+        .and_then(|rest| rest.split(" from").next())
+        .expect("a default import");
+    assert!(!local.contains(['{', '*', ',']), "{entry}");
+    assert!(entry.contains(&format!("{local}.value + 1")), "{entry}");
 }
 
 #[test]
@@ -6784,7 +6786,7 @@ fn esm_import_of_a_commonjs_module_marked_es_module_keeps_its_default_and_names(
 fn esm_import_of_a_commonjs_module_written_through_stays_commonjs() {
     // `main.js` writes `dep.extra = 1` before reading `dep.value`. The
     // write lands on the `exports` object, which no ES module has, so the
-    // module stays CommonJS and a namespace import's `default` is its
+    // module stays CommonJS, and the default import is its
     // `module.exports`.
     let bundle = minified_commonjs_import(
         "p=>{p.value=41}",
@@ -6798,9 +6800,12 @@ fn esm_import_of_a_commonjs_module_written_through_stays_commonjs() {
     assert!(provider.contains("exports.value = 41"), "{provider}");
     assert!(!provider.contains("export "), "{provider}");
     let entry = entry_code(&pairs);
-    assert!(entry.contains("import * as "), "{entry}");
-    assert!(entry.contains(".default.extra = 1"), "{entry}");
-    assert!(entry.contains(".default.value + 1"), "{entry}");
+    assert!(
+        !entry.contains("* as") && !entry.contains(".default"),
+        "{entry}"
+    );
+    assert!(entry.contains(".extra = 1"), "{entry}");
+    assert!(entry.contains(".value + 1"), "{entry}");
 }
 
 #[test]
@@ -7761,8 +7766,13 @@ fn esm_import_of_a_umd_module_becomes_an_import() {
                 || provider.contains("module && !module.nodeType && module;"),
             "{provider}"
         );
-        // The entry imports it.
-        assert!(entry.starts_with("import * as "), "{entry}");
+        // The entry reads it through its default import, the
+        // `module.exports` the factory set.
+        assert!(entry.starts_with("import "), "{entry}");
+        assert!(
+            !entry.contains("* as") && !entry.contains(".default"),
+            "{entry}"
+        );
         for leftover in ["__esModule", "getOwnPropertyNames", "require"] {
             assert!(!entry.contains(leftover), "{leftover}:\n{entry}");
         }
@@ -7818,4 +7828,65 @@ fn commonjs_factory_with_another_module_use_stays_lazy() {
         let entry = entry_code(&pairs);
         assert!(entry.contains(&format!("{factory}()")), "{entry}");
     }
+}
+#[test]
+fn es_importer_of_a_marked_provider_that_stays_commonjs_reads_it_live() {
+    // producer esbuild@0.25.12 --bundle --format=iife --minify: an ES module
+    // imports a tsc-style CommonJS provider marked `__esModule`, whose
+    // computed export write keeps it CommonJS. `bump()` reassigns
+    // `exports.total`, and `__toESM`'s getter copy reads the new value:
+    // Node prints `0,1,label:1` for the bundle and the output. A namespace
+    // import would hold the value from when the provider loaded.
+    let source = r#"(()=>{var b=Object.create;var i=Object.defineProperty;var c=Object.getOwnPropertyDescriptor;var p=Object.getOwnPropertyNames;var s=Object.getPrototypeOf,d=Object.prototype.hasOwnProperty;var f=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports);var m=(t,e,r,u)=>{if(e&&typeof e=="object"||typeof e=="function")for(let a of p(e))!d.call(t,a)&&a!==r&&i(t,a,{get:()=>e[a],enumerable:!(u=c(e,a))||u.enumerable});return t};var j=(t,e,r)=>(r=t!=null?b(s(t)):{},m(e||!t||!t.__esModule?i(r,"default",{value:t,enumerable:!0}):r,t));var n=f(o=>{"use strict";Object.defineProperty(o,"__esModule",{value:!0});o.total=o.loadedAsScript=void 0;o.bump=x;o.default=y;o.loadedAsScript=typeof o=="object";o.total=0;o[globalThis.extraKey||"extra"]=!0;function x(){o.total=o.total+1}function y(){return"label:"+o.total}});var l=j(n());function g(){let t=l.total;return(0,l.bump)(),[t,l.total,(0,l.default)()].join()}globalThis.result=g();})();"#;
+    let pairs = expect_unpack(source, "bundle.js");
+    let provider = module_code(&pairs, "n.js");
+    assert!(
+        provider.contains("exports.total = exports.total + 1"),
+        "the provider stays CommonJS:\n{provider}"
+    );
+    let entry = module_code(&pairs, "entry.js");
+    for present in [
+        r#"import n from "./n.js";"#,
+        "n.total",
+        "n.bump()",
+        // The copy kept the marked provider's own `default`.
+        "n.default()",
+    ] {
+        assert!(entry.contains(present), "missing `{present}`:\n{entry}");
+    }
+    assert!(!entry.contains("* as"), "{entry}");
+    assert!(validate_output_modules(&pairs).is_empty());
+}
+
+#[test]
+fn es_importer_of_an_unmarked_provider_that_stays_commonjs_reads_it_live() {
+    // producer esbuild@0.25.12 --bundle --format=iife --minify: the provider
+    // above without the `__esModule` marker, and the importer also reads
+    // its default import, which `__toESM` set to `module.exports`. Node
+    // prints `0,1,1` for the bundle and the output.
+    let source = r#"(()=>{var p=Object.create;var i=Object.defineProperty;var b=Object.getOwnPropertyDescriptor;var c=Object.getOwnPropertyNames;var f=Object.getPrototypeOf,s=Object.prototype.hasOwnProperty;var m=(t,o)=>()=>(o||t((o={exports:{}}).exports,o),o.exports);var x=(t,o,r,n)=>{if(o&&typeof o=="object"||typeof o=="function")for(let a of c(o))!s.call(t,a)&&a!==r&&i(t,a,{get:()=>o[a],enumerable:!(n=b(o,a))||n.enumerable});return t};var d=(t,o,r)=>(r=t!=null?p(f(t)):{},x(o||!t||!t.__esModule?i(r,"default",{value:t,enumerable:!0}):r,t));var u=m(e=>{e.loadedAsScript=typeof e=="object";e.total=0;e[globalThis.extraKey||"extra"]=!0;e.bump=function(){e.total=e.total+1}});var l=d(u());function g(){let t=l.total;return(0,l.bump)(),[t,l.total,l.default.total].join()}globalThis.result=g();})();"#;
+    let pairs = expect_unpack(source, "bundle.js");
+    let entry = module_code(&pairs, "entry.js");
+    for present in [r#"import u from "./u.js";"#, "u.bump()", "u.total"] {
+        assert!(entry.contains(present), "missing `{present}`:\n{entry}");
+    }
+    // `.default` of the copy was `module.exports`: the binding itself.
+    assert!(
+        !entry.contains("* as") && !entry.contains(".default"),
+        "{entry}"
+    );
+}
+
+#[test]
+fn es_importer_of_a_provider_that_becomes_es_keeps_its_named_imports() {
+    // producer esbuild@0.25.12 --bundle --format=iife --minify: the marked
+    // provider without the computed write becomes an ES module, and the
+    // importer reads its names as named imports.
+    let source = r#"(()=>{var p=Object.create;var a=Object.defineProperty;var c=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var b=Object.getPrototypeOf,d=Object.prototype.hasOwnProperty;var f=(t,o)=>()=>(o||t((o={exports:{}}).exports,o),o.exports);var m=(t,o,r,i)=>{if(o&&typeof o=="object"||typeof o=="function")for(let l of s(o))!d.call(t,l)&&l!==r&&a(t,l,{get:()=>o[l],enumerable:!(i=c(o,l))||i.enumerable});return t};var j=(t,o,r)=>(r=t!=null?p(b(t)):{},m(o||!t||!t.__esModule?a(r,"default",{value:t,enumerable:!0}):r,t));var n=f(e=>{"use strict";Object.defineProperty(e,"__esModule",{value:!0});e.total=e.loadedAsScript=void 0;e.bump=v;e.loadedAsScript=typeof e=="object";e.total=0;function v(){e.total=e.total+1}});var u=j(n());function y(){let t=u.total;return(0,u.bump)(),[t,u.total].join()}globalThis.result=y();})();"#;
+    let pairs = expect_unpack(source, "bundle.js");
+    let entry = module_code(&pairs, "entry.js");
+    assert!(
+        entry.contains(r#"import { bump, total } from "./n.js";"#),
+        "{entry}"
+    );
 }

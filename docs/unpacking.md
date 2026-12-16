@@ -185,9 +185,16 @@ attempted in order — first match wins:
    import reads what the module becomes: unpack reads it as the `__toESM`
    call it stands for, a wildcard interop in the importer's require edges,
    so `import_x.default` becomes the
-   namespace when the module converts to named exports, the default import
-   when it becomes `export default v`, and stays when it stays CommonJS. A
-   write through `import_x.default` keeps an unmarked module CommonJS. The
+   namespace when the module converts to named exports, and the default
+   import when it becomes `export default v`. When the module stays
+   CommonJS, `import_x` becomes its default import, `module.exports`
+   itself: `__toESM` copied each property as a getter, so `import_x.count`
+   sees a later `exports.count = …`, which a namespace import of a CommonJS
+   module, a snapshot taken when it finished loading, would not.
+   `import_x.default` then becomes the binding for an unmarked module and
+   stays a member read for a module marked `__esModule`; any use other than
+   a static member read keeps the namespace import. A write through
+   `import_x.default` keeps an unmarked module CommonJS. The
    declaration may also hold other declarators, as after a minifier merges
    it with its neighbours; a declarator before the call counts as a
    statement before it. The `isNodeMode` form `__toESM(require_x(), 1)`

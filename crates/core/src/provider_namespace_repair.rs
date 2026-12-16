@@ -347,6 +347,22 @@ pub(crate) fn run_relative_namespace_repair(
 /// copy as any other namespace import does. A write through `ns` or
 /// `ns.default` keeps the import as it is (the barrier-0 plan already holds
 /// a provider written that way CommonJS).
+///
+/// A provider that stays CommonJS needs the default import too, when every
+/// wildcard interop of it was esbuild's `__toESM` (or the namespace import
+/// the unpacker wrote in its place). `__toESM` copies each property of
+/// `module.exports` as a getter, so `ns.count` read the provider's current
+/// value. A namespace import of a CommonJS module holds the names Node's
+/// cjs-module-lexer finds, with the values they had when the provider
+/// finished loading, so a later `exports.count = …` would not show. The
+/// default import is `module.exports` itself: `ns.name` stays a member
+/// read of it. Its `.default` follows the helper: for a provider that
+/// never names `__esModule` the copy's `default` was `module.exports`,
+/// so `ns.default` becomes the binding; for one marked `__esModule` the
+/// copy's `default` was the provider's own `default` member, which
+/// `ns.default` keeps reading. Any other provider is rewritten only when
+/// the consumer reads no `.default`. The uses are the static member reads
+/// the whole-value case accepts.
 pub(crate) fn run_whole_value_wildcard_repair(
     module: &mut Module,
     module_facts: &ModuleFactsMap,
@@ -366,6 +382,8 @@ pub(crate) fn run_whole_value_wildcard_repair(
     }
     let mut candidates = HashSet::default();
     let mut exports_objects = HashSet::default();
+    // Default imports whose `.default` reads stay member reads.
+    let mut member_defaults = HashSet::default();
     for item in &module.body {
         let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
             continue;
@@ -385,11 +403,31 @@ pub(crate) fn run_whole_value_wildcard_repair(
         let Some(provider) = module_facts.get_from(Some(current_filename), source) else {
             continue;
         };
+        let binding = binding_id(&namespace.local);
+        let interface = ProviderInterface::of(provider);
+        if interface.value == RequiredValue::CommonJs {
+            if !consumer.uses_only_live_wildcard_interop(source) {
+                continue;
+            }
+            let mut usage = MemberReadsOnly {
+                binding: &binding,
+                compatible: true,
+            };
+            module.visit_with(&mut usage);
+            if !usage.compatible {
+                continue;
+            }
+            if provider.never_names_es_module {
+                candidates.insert(binding);
+            } else if provider.marks_es_module || !reads_default_member(module, &binding) {
+                member_defaults.insert(binding);
+            }
+            continue;
+        }
         if !provider.never_names_es_module {
             continue;
         }
-        let binding = binding_id(&namespace.local);
-        match ProviderInterface::of(provider).value {
+        match interface.value {
             RequiredValue::Default { marked: false } => {}
             RequiredValue::ExportsObject => {
                 let mut usage = NeverWrittenThrough {
@@ -413,7 +451,7 @@ pub(crate) fn run_whole_value_wildcard_repair(
             candidates.insert(binding);
         }
     }
-    if candidates.is_empty() && exports_objects.is_empty() {
+    if candidates.is_empty() && exports_objects.is_empty() && member_defaults.is_empty() {
         return;
     }
 
@@ -423,7 +461,7 @@ pub(crate) fn run_whole_value_wildcard_repair(
     module.visit_mut_with(&mut DefaultReadToBinding {
         candidates: &exports_objects,
     });
-    if candidates.is_empty() {
+    if candidates.is_empty() && member_defaults.is_empty() {
         return;
     }
     for item in &mut module.body {
@@ -433,7 +471,8 @@ pub(crate) fn run_whole_value_wildcard_repair(
         let [ImportSpecifier::Namespace(namespace)] = import.specifiers.as_slice() else {
             continue;
         };
-        if !candidates.contains(&binding_id(&namespace.local)) {
+        let binding = binding_id(&namespace.local);
+        if !candidates.contains(&binding) && !member_defaults.contains(&binding) {
             continue;
         }
         let local = namespace.local.clone();
@@ -442,6 +481,30 @@ pub(crate) fn run_whole_value_wildcard_repair(
             local,
         })];
     }
+}
+
+/// Whether `module` reads `.default` of `binding`.
+fn reads_default_member(module: &Module, binding: &BindingId) -> bool {
+    struct DefaultRead<'a> {
+        binding: &'a BindingId,
+        found: bool,
+    }
+    impl Visit for DefaultRead<'_> {
+        fn visit_member_expr(&mut self, member: &MemberExpr) {
+            if matches!(member.obj.as_ref(), Expr::Ident(object) if ident_matches_binding(object, self.binding))
+                && matches!(&member.prop, MemberProp::Ident(property) if property.sym == "default")
+            {
+                self.found = true;
+            }
+            member.visit_children_with(self);
+        }
+    }
+    let mut visitor = DefaultRead {
+        binding,
+        found: false,
+    };
+    module.visit_with(&mut visitor);
+    visitor.found
 }
 
 /// Whether a binding is used only as the object of static member reads.
