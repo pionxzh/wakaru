@@ -1439,6 +1439,8 @@ directive when the bundle code around its factory was strict
 ([unpacking.md](unpacking.md#detection-order-and-supported-shapes),
 [unpacking.md](unpacking.md#webpack-5-concatenated-commonjs-modules),
 [unpacking.md](unpacking.md#factory-normalization-and-failure-boundaries)).
+A sloppy module that `UnEsm` then turns into ESM changes mode;
+[`sloppy_commonjs_runs_strict`](#sloppy_commonjs_runs_strict) covers that.
 
 Affects: every unpacker that emits a factory as a CommonJS module: webpack 4
 and 5 module tables and chunks, the webpack 5 `cw` path, browserify and
@@ -1453,6 +1455,76 @@ module as a file of its own.
 Residual risk: a program that catches a module's throw while it loads and
 loads the module again, and a module that reads a field of `module` other
 than `exports` that no path above handles.
+
+### `sloppy_commonjs_runs_strict`
+
+A CommonJS module runs as sloppy code unless it opts into strict mode, and
+ES module code is always strict. So when `UnEsm` turns a sloppy CommonJS
+module of the input into ESM, the module's code changes mode. wakaru assumes
+that the input does not depend on the runtime differences between the two
+modes.
+
+The syntactic differences are not part of this assumption. A construct that
+is an early error in an ES module but legal in a sloppy script keeps the
+module CommonJS: a `with` statement, `delete` of an identifier, `eval` or
+`arguments` declared or assigned, a strict-mode reserved word or `await` used
+as an identifier, a labelled function declaration, repeated parameter names,
+and function declarations that a module scope treats as lexical and that
+repeat another declaration. `UnEsm` checks the module it is about to convert
+(`rules/un_esm/strict_mode.rs` holds the list), and a module that stays
+CommonJS for this reason keeps working for its importers as one kept for any
+other reason (see [Dynamic Scope Limits](#dynamic-scope-limits) for `with`).
+Legacy octal numbers (`010`, `08`) and string escapes (`"\01"`, `"\8"`) have
+an equal standard form, so a module that becomes ESM gets that form instead.
+In unpack mode most of these constructs never reach `UnEsm`: unpack does not
+split an input whose parse recovered from an error, or that holds a `with`
+statement or `delete` of an identifier, and recovers it as one file.
+
+What remains are differences only running the code shows. Each line gives
+the sloppy behavior, then the strict one:
+
+- `this` in a plain call `f()`: the global object, then `undefined`. A
+  primitive `this` (`f.call(1)`) is boxed to an object, then stays the
+  primitive.
+- An assignment to an undeclared name creates a global, then throws a
+  `ReferenceError`.
+- A write to a non-writable property (a frozen object, `undefined`), to a
+  property with only a getter, to a new property of a non-extensible object,
+  or to a property of a primitive does nothing, then throws a `TypeError`.
+  So does `delete` of a non-configurable property, which returns `false` in
+  sloppy code.
+- `arguments` aliases the parameters (`arguments[0] = 2` changes `a`), then
+  holds its own copy of the values.
+- `arguments.callee` and a function's `caller` read the functions, then throw
+  a `TypeError`.
+- A direct `eval("var x")` declares `x` in the calling function, then in a
+  scope of its own.
+- A function declaration in a block is also visible in the enclosing function
+  (Annex B), then only in the block.
+
+wakaru takes the assumption instead of keeping such modules CommonJS because
+for most of these differences, whether one shows depends on facts the code
+does not hold: whether a function is called plainly or as a method, whether
+a global with a name exists, and which properties are frozen, read-only, or
+getters depend on runtime values and on other modules. A conservative check,
+such as one that keeps every module with a `this` in a function not proven
+to be a method or constructor, would keep a large share of modules
+CommonJS. And for a module written as ES module source before a bundler or
+transpiler made it CommonJS, strict mode is the mode its author wrote it
+for.
+
+Affects: `UnEsm`, for every sloppy CommonJS module it converts to ESM.
+
+Level: wherever CommonJS becomes ESM: `standard` and above for single-file
+input other than a `.cjs` or `.cts` file (`single_file_esm_consumers`), and
+every level in unpack mode, raw extraction included. This is inherent to
+emitting ESM from CommonJS.
+
+Residual risk: a sloppy module that reads the global object through `this`,
+creates globals by assignment, writes to read-only properties and relies on
+the silent failure, relies on `arguments` aliasing, `arguments.callee`, or
+`caller`, declares variables through a direct `eval`, or calls a block
+function declaration outside its block.
 
 ### `commonjs_export_mirror_coverage`
 
@@ -2031,7 +2103,8 @@ Compilers do not emit either construct, so this coarse treatment costs little
 recovery on compiled output. A rule in this set that lacks the guard is a bug,
 not a documented exception. `UnEsm` also keeps a module with a `with`
 statement CommonJS, because ESM is strict code, where `with` is a syntax
-error.
+error, and does the same for the other syntax only sloppy code allows
+([`sloppy_commonjs_runs_strict`](#sloppy_commonjs_runs_strict)).
 
 Two boundaries follow from this.
 
