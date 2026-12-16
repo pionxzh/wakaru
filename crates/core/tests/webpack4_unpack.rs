@@ -1015,3 +1015,63 @@ fn startup_through_a_computed_non_literal_key_marks_no_entry() {
 
     assert_unsplit(&format!("{DECODER}\n!{bootstrap};"));
 }
+
+/// A sloppy factory with a construct ES module code rejects and the parser
+/// accepts (repeated parameter names) stays a CommonJS module, and the module
+/// that requires it still links and reads its exports. A factory whose only
+/// such construct is a `\8` escape becomes ESM with the escape rewritten.
+/// (A construct the parser reports, such as `delete total`, keeps the whole
+/// input from being split.)
+#[test]
+fn webpack4_factory_with_strict_only_syntax_stays_commonjs() {
+    let source = r#"
+(function(modules) {
+    var installedModules = {};
+    function __webpack_require__(moduleId) {
+        if (installedModules[moduleId]) {
+            return installedModules[moduleId].exports;
+        }
+        var module = installedModules[moduleId] = { exports: {} };
+        modules[moduleId].call(module.exports, module, module.exports, __webpack_require__);
+        return module.exports;
+    }
+    return __webpack_require__(0);
+})([
+    function(module, exports, __webpack_require__) {
+        var counter = __webpack_require__(1);
+        var digits = __webpack_require__(2);
+        console.log(counter.pick(1, 2), digits.eight);
+    },
+    function(module, exports, __webpack_require__) {
+        exports.pick = function(a, a) { return a; };
+    },
+    function(module, exports, __webpack_require__) {
+        exports.eight = "\8";
+    }
+]);
+"#;
+
+    let output = unpack(
+        source,
+        DecompileOptions {
+            filename: "bundle.js".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("webpack4 bundle should unpack");
+    let module = |name: &str| {
+        &output
+            .modules
+            .iter()
+            .find(|(file, _)| file == name)
+            .unwrap_or_else(|| panic!("no {name}: {:?}", output.modules))
+            .1
+    };
+    let counter = module("module-1.js");
+    assert!(counter.contains("function(a, a)"), "{counter}");
+    assert!(counter.contains("exports.pick"), "{counter}");
+    assert!(!counter.contains("export "), "{counter}");
+    let digits = module("module-2.js");
+    assert!(digits.contains(r#"export const eight = "8";"#), "{digits}");
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+}

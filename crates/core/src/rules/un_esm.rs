@@ -56,6 +56,7 @@ mod harmony_requires;
 mod hoist_barrier;
 mod inlined_getter_functions;
 mod leading_requires;
+mod strict_mode;
 mod whole_value_assignments;
 mod whole_value_members;
 use export_getters::has_webpack_export_definitions;
@@ -308,6 +309,11 @@ impl VisitMut for UnEsm {
         let declarator_requires = declarator_require_calls(module, self.unresolved_mark);
         self.import_tags = ImportTags::default();
         self.convert_or_keep(module);
+        // Strict code rejects legacy octal literals and escapes; the
+        // rewrite keeps each value.
+        if has_module_decl(module) {
+            strict_mode::normalize_legacy_literals(module);
+        }
         self.settle_import_tags(module, &declarator_requires);
     }
 }
@@ -315,9 +321,10 @@ impl VisitMut for UnEsm {
 impl UnEsm {
     /// Converts `module` to ESM, or keeps it CommonJS.
     fn convert_or_keep(&mut self, module: &mut Module) {
-        // ESM is strict code, where a `with` statement is a syntax error, so
-        // such a module stays CommonJS.
-        if super::eval_utils::module_has_with_stmt(module) {
+        // ESM is strict code and parses under the module goal. A construct
+        // that is an early error there (a `with` statement, `delete x`,
+        // repeated parameter names, ...) keeps the module CommonJS.
+        if strict_mode::has_strict_only_syntax(module) {
             return;
         }
         let was_commonjs = !has_module_decl(module);

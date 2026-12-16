@@ -1407,6 +1407,15 @@ pub(crate) fn conflicting_lexical_declaration_names(module: &Module) -> Vec<Atom
         .collect()
 }
 
+/// Whether `module` has a declaration conflict an ES module rejects,
+/// including those a classic script allows
+/// ([`conflicting_lexical_declaration_names`] skips them): repeated
+/// parameter names, function declarations repeated in one block, and a
+/// top-level function declaration that repeats another or a `var`.
+pub(crate) fn has_esm_declaration_conflict(module: &Module) -> bool {
+    !declaration_conflicts(module, true).is_empty()
+}
+
 struct DeclarationConflict {
     name: Atom,
     span: Span,

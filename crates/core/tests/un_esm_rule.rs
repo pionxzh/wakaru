@@ -9238,3 +9238,104 @@ fn webpack_getter_loop_needs_the_global_object() {
     assert!(!local.contains("export {"), "{local}");
     assert!(local.contains("Object.defineProperty"), "{local}");
 }
+
+/// ES module code is strict and parses under the module goal. A sloppy
+/// CommonJS module with a construct that is an early error there stays
+/// CommonJS, as one with a `with` statement does.
+#[test]
+fn strict_only_syntax_keeps_the_module_commonjs() {
+    for source in [
+        "var counter = 1; function drop() { return delete counter; } exports.drop = drop;",
+        "var counter = 1; function drop() { return delete (counter); } exports.drop = drop;",
+        "function pick(a, a) { return a; } exports.pick = pick;",
+        "exports.pick = function (a, a) { return a; };",
+        "function bump() { arguments = 1; } exports.bump = bump;",
+        "function bump() { arguments++; } exports.bump = bump;",
+        "function bump() { [eval] = [1]; } exports.bump = bump;",
+        "function bump() { var eval = 1; return eval; } exports.bump = bump;",
+        "function bump(arguments) { return arguments; } exports.bump = bump;",
+        "function bump() { try { run(); } catch (eval) {} } exports.bump = bump;",
+        "function bump() { function eval() {} } exports.bump = bump;",
+        "var let = 1; exports.read = function () { return let; };",
+        "exports.run = function () { outer: function inner() {} };",
+        "exports.run = function () { { function inner() { return 1; } function inner() { return 2; } } };",
+        "function read() { return 1; } function read() { return 2; } exports.read = read;",
+        "var read = 1; function read() { return 2; } exports.read = read;",
+        "var scope = {}; exports.read = function () { with (scope) { return value; } };",
+    ] {
+        let output = common::render_rule(source, |mark| {
+            wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+        });
+        assert!(!output.contains("export "), "{source}\n{output}");
+        assert!(output.contains("exports."), "{source}\n{output}");
+    }
+}
+
+/// Names a module may still use: an export name that is a strict reserved
+/// word, and `eval` or `arguments` only read.
+#[test]
+fn strict_mode_names_that_esm_allows_still_convert() {
+    for (source, expected) in [
+        (
+            "function read() { return 1; } exports.static = read;",
+            "function read() { return 1; } export { read as static };",
+        ),
+        (
+            "exports.read = function () { return eval(arguments[0]); };",
+            "export const read = function () { return eval(arguments[0]); };",
+        ),
+        (
+            "var counter = { value: 1 }; exports.drop = function () { return delete counter.value; };",
+            "var counter = { value: 1 }; export const drop = function () { return delete counter.value; };",
+        ),
+    ] {
+        let output = common::render_rule(source, |mark| {
+            wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+        });
+        assert_eq_normalized(&output, expected);
+    }
+}
+
+/// Strict code rejects legacy octal numbers and string escapes. A module
+/// that becomes ESM gets the standard form of each value; one that stays
+/// CommonJS keeps them as written.
+#[test]
+fn legacy_octal_literals_become_standard_forms_in_esm() {
+    let source =
+        r#"exports.codes = { 010: "\01", other: "\101\8", wide: 08, zero: "\0", seq: "\08" };"#;
+    let output = common::render_rule(source, |mark| {
+        wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+    });
+    assert_eq_normalized(
+        &output,
+        r#"export const codes = { 8: "\x01", other: "\x418", wide: 8, zero: "\0", seq: "\x008" };"#,
+    );
+
+    let kept = r#"exports.codes = { 010: "\01" }; var counter = 1; exports.drop = function () { return delete counter; };"#;
+    let output = common::render_rule(kept, |mark| {
+        wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+    });
+    assert!(output.contains(r#""\01""#), "{output}");
+    assert!(output.contains("010"), "{output}");
+}
+
+/// The whole pipeline: the construct reaches `UnEsm` and the output stays a
+/// CommonJS module that loads in a sloppy script; the legacy literals of a
+/// module that becomes ESM leave no parse error behind.
+#[test]
+fn strict_only_syntax_stays_commonjs_through_the_pipeline() {
+    let kept = render_pipeline(
+        "var counter = 1; function drop() { return delete counter; } exports.drop = drop;",
+    );
+    assert!(kept.contains("delete counter"), "{kept}");
+    assert!(kept.contains("exports.drop"), "{kept}");
+    assert!(!kept.contains("export "), "{kept}");
+
+    let converted =
+        render_pipeline(r#"function code() { return "\01" + 010; } exports.code = code;"#);
+    assert!(converted.contains("export "), "{converted}");
+    assert!(
+        validate_output_modules(&[("code.js".to_string(), converted.clone())]).is_empty(),
+        "{converted}"
+    );
+}

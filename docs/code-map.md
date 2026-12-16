@@ -85,6 +85,7 @@ crates/
         un_esm/inlined_getter_functions.rs — function expressions UglifyJS inlined into webpack `require.d` getters, moved back into declarations (`inlined_export_getter_declaration`)
         un_esm/harmony_requires.rs  — webpack harmony module detection and the loads Terser inlined into their use
         un_esm/leading_requires.rs  — the requires a top-level statement runs before any other effect, moved into bindings
+        un_esm/strict_mode.rs       — syntax only sloppy code allows, which keeps a module CommonJS, and legacy octal literals rewritten for ESM
         un_esm/whole_value_members.rs — member reads of a whole `module.exports = v` provider, read through one binding that becomes the default import
         construct_helper.rs         — body-shape proof of Babel 7's and swc's `_construct`, whose two-argument calls UnArgumentSpread turns into `new C(...list)`
         cocos_rf.rs                 — Cocos Creator 2.x `cc._RF.push/pop` registration-frame matching shared by UnEnum and export storage
