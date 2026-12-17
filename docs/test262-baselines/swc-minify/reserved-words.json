@@ -30,20 +30,12 @@
     "discovered": 27,
     "runnable": 27,
     "skipped": 0,
-    "unsupported": 1,
+    "unsupported": 0,
     "rejected": 1,
-    "passed": 25,
+    "passed": 26,
     "failed": 0
   },
   "outcomes": [
-    {
-      "path": "test/language/reserved-words/await-script.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
     {
       "path": "test/language/reserved-words/unreserved-words.js",
       "variant": "case",

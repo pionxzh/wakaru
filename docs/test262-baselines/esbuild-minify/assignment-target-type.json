@@ -30,9 +30,9 @@
     "discovered": 324,
     "runnable": 324,
     "skipped": 0,
-    "unsupported": 9,
+    "unsupported": 8,
     "rejected": 1,
-    "passed": 314,
+    "passed": 315,
     "failed": 0
   },
   "outcomes": [
@@ -107,14 +107,6 @@
       "kind": "transform-reject",
       "fingerprint": "cf04185f411f6935bf27e99c2ddf2b6013e48d92e91ebf00349c3c470af6dcfd",
       "summary": "Error: Transform failed with 2 errors:\n<stdin>:8:4: ERROR: Cannot use \"await\" as an identifier here:\n<stdin>:11:6: ERROR: Unexpected \"=\""
-    },
-    {
-      "path": "test/language/expressions/assignmenttargettype/simple-basic-identifierreference-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "5e1c9038604fd0d270f34afb5cdb112796d2ab351db9d18e866a846de3552559",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (7..12, TS1109) }"
     }
   ]
 }

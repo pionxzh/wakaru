@@ -30,9 +30,9 @@
     "discovered": 178,
     "runnable": 178,
     "skipped": 0,
-    "unsupported": 3,
+    "unsupported": 1,
     "rejected": 3,
-    "passed": 172,
+    "passed": 174,
     "failed": 0
   },
   "outcomes": [
@@ -53,14 +53,6 @@
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«0», «1») to be true"
     },
     {
-      "path": "test/language/statements/variable/dstr/ary-ptrn-elem-id-static-init-await-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "99cbe78343bac87a71ef56befcbba1f4c9f5a3915f7017e76c6942b240079782",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (25..30, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/statements/variable/dstr/ary-ptrn-elision-step-err.js",
       "variant": "sloppy,strict",
       "status": "rejected",
@@ -75,14 +67,6 @@
       "kind": "transform-runtime",
       "fingerprint": "99d416608a93f6a41913a46933d5ec90d6cc3f8e48e5f58e5d82e08315e40925",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«0», «1») to be true"
-    },
-    {
-      "path": "test/language/statements/variable/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "99cbe78343bac87a71ef56befcbba1f4c9f5a3915f7017e76c6942b240079782",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (25..30, InvalidIdentInAsync) }"
     }
   ]
 }

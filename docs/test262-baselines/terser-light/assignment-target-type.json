@@ -30,9 +30,9 @@
     "discovered": 324,
     "runnable": 324,
     "skipped": 0,
-    "unsupported": 10,
+    "unsupported": 8,
     "rejected": 0,
-    "passed": 314,
+    "passed": 316,
     "failed": 0
   },
   "outcomes": [
@@ -99,22 +99,6 @@
       "kind": "node-parse-baseline",
       "fingerprint": "a16a7e24dfcb1bf654b6f5c54003f552e100c0592db2fc8f2cd8ba5ca87d1cbe",
       "summary": "Error: strict: expected parse SyntaxError, got success no error: success"
-    },
-    {
-      "path": "test/language/expressions/assignmenttargettype/simple-basic-identifierreference-await.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/expressions/assignmenttargettype/simple-basic-identifierreference-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "e67a5f3f14bb4107780560d2040a8ad15de2385d1dd81fe130155d9f76207cf8",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (1..6, TS1109) }"
     }
   ]
 }

@@ -66,9 +66,9 @@
     "discovered": 2200,
     "runnable": 2200,
     "skipped": 0,
-    "unsupported": 108,
+    "unsupported": 93,
     "rejected": 74,
-    "passed": 2018,
+    "passed": 2033,
     "failed": 0
   },
   "outcomes": [
@@ -119,62 +119,6 @@
       "kind": "node-vm-baseline",
       "fingerprint": "f1688e70388a0253fd26262f40cc4418b67c9af77c8f1c1e5c7d515377c0175f",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: #1: scope.x === 2. Actual: 1"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-elem-init-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "43daa4e93ecb8694f9341f19ee0af4cef454b488bf63e6dcce265f377abcc161",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (52..57, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-elem-nested-array-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "697703e42ad885247d96d340998ad3dae259b122ec5c21f22056e8f9088c7425",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (65..70, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-elem-nested-obj-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "d2ccb6d2521943d0a9786df01fe43d3558c54ba48110dc5aedfa166519004c05",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (57..62, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-elem-target-yield-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "3b5b66a086b0b5dcafd23d55631b563bf6c8e50ec3fb05f63a853cb17f95a8f6",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (62..67, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-rest-nested-array-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "a7a5ad921e4471ac72a7c2908ec5dcaaf961606e2510818c1aa05259436f6b45",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (66..71, WithLabel { inner: Error { error: (66..71, TS1109) }, span: 60..63, note: \"An expression should follow '...'\" }) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-rest-nested-obj-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "c19281c16b21173008917f5650e3da2301417b046527bde2342510791118c3b1",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (60..65, WithLabel { inner: Error { error: (60..65, TS1109) }, span: 52..55, note: \"An expression should follow '...'\" }) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/array-rest-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "39e3b791b98380130954dcd27520e43748d051261604319a8772a20af0154ada",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (71..76, WithLabel { inner: Error { error: (71..76, TS1109) }, span: 66..69, note: \"An expression should follow '...'\" }) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
     },
     {
       "path": "test/language/expressions/assignment/dstr/ident-name-prop-name-literal-break-escaped.js",
@@ -463,54 +407,6 @@
       "kind": "transform-reject",
       "fingerprint": "a6244ed5bcab9f9ef58b24242db58c6c56622db42ec21ad166ef6ee1cb36f425",
       "summary": "SyntaxError: Escaped characters are not allowed in keywords"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/obj-id-identifier-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "4899ffca907bd2b6effccd9ac9f10014499928f71297255bdf8c38618796b8c8",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (56..61, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/obj-id-init-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "11dd05a945decadb0e7b8bd42151aa2b7e202895f30ff55bc83df0317a921fbb",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (55..60, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/obj-prop-elem-init-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "11dd05a945decadb0e7b8bd42151aa2b7e202895f30ff55bc83df0317a921fbb",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (55..60, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/obj-prop-elem-target-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "e5733343c3c7cc507c0b86974215a2f8c25dcbcab08adb33c1e46811afa5e4cb",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (67..72, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/obj-prop-nested-array-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "ca049c18992a2a51d8f2b7cf9fcb8f59ce644c5cbedadb9ab7291b10ab17ebee",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (61..66, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/assignment/dstr/obj-prop-nested-obj-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "a786c47ed91dc91de775412cc42f610e0404711dae2da9a18e6a013151caa0f8",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (69..74, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
     },
     {
       "path": "test/language/expressions/assignment/fn-name-lhs-cover.js",
@@ -1345,28 +1241,12 @@
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected a ReferenceError but got a Test262Error"
     },
     {
-      "path": "test/language/expressions/in/private-field-rhs-await-absent.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "93ce9dbc30f644cebd1a7595a469f1a279380f1e4a0ba65978558c9b6d834811",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (20..25, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/expressions/in/private-field-rhs-yield-present.js",
       "variant": "sloppy,strict",
       "status": "rejected",
       "kind": "transform-runtime",
       "fingerprint": "647389d72b96b832ce5e294ce5e568ab69082b58e6c261f9a251fbcc0a1060da",
       "summary": "Error: sloppy: expected success, got parse SyntaxError: Unexpected strict mode reserved word"
-    },
-    {
-      "path": "test/language/expressions/in/rhs-yield-absent-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "91f918dd2dc38444a9956e3f61469ad07c6862eaef94a35f7f7be742bd221fc6",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (11..16, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
     },
     {
       "path": "test/language/expressions/postfix-decrement/S11.3.2_A5_T1.js",

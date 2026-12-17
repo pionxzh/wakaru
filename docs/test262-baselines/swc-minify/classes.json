@@ -31,9 +31,9 @@
     "discovered": 8426,
     "runnable": 8426,
     "skipped": 0,
-    "unsupported": 38,
+    "unsupported": 35,
     "rejected": 187,
-    "passed": 8201,
+    "passed": 8204,
     "failed": 0
   },
   "outcomes": [
@@ -950,28 +950,12 @@
       "summary": "Error: sloppy: expected success, got runtime Test262Error: from class heritage Expected SameValue(«\"outside\"», «class C1 extends(probeHeritage=function(){return C},setHeritage=function(){C=null}){method(){return C1}}») to be true"
     },
     {
-      "path": "test/language/expressions/class/static-init-await-reference.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/statements/class/class-name-ident-await-escaped.js",
       "variant": "case",
       "status": "rejected",
       "kind": "transform-reject",
       "fingerprint": "0cd5cafed04b380773d97b177891b2d097ac46b92650661dd926d7c0a3cd9e5e",
       "summary": "Error:   x Unexpected escape sequence in reserved word: await\n    ,-[17:1]\n 14 |   and the StringValue of IdentifierName is \"await\"."
-    },
-    {
-      "path": "test/language/statements/class/class-name-ident-await.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "a2eb0d237623900e90807e1f1c9cae92ec524f388198aa1ece9866bdf81fba36",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (7..12, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js",
@@ -1812,14 +1796,6 @@
       "kind": "transform-runtime",
       "fingerprint": "af1e20779c956a778d9ae8c7148c67594fe9de9d7372281ad2409495c509535f",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected a ReferenceError but got a TypeError"
-    },
-    {
-      "path": "test/language/statements/class/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "aa55b6b6a45d8caad0dee1eb5687a6824e77bfe6af56036705ebbdf427cac056",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (27..32, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/class/subclass/builtin-objects/Promise/super-must-be-called.js",

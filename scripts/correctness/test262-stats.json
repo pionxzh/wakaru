@@ -1,11 +1,11 @@
 {
-  "commit": "540b17a1",
-  "date": "2026-11-07",
+  "commit": "110435c3",
+  "date": "2026-12-17",
   "aggregate": {
     "producers": 3,
     "entries": 60,
     "runnable": 66729,
-    "passed": 62177,
+    "passed": 62439,
     "failed": 0,
     "pct": 100
   },
@@ -41,9 +41,9 @@
       "discovered": 324,
       "runnable": 324,
       "skipped": 0,
-      "unsupported": 9,
+      "unsupported": 8,
       "rejected": 1,
-      "passed": 314,
+      "passed": 315,
       "failed": 0
     },
     {
@@ -53,9 +53,9 @@
       "discovered": 2963,
       "runnable": 2963,
       "skipped": 0,
-      "unsupported": 13,
+      "unsupported": 10,
       "rejected": 229,
-      "passed": 2721,
+      "passed": 2724,
       "failed": 0
     },
     {
@@ -113,9 +113,9 @@
       "discovered": 2180,
       "runnable": 2180,
       "skipped": 0,
-      "unsupported": 5,
+      "unsupported": 4,
       "rejected": 120,
-      "passed": 2055,
+      "passed": 2056,
       "failed": 0
     },
     {
@@ -281,9 +281,9 @@
       "discovered": 324,
       "runnable": 324,
       "skipped": 0,
-      "unsupported": 9,
+      "unsupported": 8,
       "rejected": 1,
-      "passed": 314,
+      "passed": 315,
       "failed": 0
     },
     {
@@ -293,9 +293,9 @@
       "discovered": 2963,
       "runnable": 2963,
       "skipped": 0,
-      "unsupported": 43,
+      "unsupported": 10,
       "rejected": 71,
-      "passed": 2849,
+      "passed": 2882,
       "failed": 0
     },
     {
@@ -329,9 +329,9 @@
       "discovered": 8426,
       "runnable": 8426,
       "skipped": 0,
-      "unsupported": 38,
+      "unsupported": 35,
       "rejected": 187,
-      "passed": 8201,
+      "passed": 8204,
       "failed": 0
     },
     {
@@ -341,9 +341,9 @@
       "discovered": 1117,
       "runnable": 1117,
       "skipped": 0,
-      "unsupported": 24,
+      "unsupported": 21,
       "rejected": 14,
-      "passed": 1079,
+      "passed": 1082,
       "failed": 0
     },
     {
@@ -353,9 +353,9 @@
       "discovered": 2180,
       "runnable": 2180,
       "skipped": 0,
-      "unsupported": 33,
+      "unsupported": 4,
       "rejected": 105,
-      "passed": 2042,
+      "passed": 2071,
       "failed": 0
     },
     {
@@ -365,9 +365,9 @@
       "discovered": 1034,
       "runnable": 1034,
       "skipped": 0,
-      "unsupported": 27,
+      "unsupported": 0,
       "rejected": 49,
-      "passed": 958,
+      "passed": 985,
       "failed": 0
     },
     {
@@ -425,9 +425,9 @@
       "discovered": 755,
       "runnable": 599,
       "skipped": 156,
-      "unsupported": 39,
+      "unsupported": 38,
       "rejected": 1,
-      "passed": 559,
+      "passed": 560,
       "failed": 0
     },
     {
@@ -437,9 +437,9 @@
       "discovered": 2200,
       "runnable": 2200,
       "skipped": 0,
-      "unsupported": 107,
+      "unsupported": 93,
       "rejected": 49,
-      "passed": 2044,
+      "passed": 2058,
       "failed": 0
     },
     {
@@ -449,9 +449,9 @@
       "discovered": 27,
       "runnable": 27,
       "skipped": 0,
-      "unsupported": 1,
+      "unsupported": 0,
       "rejected": 1,
-      "passed": 25,
+      "passed": 26,
       "failed": 0
     },
     {
@@ -461,9 +461,9 @@
       "discovered": 1396,
       "runnable": 1396,
       "skipped": 0,
-      "unsupported": 18,
+      "unsupported": 10,
       "rejected": 33,
-      "passed": 1345,
+      "passed": 1353,
       "failed": 0
     },
     {
@@ -485,9 +485,9 @@
       "discovered": 178,
       "runnable": 178,
       "skipped": 0,
-      "unsupported": 3,
+      "unsupported": 1,
       "rejected": 3,
-      "passed": 172,
+      "passed": 174,
       "failed": 0
     },
     {
@@ -521,9 +521,9 @@
       "discovered": 324,
       "runnable": 324,
       "skipped": 0,
-      "unsupported": 10,
+      "unsupported": 8,
       "rejected": 0,
-      "passed": 314,
+      "passed": 316,
       "failed": 0
     },
     {
@@ -533,9 +533,9 @@
       "discovered": 2963,
       "runnable": 2963,
       "skipped": 0,
-      "unsupported": 44,
+      "unsupported": 10,
       "rejected": 7,
-      "passed": 2912,
+      "passed": 2946,
       "failed": 0
     },
     {
@@ -569,9 +569,9 @@
       "discovered": 8426,
       "runnable": 8426,
       "skipped": 0,
-      "unsupported": 41,
+      "unsupported": 35,
       "rejected": 988,
-      "passed": 7397,
+      "passed": 7403,
       "failed": 0
     },
     {
@@ -581,9 +581,9 @@
       "discovered": 1117,
       "runnable": 1117,
       "skipped": 0,
-      "unsupported": 24,
+      "unsupported": 21,
       "rejected": 10,
-      "passed": 1083,
+      "passed": 1086,
       "failed": 0
     },
     {
@@ -593,9 +593,9 @@
       "discovered": 2180,
       "runnable": 2180,
       "skipped": 0,
-      "unsupported": 37,
+      "unsupported": 4,
       "rejected": 120,
-      "passed": 2023,
+      "passed": 2056,
       "failed": 0
     },
     {
@@ -605,9 +605,9 @@
       "discovered": 1034,
       "runnable": 1034,
       "skipped": 0,
-      "unsupported": 28,
+      "unsupported": 0,
       "rejected": 36,
-      "passed": 970,
+      "passed": 998,
       "failed": 0
     },
     {
@@ -665,9 +665,9 @@
       "discovered": 755,
       "runnable": 599,
       "skipped": 156,
-      "unsupported": 39,
+      "unsupported": 38,
       "rejected": 29,
-      "passed": 531,
+      "passed": 532,
       "failed": 0
     },
     {
@@ -677,9 +677,9 @@
       "discovered": 2200,
       "runnable": 2200,
       "skipped": 0,
-      "unsupported": 108,
+      "unsupported": 93,
       "rejected": 74,
-      "passed": 2018,
+      "passed": 2033,
       "failed": 0
     },
     {
@@ -689,9 +689,9 @@
       "discovered": 27,
       "runnable": 27,
       "skipped": 0,
-      "unsupported": 1,
+      "unsupported": 0,
       "rejected": 1,
-      "passed": 25,
+      "passed": 26,
       "failed": 0
     },
     {
@@ -701,9 +701,9 @@
       "discovered": 1396,
       "runnable": 1396,
       "skipped": 0,
-      "unsupported": 19,
+      "unsupported": 10,
       "rejected": 1,
-      "passed": 1376,
+      "passed": 1385,
       "failed": 0
     },
     {
@@ -725,9 +725,9 @@
       "discovered": 178,
       "runnable": 178,
       "skipped": 0,
-      "unsupported": 4,
+      "unsupported": 1,
       "rejected": 0,
-      "passed": 174,
+      "passed": 177,
       "failed": 0
     }
   ]

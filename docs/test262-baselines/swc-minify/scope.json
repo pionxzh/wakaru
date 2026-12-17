@@ -35,9 +35,9 @@
     "discovered": 1396,
     "runnable": 1396,
     "skipped": 0,
-    "unsupported": 18,
+    "unsupported": 10,
     "rejected": 33,
-    "passed": 1345,
+    "passed": 1353,
     "failed": 0
   },
   "outcomes": [
@@ -88,30 +88,6 @@
       "kind": "transform-runtime",
       "fingerprint": "99d416608a93f6a41913a46933d5ec90d6cc3f8e48e5f58e5d82e08315e40925",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«0», «1») to be true"
-    },
-    {
-      "path": "test/language/expressions/arrow-function/param-dflt-yield-id-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "da7bdce6df695f324204e0c129efa853192396b5e16ddd8c84c0c1ee5356c3a8",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (36..41, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/arrow-function/syntax/arrowparameters-bindingidentifier-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-arrow-parameter",
-      "fingerprint": "d27dc65d17ed203aa875a5fa4e518ab1e415eb1daec9a86cdb5ad6abef8c13c0",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (8..13, TS1109) }"
-    },
-    {
-      "path": "test/language/expressions/arrow-function/syntax/arrowparameters-cover-formalparameters-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-arrow-parameter",
-      "fingerprint": "d27dc65d17ed203aa875a5fa4e518ab1e415eb1daec9a86cdb5ad6abef8c13c0",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (8..13, TS1109) }"
     },
     {
       "path": "test/language/expressions/arrow-function/throw-new.js",
@@ -170,28 +146,12 @@
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«0», «1») to be true"
     },
     {
-      "path": "test/language/expressions/function/param-dflt-yield-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "9cd910e8c18336673c2dddfa9b312ca040ba8a060fddc816395b532d5603666d",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (54..59, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
       "path": "test/language/expressions/function/static-init-await-binding.js",
       "variant": "case",
       "status": "rejected",
       "kind": "transform-reject",
       "fingerprint": "7870cc68071d90e1c9211eb1b5dc61da4024250c0c28d0880b092046aa61fbbb",
       "summary": "Error:   x Expected '(', got 'await'\n    ,-[16:1]\n 13 | "
-    },
-    {
-      "path": "test/language/expressions/function/static-init-await-reference.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/block/tco-stmt-list.js",
@@ -232,14 +192,6 @@
       "kind": "transform-runtime",
       "fingerprint": "99d416608a93f6a41913a46933d5ec90d6cc3f8e48e5f58e5d82e08315e40925",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«0», «1») to be true"
-    },
-    {
-      "path": "test/language/statements/const/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "aa55b6b6a45d8caad0dee1eb5687a6824e77bfe6af56036705ebbdf427cac056",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (27..32, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/function/dstr/ary-ptrn-elem-ary-elision-init.js",
@@ -288,22 +240,6 @@
       "kind": "transform-runtime",
       "fingerprint": "99d416608a93f6a41913a46933d5ec90d6cc3f8e48e5f58e5d82e08315e40925",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«0», «1») to be true"
-    },
-    {
-      "path": "test/language/statements/function/param-dflt-yield-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "11dd05a945decadb0e7b8bd42151aa2b7e202895f30ff55bc83df0317a921fbb",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (55..60, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/function/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5792da05bfa4c2f3cfee475e012f9dd6d97308a1b2171ce9d113fbb94425162a",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (30..35, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/with/S12.10_A1.2_T1.js",

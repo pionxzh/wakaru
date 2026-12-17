@@ -23,15 +23,13 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1034 | 1034 | 0 | 28 | 36 | 970 | 0 |
+| 1034 | 1034 | 0 | 0 | 36 | 998 | 0 |
 
 ## Reasons
 
 | Status | Reason | Count |
 |---|---|---:|
 | rejected | transform-reject | 36 |
-| unsupported | sloppy-only-strict-ident | 26 |
-| unsupported | swc-parse-async-ident | 2 |
 
 ## Failures
 

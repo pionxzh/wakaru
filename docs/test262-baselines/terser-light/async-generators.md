@@ -23,7 +23,7 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 2963 | 2963 | 0 | 44 | 7 | 2912 | 0 |
+| 2963 | 2963 | 0 | 10 | 7 | 2946 | 0 |
 
 ## Reasons
 
@@ -32,10 +32,6 @@
 | rejected | transform-reject | 3 |
 | rejected | transform-runtime | 4 |
 | unsupported | node-vm-baseline | 10 |
-| unsupported | sloppy-only-strict-ident | 24 |
-| unsupported | swc-parse-async-ident | 7 |
-| unsupported | swc-parse-static-init-await | 1 |
-| unsupported | swc-parse-yield-ident | 2 |
 
 ## Failures
 

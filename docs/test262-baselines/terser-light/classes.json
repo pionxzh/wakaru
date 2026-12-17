@@ -31,28 +31,12 @@
     "discovered": 8426,
     "runnable": 8426,
     "skipped": 0,
-    "unsupported": 41,
+    "unsupported": 35,
     "rejected": 988,
-    "passed": 7397,
+    "passed": 7403,
     "failed": 0
   },
   "outcomes": [
-    {
-      "path": "test/language/expressions/class/class-name-ident-await-escaped.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-await-class-name",
-      "fingerprint": "b534a13c7ff3042ebd97be0547df97c861db7c58713a282136fbe4f5e309f76a",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (13..18, Expected(\"{\", \"await\")) }"
-    },
-    {
-      "path": "test/language/expressions/class/class-name-ident-await.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-await-class-name",
-      "fingerprint": "b534a13c7ff3042ebd97be0547df97c861db7c58713a282136fbe4f5e309f76a",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (13..18, Expected(\"{\", \"await\")) }"
-    },
     {
       "path": "test/language/expressions/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js",
       "variant": "sloppy,strict",
@@ -4150,30 +4134,6 @@
       "summary": "Error: sloppy: expected success, got runtime TypeError: _eval is not a function"
     },
     {
-      "path": "test/language/expressions/class/static-init-await-reference.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/statements/class/class-name-ident-await-escaped.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "a2eb0d237623900e90807e1f1c9cae92ec524f388198aa1ece9866bdf81fba36",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (7..12, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/statements/class/class-name-ident-await.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "a2eb0d237623900e90807e1f1c9cae92ec524f388198aa1ece9866bdf81fba36",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (7..12, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/statements/class/decorator/syntax/class-valid/decorator-member-expr-private-identifier.js",
       "variant": "sloppy,strict",
       "status": "unsupported",
@@ -8244,14 +8204,6 @@
       "kind": "transform-reject",
       "fingerprint": "a6244ed5bcab9f9ef58b24242db58c6c56622db42ec21ad166ef6ee1cb36f425",
       "summary": "SyntaxError: Escaped characters are not allowed in keywords"
-    },
-    {
-      "path": "test/language/statements/class/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "aa55b6b6a45d8caad0dee1eb5687a6824e77bfe6af56036705ebbdf427cac056",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (27..32, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/class/subclass/builtin-objects/Promise/super-must-be-called.js",

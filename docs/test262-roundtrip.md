@@ -219,15 +219,7 @@ Known non-Wakaru reasons currently classified:
 - `runtime-capability` with a typed host/feature reason
 - `transform-reject`
 - `transform-runtime`
-- `sloppy-only-strict-ident`
-- `swc-parse-async-ident`
-- `swc-parse-await-class-name`
 - `swc-parse-deep-iife-stack-overflow`
-- `swc-parse-static-init-await`
-- `swc-parse-yield-arrow-parameter`
-- `swc-parse-yield-function-name`
-- `swc-parse-yield-ident`
-- `swc-parse-yield-label`
 - `swc-print-export-default-function-expression`
 
 Most known non-Wakaru classifications live in

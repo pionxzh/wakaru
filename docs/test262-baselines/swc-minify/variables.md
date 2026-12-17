@@ -23,7 +23,7 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 178 | 178 | 0 | 3 | 3 | 172 | 0 |
+| 178 | 178 | 0 | 1 | 3 | 174 | 0 |
 
 ## Reasons
 
@@ -31,7 +31,6 @@
 |---|---|---:|
 | rejected | transform-runtime | 3 |
 | unsupported | node-vm-baseline | 1 |
-| unsupported | swc-parse-async-ident | 2 |
 
 ## Failures
 

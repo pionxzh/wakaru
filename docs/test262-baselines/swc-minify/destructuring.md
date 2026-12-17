@@ -23,7 +23,7 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1034 | 1034 | 0 | 27 | 49 | 958 | 0 |
+| 1034 | 1034 | 0 | 0 | 49 | 985 | 0 |
 
 ## Reasons
 
@@ -31,8 +31,6 @@
 |---|---|---:|
 | rejected | transform-reject | 19 |
 | rejected | transform-runtime | 30 |
-| unsupported | sloppy-only-strict-ident | 26 |
-| unsupported | swc-parse-async-ident | 1 |
 
 ## Failures
 

@@ -23,7 +23,7 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 324 | 324 | 0 | 9 | 1 | 314 | 0 |
+| 324 | 324 | 0 | 8 | 1 | 315 | 0 |
 
 ## Reasons
 
@@ -31,7 +31,6 @@
 |---|---|---:|
 | rejected | transform-reject | 1 |
 | unsupported | node-parse-baseline | 8 |
-| unsupported | swc-parse-yield-ident | 1 |
 
 ## Failures
 

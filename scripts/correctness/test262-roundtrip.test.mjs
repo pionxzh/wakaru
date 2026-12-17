@@ -18,7 +18,6 @@ import {
   describeProducer,
   formatMarkdownSummary,
   formatBaselineComparison,
-  isSloppyOnlyWakaruParseUnsupported,
   knownDecompiledRuntimeRejectReason,
   knownSwcFidelityIssueReason,
   knownTransformedRuntimeRejectReason,
@@ -646,25 +645,6 @@ test("missingToolPackageSpecs reinstalls a resolvable package at another version
   }
 });
 
-test("isSloppyOnlyWakaruParseUnsupported detects sloppy-only strict parser rejects", () => {
-  const error = new Error('failed to parse input.js: InvalidIdentInStrict("yield")');
-
-  assert.equal(
-    isSloppyOnlyWakaruParseUnsupported(error, [{ name: "sloppy", strict: false }]),
-    true,
-  );
-  assert.equal(
-    isSloppyOnlyWakaruParseUnsupported(error, [{ name: "strict", strict: true }]),
-    false,
-  );
-  assert.equal(
-    isSloppyOnlyWakaruParseUnsupported(new Error("runtime failed"), [
-      { name: "sloppy", strict: false },
-    ]),
-    false,
-  );
-});
-
 test("parseArgs accepts repeatable paths, presets, and all limit", () => {
   const options = parseArgs([
     "--path",
@@ -804,9 +784,12 @@ test("loadKnownBlockers and classifyKnownBlocker use manifest entries", () => {
 });
 
 test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
+  // A sloppy script the module goal rejects (`yield`, `await`, or a strict
+  // reserved word as an identifier) is parsed again as a script, so a
+  // recurrence of these parse errors counts as a Wakaru failure.
   assert.equal(
     knownWakaruParseUnsupportedReason(new Error("InvalidIdentInAsync"), [{ name: "strict", strict: true }], ""),
-    "swc-parse-async-ident",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -814,7 +797,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/statements/let/static-init-await-binding-valid.js",
     ),
-    "swc-parse-static-init-await",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -822,7 +805,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/generators/static-init-await-binding.js",
     ),
-    "swc-parse-static-init-await",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -830,7 +813,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/object/method-definition/yield-as-identifier-in-nested-function.js",
     ),
-    "swc-parse-yield-ident",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -838,7 +821,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/assignmenttargettype/simple-basic-identifierreference-yield.js",
     ),
-    "swc-parse-yield-ident",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -846,7 +829,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/arrow-function/syntax/arrowparameters-bindingidentifier-yield.js",
     ),
-    "swc-parse-yield-arrow-parameter",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -854,7 +837,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/statements/labeled/value-yield-non-strict.js",
     ),
-    "swc-parse-yield-label",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -862,7 +845,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/object/method-definition/yield-as-function-expression-binding-identifier.js",
     ),
-    "swc-parse-yield-function-name",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -878,7 +861,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/class/class-name-ident-await.js",
     ),
-    "swc-parse-await-class-name",
+    null,
   );
   assert.equal(
     knownWakaruParseUnsupportedReason(
@@ -886,7 +869,7 @@ test("knownWakaruParseUnsupportedReason classifies SWC parser gaps", () => {
       [{ name: "sloppy", strict: false }],
       "test/language/expressions/class/class-name-ident-await-escaped.js",
     ),
-    "swc-parse-await-class-name",
+    null,
   );
 });
 

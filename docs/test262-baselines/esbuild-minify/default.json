@@ -35,9 +35,9 @@
     "discovered": 2180,
     "runnable": 2180,
     "skipped": 0,
-    "unsupported": 5,
+    "unsupported": 4,
     "rejected": 120,
-    "passed": 2055,
+    "passed": 2056,
     "failed": 0
   },
   "outcomes": [
@@ -520,14 +520,6 @@
       "kind": "transform-reject",
       "fingerprint": "48d37538e0f533ff1c316b8d36cd586a76d4f4aee813691965d0d4b28588aeb0",
       "summary": "Error: Transform failed with 1 error:\n<stdin>:14:4: ERROR: Cannot use \"await\" as an identifier here:"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/yield-as-identifier-in-nested-function.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "46801cc909dae12d11d0dc0bf1ba50c4efd0bff554fd92024b45899fb731319e",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (41..46, TS1109) }"
     },
     {
       "path": "test/language/expressions/optional-chaining/eval-optional-call.js",

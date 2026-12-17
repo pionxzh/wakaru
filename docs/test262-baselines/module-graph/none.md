@@ -23,7 +23,7 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 755 | 599 | 156 | 39 | 1 | 559 | 0 |
+| 755 | 599 | 156 | 38 | 1 | 560 | 0 |
 
 ## Reasons
 
@@ -34,7 +34,6 @@
 | unsupported | module-graph-baseline | 11 |
 | unsupported | node-module-baseline | 26 |
 | unsupported | node-vm-baseline | 1 |
-| unsupported | swc-parse-async-ident | 1 |
 
 ## Failures
 

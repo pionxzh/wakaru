@@ -23,14 +23,13 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 27 | 27 | 0 | 1 | 1 | 25 | 0 |
+| 27 | 27 | 0 | 0 | 1 | 26 | 0 |
 
 ## Reasons
 
 | Status | Reason | Count |
 |---|---|---:|
 | rejected | script-global-var-lexical-redeclaration | 1 |
-| unsupported | swc-parse-async-ident | 1 |
 
 ## Failures
 

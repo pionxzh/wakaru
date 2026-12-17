@@ -23,14 +23,13 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 178 | 178 | 0 | 4 | 0 | 174 | 0 |
+| 178 | 178 | 0 | 1 | 0 | 177 | 0 |
 
 ## Reasons
 
 | Status | Reason | Count |
 |---|---|---:|
 | unsupported | node-vm-baseline | 1 |
-| unsupported | swc-parse-async-ident | 3 |
 
 ## Failures
 

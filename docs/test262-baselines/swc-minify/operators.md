@@ -23,7 +23,7 @@
 
 | Discovered | Runnable | Skipped | Unsupported | Rejected | Passed | Failed |
 |---:|---:|---:|---:|---:|---:|---:|
-| 2200 | 2200 | 0 | 107 | 49 | 2044 | 0 |
+| 2200 | 2200 | 0 | 93 | 49 | 2058 | 0 |
 
 ## Reasons
 
@@ -32,7 +32,6 @@
 | rejected | transform-reject | 39 |
 | rejected | transform-runtime | 10 |
 | unsupported | node-vm-baseline | 93 |
-| unsupported | sloppy-only-strict-ident | 14 |
 
 ## Failures
 

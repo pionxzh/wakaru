@@ -30,9 +30,9 @@
     "discovered": 324,
     "runnable": 324,
     "skipped": 0,
-    "unsupported": 9,
+    "unsupported": 8,
     "rejected": 1,
-    "passed": 314,
+    "passed": 315,
     "failed": 0
   },
   "outcomes": [
@@ -107,14 +107,6 @@
       "kind": "transform-reject",
       "fingerprint": "3091baeb6d3172426ddd9fe55d2d95012f038034bc7375d51681dbfb86ff5873",
       "summary": "Error:   x top level await is only allowed in module\n    ,-[11:1]\n  8 | var await = 0;"
-    },
-    {
-      "path": "test/language/expressions/assignmenttargettype/simple-basic-identifierreference-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "e67a5f3f14bb4107780560d2040a8ad15de2385d1dd81fe130155d9f76207cf8",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (1..6, TS1109) }"
     }
   ]
 }

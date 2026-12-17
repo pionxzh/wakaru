@@ -38,9 +38,9 @@
     "discovered": 2963,
     "runnable": 2963,
     "skipped": 0,
-    "unsupported": 13,
+    "unsupported": 10,
     "rejected": 229,
-    "passed": 2721,
+    "passed": 2724,
     "failed": 0
   },
   "outcomes": [
@@ -421,14 +421,6 @@
       "summary": "Error: Transform failed with 2 errors:\n<stdin>:11:15: ERROR: An async function cannot be named \"await\"\n<stdin>:12:13: ERROR: Unexpected \"instanceof\""
     },
     {
-      "path": "test/language/expressions/await/await-in-generator.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "93ce9dbc30f644cebd1a7595a469f1a279380f1e4a0ba65978558c9b6d834811",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (20..25, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/expressions/await/await-in-global.js",
       "variant": "case",
       "status": "rejected",
@@ -627,14 +619,6 @@
       "kind": "transform-runtime",
       "fingerprint": "548e5b5b912c7419473a37f4a29783f914685d178994f560b1ab3aaced6de550",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: The value of globalThis.v is 1 Expected SameValue(«undefined», «1») to be true"
-    },
-    {
-      "path": "test/language/expressions/generators/yield-as-identifier-in-nested-function.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "f02ffdd2429ba250cf3d7acf85094be677785cf486ba9b763aefd291c470a78c",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (45..50, TS1109) }"
     },
     {
       "path": "test/language/statements/async-function/evaluation-body.js",
@@ -1971,14 +1955,6 @@
       "kind": "transform-runtime",
       "fingerprint": "548e5b5b912c7419473a37f4a29783f914685d178994f560b1ab3aaced6de550",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: The value of globalThis.v is 1 Expected SameValue(«undefined», «1») to be true"
-    },
-    {
-      "path": "test/language/statements/generators/yield-as-identifier-in-nested-function.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "525f5cee5a8850b6ab480c633fa0c02e568a4b969ba91338da10ccc0b5b45c3b",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (44..49, TS1109) }"
     }
   ]
 }

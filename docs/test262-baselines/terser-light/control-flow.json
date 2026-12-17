@@ -45,9 +45,9 @@
     "discovered": 1117,
     "runnable": 1117,
     "skipped": 0,
-    "unsupported": 24,
+    "unsupported": 21,
     "rejected": 10,
-    "passed": 1083,
+    "passed": 1086,
     "failed": 0
   },
   "outcomes": [
@@ -228,22 +228,6 @@
       "summary": "Error: strict: expected success, got runtime RangeError: Maximum call stack size exceeded"
     },
     {
-      "path": "test/language/statements/labeled/value-yield-non-strict-escaped.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-label",
-      "fingerprint": "745d947eb5ced649c47a5f67d72533b9e57e095dc6ef212f9f1b7b60af102058",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (1..6, TS1109) }"
-    },
-    {
-      "path": "test/language/statements/labeled/value-yield-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-label",
-      "fingerprint": "745d947eb5ced649c47a5f67d72533b9e57e095dc6ef212f9f1b7b60af102058",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (1..6, TS1109) }"
-    },
-    {
       "path": "test/language/statements/return/tco.js",
       "variant": "strict",
       "status": "unsupported",
@@ -274,14 +258,6 @@
       "kind": "node-vm-baseline",
       "fingerprint": "dab150e79c2be1e33d95d382a85804072f56202df86fa619447bccda631f5ab4",
       "summary": "Error: strict: expected success, got runtime RangeError: Maximum call stack size exceeded"
-    },
-    {
-      "path": "test/language/statements/try/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "43eeaea751b6351dd94e091aca5bd964ff8805b01df111eba0bebac1c9408f10",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (32..37, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/try/tco-catch-finally.js",

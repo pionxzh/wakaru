@@ -35,9 +35,9 @@
     "discovered": 2180,
     "runnable": 2180,
     "skipped": 0,
-    "unsupported": 37,
+    "unsupported": 4,
     "rejected": 120,
-    "passed": 2023,
+    "passed": 2056,
     "failed": 0
   },
   "outcomes": [
@@ -64,14 +64,6 @@
       "kind": "node-vm-baseline",
       "fingerprint": "d6e9d31a2797ded5c48a2d5f10c3e4e20c53fd22139437b6e79ac9265e7a3ee3",
       "summary": "Error: sloppy: expected success, got runtime Test262Error: Expected SameValue(«[object Object]», «2») to be true"
-    },
-    {
-      "path": "test/language/expressions/object/accessor-name-computed-yield-id.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "d04bfac0270f5b4d267485b7163c95884cd98def15e88323e99261b45d163d9c",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (41..46, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
     },
     {
       "path": "test/language/expressions/object/covered-ident-name-prop-name-literal-break-escaped.js",
@@ -938,14 +930,6 @@
       "summary": "SyntaxError: Escaped characters are not allowed in keywords"
     },
     {
-      "path": "test/language/expressions/object/identifier-shorthand-await-strict-mode.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/expressions/object/let-non-strict-access.js",
       "variant": "case",
       "status": "rejected",
@@ -962,118 +946,6 @@
       "summary": "SyntaxError: Name expected"
     },
     {
-      "path": "test/language/expressions/object/method-definition/async-gen-yield-identifier-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "df7e98ec0a822a9ac30e9efa485748812bb99b30344667a10b10e137f2de262e",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (98..103, TS1109) }; <stdin>:1:79: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/async-gen-yield-identifier-spread-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "f19d36d9fa244f65fe188d3df3f0e20649ced5975764eb1b611428c73b7a1098",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (134..139, WithLabel { inner: Error { error: (134..139, TS1109) }, span: 72..77, note: \"Tried to parse an argument of yield\" }) }; <stdin>:1:114: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/gen-yield-identifier-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "c12728f78cc2e148b47a4b0c14fefe0a0b7e91ee40d55642746b1f84ccbee6c1",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (93..98, TS1109) }; <stdin>:1:74: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/gen-yield-identifier-spread-non-strict.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "6e2f77c0e53ad5bb36660f351e9db10fec12a0454cd5b2aefd1a1eb537026056",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (129..134, WithLabel { inner: Error { error: (129..134, TS1109) }, span: 67..72, note: \"Tried to parse an argument of yield\" }) }; <stdin>:1:109: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/generator-prop-name-yield-id.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "da57145af830e998c7e0181939d604d7e40e2368868a2d50433f45412d81a50e",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (33..38, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/name-param-id-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "4a3c5b75f94e295cc290b59e69c83950ce02b737294c10f5cb30e2d51e4f43d1",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (31..36, TS1109) }; <stdin>:1:17: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/name-param-init-yield.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "a95f9bece233ae9b040f4ed38366ff88a9a9f368897d5adf0955d7ff838decf5",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (39..44, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/name-prop-name-yield-id.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "47f3821c9b12e080a2e36b058fa2962ac67cad3baea83451b863f66e9c43b2f1",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (32..37, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/static-init-await-binding-accessor.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "4aea9ef684ff1f0a9978415ecb2ac0bd527df6a5511f6891648d04e916c2b97a",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (31..36, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/static-init-await-binding-generator.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "ea28f617d6ab305cbd10c94a0ddede5b164b5183de82973cf1b8ab80e7bcec97",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (26..31, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/static-init-await-binding-normal.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "99cbe78343bac87a71ef56befcbba1f4c9f5a3915f7017e76c6942b240079782",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (25..30, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/static-init-await-reference-accessor.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/static-init-await-reference-generator.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
-      "path": "test/language/expressions/object/method-definition/static-init-await-reference-normal.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "5263aa4168fe6e9ff2197ed3bfc03df95058019a53398053c21b7453e1db8d54",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (5..10, InvalidIdentInAsync) }"
-    },
-    {
       "path": "test/language/expressions/object/method-definition/yield-as-function-expression-binding-identifier.js",
       "variant": "case",
       "status": "rejected",
@@ -1082,140 +954,12 @@
       "summary": "SyntaxError: Yield cannot be used as identifier inside generators"
     },
     {
-      "path": "test/language/expressions/object/method-definition/yield-as-identifier-in-nested-function.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-yield-ident",
-      "fingerprint": "124f44850fd8620ce15f0004ad54e4b25fc64c0904b5830ffea51c829faf41a0",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (39..44, TS1109) }"
-    },
-    {
-      "path": "test/language/expressions/object/yield-non-strict-access.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "b5a8911633c4ef6cb58f26b3d277ddbd3f1f33744cd5955196befef6d92318d1",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (31..36, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/expressions/object/yield-non-strict-syntax.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "b5a8911633c4ef6cb58f26b3d277ddbd3f1f33744cd5955196befef6d92318d1",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (31..36, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
       "path": "test/language/expressions/optional-chaining/member-expression-async-identifier.js",
       "variant": "sloppy,strict",
       "status": "unsupported",
       "kind": "node-vm-baseline",
       "fingerprint": "c9c2da1f20ea630e0761b1357c00f59e9b4b00421567b7b0f9ce5635df85b9ea",
       "summary": "Error: sloppy: expected success, got runtime undefined: undefined"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-elem-init-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "aba5886e06b2aa502962f977bf5b466118fb848f7b6e22f2838ed8c8450ed82b",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (40..45, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-elem-nested-array-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "19b5bbe18fef91a132977e472e29ed33a6fbbebbd8b09ad783cfddbb3ec29143",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (49..54, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-elem-nested-obj-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "d0a09ec24ac14485bd6951b432baaaf395f3843e9011201d2c74d6ea27e25cf9",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (43..48, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-elem-target-yield-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "3595db12e4c80104139807d477c060364b8e4ffea75f7b153bdfee306d756b57",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (48..53, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-rest-nested-array-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "81e7ab8b76d8e746b6c0d7e9c042d72d6409e62dba954de7a8af1be547230143",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (52..57, WithLabel { inner: Error { error: (52..57, TS1109) }, span: 46..49, note: \"An expression should follow '...'\" }) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-rest-nested-obj-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "929345de0f021d2acad50960296dd37a6826a25a8fca79a3134e339305726509",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (46..51, WithLabel { inner: Error { error: (46..51, TS1109) }, span: 38..41, note: \"An expression should follow '...'\" }) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/array-rest-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "3f019b54a99b3bd1331e6d9591e6b1322d57ff13175f81c3c2647c42101dbc69",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (51..56, WithLabel { inner: Error { error: (51..56, TS1109) }, span: 46..49, note: \"An expression should follow '...'\" }) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/obj-id-identifier-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "da7bdce6df695f324204e0c129efa853192396b5e16ddd8c84c0c1ee5356c3a8",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (36..41, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/obj-id-init-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "fd4885bb1968d637643fbcb0dba2b9415f46e610be97da0a6551851e5bdeb3b9",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (42..47, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/obj-prop-elem-init-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "fd4885bb1968d637643fbcb0dba2b9415f46e610be97da0a6551851e5bdeb3b9",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (42..47, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/obj-prop-elem-target-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "ef67070c6bfd5c1a7b0f62413ca92574d8d81f845a62c9ea49027134b9d7ffeb",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (50..55, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/obj-prop-nested-array-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "43c38b5e8c5137bb3b648d911042ae8830785a7b5a02253306c1a82a4df9ac36",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (44..49, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
-    },
-    {
-      "path": "test/language/statements/for-of/dstr/obj-prop-nested-obj-yield-ident-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "sloppy-only-strict-ident",
-      "fingerprint": "43daa4e93ecb8694f9341f19ee0af4cef454b488bf63e6dcce265f377abcc161",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (52..57, TS1109) }; <stdin>:1:5: InvalidIdentInStrict(\"yield\")"
     },
     {
       "path": "test/language/statements/for-of/head-await-using-bound-names-fordecl-tdz.js",
@@ -1280,14 +1024,6 @@
       "kind": "transform-runtime",
       "fingerprint": "5ee121742147cc8ae334c1d358417b9d75e324313e8011ae15a53c822069a027",
       "summary": "Error: sloppy: expected success, got parse SyntaxError: Missing initializer in destructuring declaration"
-    },
-    {
-      "path": "test/language/statements/let/static-init-await-binding-valid.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "99cbe78343bac87a71ef56befcbba1f4c9f5a3915f7017e76c6942b240079782",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (25..30, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/statements/let/syntax/escaped-let.js",

@@ -2,42 +2,6 @@
   "version": 1,
   "entries": [
     {
-      "reason": "sloppy-only-strict-ident",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "variants": "sloppy-only",
-        "errorIncludes": ["InvalidIdentInStrict"]
-      },
-      "note": "SWC parses these identifiers as strict-mode-only rejects even when the Test262 variant is sloppy-only."
-    },
-    {
-      "reason": "swc-parse-async-ident",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "errorIncludes": ["InvalidIdentInAsync"]
-      }
-    },
-    {
-      "reason": "swc-parse-await-class-name",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["/class/class-name-ident-await"],
-        "errorRegex": ["Expected\\(\"(?:\\{|\\()\", \"await\"\\)"]
-      }
-    },
-    {
-      "reason": "swc-parse-static-init-await",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["static-init-await"],
-        "errorRegex": ["ExpectedIdent|Expected\\(\"\\(\", \"await\"\\)"]
-      }
-    },
-    {
       "reason": "swc-parse-deep-iife-stack-overflow",
       "status": "unsupported",
       "phase": "wakaru-parse",
@@ -46,60 +10,6 @@
         "errorIncludes": ["has overflowed its stack"]
       },
       "note": "In a debug build the embedded SWC parser overflows even the CLI's 64 MiB stack on this deeply nested IIFE chain, before Wakaru rules run; a release build parses it."
-    },
-    {
-      "reason": "swc-parse-yield-ident",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["yield-as-identifier"],
-        "errorIncludes": ["TS1109"]
-      }
-    },
-    {
-      "reason": "swc-parse-yield-ident",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["assignmenttargettype/", "identifierreference-yield"],
-        "errorIncludes": ["TS1109"]
-      }
-    },
-    {
-      "reason": "swc-parse-yield-arrow-parameter",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["arrow-function/syntax/arrowparameters-", "yield"],
-        "errorIncludes": ["TS1109"]
-      }
-    },
-    {
-      "reason": "swc-parse-yield-label",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathStartsWith": ["test/language/statements/labeled/value-yield-non-strict"],
-        "errorIncludes": ["TS1109"]
-      }
-    },
-    {
-      "reason": "swc-parse-yield-function-name",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["yield-as-function-expression-binding-identifier"],
-        "errorRegex": ["Expected\\(\"\\(\", \"yield\"\\)"]
-      }
-    },
-    {
-      "reason": "swc-parse-yield-function-name",
-      "status": "unsupported",
-      "phase": "wakaru-parse",
-      "when": {
-        "pathIncludes": ["yield-as-generator-declaration-binding-identifier"],
-        "errorIncludes": ["TS1109"]
-      }
     },
     {
       "reason": "transform-reject-top-level-await",

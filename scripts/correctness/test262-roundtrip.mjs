@@ -1583,10 +1583,6 @@ function rejected(path, phase, error, reason = null, extra = {}) {
   };
 }
 
-export function isSloppyOnlyWakaruParseUnsupported(error, variants) {
-  return knownWakaruParseUnsupportedReason(error, variants, "") === "sloppy-only-strict-ident";
-}
-
 export function knownWakaruParseUnsupportedReason(
   error,
   variants,

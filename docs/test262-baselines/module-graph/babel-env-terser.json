@@ -30,9 +30,9 @@
     "discovered": 755,
     "runnable": 599,
     "skipped": 156,
-    "unsupported": 39,
+    "unsupported": 38,
     "rejected": 46,
-    "passed": 514,
+    "passed": 515,
     "failed": 0
   },
   "outcomes": [
@@ -1659,14 +1659,6 @@
       "kind": "fixture",
       "fingerprint": "4ad92a4133e840789d143c04148896029c5c8282c41e9eb22b64e96b71e667a4",
       "summary": "fixture"
-    },
-    {
-      "path": "test/language/module-code/top-level-await/new-await-script-code.js",
-      "variant": "case",
-      "status": "unsupported",
-      "kind": "swc-parse-async-ident",
-      "fingerprint": "25d544ceb46b59d9b1c19778aed4cbc72d00768cf9a04f4bbcfe67186dc27839",
-      "summary": "Error: wakaru exited 1\nError: failed to parse <stdin>: Error { error: (1103..1108, InvalidIdentInAsync) }"
     },
     {
       "path": "test/language/module-code/top-level-await/pending-async-dep-from-cycle_cycle-leaf_FIXTURE.js",
