@@ -687,11 +687,22 @@ export function discoverTests(test262Root, paths) {
   return files;
 }
 
-function defaultConcurrency() {
-  return Math.max(1, Math.min(16, (cpus().length || 4) - 2));
+// TEST262_CONCURRENCY overrides the worker count, for machines shared with
+// other work.
+export function defaultConcurrency(env = process.env, cpuCount = cpus().length) {
+  const configured = env.TEST262_CONCURRENCY;
+  if (configured !== undefined) {
+    if (!/^[1-9][0-9]*$/.test(configured)) {
+      throw new Error(
+        `TEST262_CONCURRENCY must be a positive integer, got ${JSON.stringify(configured)}`,
+      );
+    }
+    return Number(configured);
+  }
+  return Math.max(1, Math.min(16, (cpuCount || 4) - 2));
 }
 
-async function runPool(items, worker, concurrency = defaultConcurrency()) {
+async function runPool(items, worker, concurrency) {
   let cursor = 0;
   const run = async () => {
     while (cursor < items.length) {
@@ -790,6 +801,7 @@ export async function runRoundTrip(options) {
     toolRoot: resolvePipelineToolRoot(options.toolRoot, pipeline),
   };
   validateTest262BaselineOptions(options);
+  const concurrency = defaultConcurrency();
   if (resolve(options.test262Root) === resolve(defaultManagedTest262Root)) {
     assertPinnedTest262Corpus({ root: options.test262Root });
   }
@@ -1021,7 +1033,7 @@ export async function runRoundTrip(options) {
         } catch (error) {
           job.entry.decompileError = error;
         }
-      });
+      }, concurrency);
     }
 
     // Phase 3: verify decompiled results against the Test262 harness.

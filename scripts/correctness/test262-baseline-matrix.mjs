@@ -10,6 +10,7 @@ import {
   test262BaselineCandidatePath,
   validateTest262BaselineCandidate,
 } from "./test262-baseline.mjs";
+import { defaultConcurrency as roundTripConcurrency } from "./test262-roundtrip.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const roundTripScript = join(repoRoot, "scripts", "correctness", "test262-roundtrip.mjs");
@@ -264,6 +265,9 @@ export async function runBaselineMatrix(options) {
     }
     return 0;
   }
+
+  // Every job inherits TEST262_CONCURRENCY; reject a bad value once, up front.
+  roundTripConcurrency();
 
   if (!options.skipBuild && !process.env.WAKARU) {
     console.log("Building wakaru debug binary...");

@@ -296,7 +296,10 @@ path-gated for correctness-related changes, can be run manually, and also runs
 weekly to catch runtime or infrastructure drift.
 
 The roundtrip runner batches Wakaru invocations and runs them concurrently
-(bounded by `cpus - 2`). The matrix runs one producer/slice job at a time because
+(bounded by `cpus - 2`, at most 16). Set `TEST262_CONCURRENCY` to a positive
+integer to use that many workers instead, for example on a machine shared with
+other work; the matrix passes it to every job, and any other value fails the
+run before it starts. The matrix runs one producer/slice job at a time because
 each slice already parallelizes decompilation internally and cross-slice load
 made timeouts nondeterministic.
 

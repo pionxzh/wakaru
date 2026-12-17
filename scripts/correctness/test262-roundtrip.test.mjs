@@ -10,6 +10,7 @@ import {
   classifyTest,
   collectStaticModuleSpecifiers,
   createToolValidationCache,
+  defaultConcurrency,
   executeTestSource,
   executeTestSourceOutcome,
   executeModuleGraph,
@@ -120,6 +121,20 @@ test("module parser checks reject infrastructure failures and use the final erro
   assert.equal(receivedOptions.timeout, 321);
   assert.equal(outcome.phase, "parse");
   assert.equal(outcome.errorName, "SyntaxError");
+});
+
+test("TEST262_CONCURRENCY overrides the worker count and rejects bad values", () => {
+  assert.equal(defaultConcurrency({}, 12), 10);
+  assert.equal(defaultConcurrency({}, 64), 16);
+  assert.equal(defaultConcurrency({}, 2), 1);
+  assert.equal(defaultConcurrency({ TEST262_CONCURRENCY: "3" }, 12), 3);
+  assert.equal(defaultConcurrency({ TEST262_CONCURRENCY: "32" }, 12), 32);
+  for (const value of ["", "0", "-1", "1.5", "two", " 3"]) {
+    assert.throws(
+      () => defaultConcurrency({ TEST262_CONCURRENCY: value }, 12),
+      /TEST262_CONCURRENCY must be a positive integer/,
+    );
+  }
 });
 
 test("tool validation cache validates once and retries failures", () => {
