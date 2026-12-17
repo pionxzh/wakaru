@@ -7253,8 +7253,139 @@ fn commonjs_factory_called_in_an_esm_initializer_keeps_its_callable() {
     // The initializer is a function of an ES module: its call cannot become
     // a `require`.
     let pairs = expect_unpack(COMMONJS_IMPORTED_BY_A_LAZY_ES_MODULE, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
     let dep = module_code(&pairs, "p.js");
     assert!(dep.contains("let __wakaru_p_cache"), "{dep}");
+}
+
+#[test]
+fn helper_a_lazy_module_shares_with_the_entry_stays_in_the_entry() {
+    // `late.js` exports only `get`, the namespace its `import()` returns,
+    // so it cannot export `__toESM` to the entry. The helper stays in the
+    // entry, and `late.js` imports it from there: `import()` runs it after
+    // the entry finished evaluating.
+    let pairs = expect_unpack(COMMONJS_IMPORTED_BY_A_LAZY_ES_MODULE, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let late = module_code(&pairs, "c.js");
+    assert!(late.contains("import { l } from \"./entry.js\""), "{late}");
+    assert!(!late.contains("const l ="), "{late}");
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("const l = "), "{entry}");
+    assert!(!entry.contains("from \"./c.js\""), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
+/// from "./dep_c.js"`, and `await import()` of `late.js` and `other.js` in
+/// `run`), where `late.js` and `other.js` each import the CommonJS
+/// `dep_c.js` (`exports.label = "dep"`) too.
+const COMMONJS_IMPORTED_BY_TWO_LAZY_ES_MODULES: &str = r#"var g=Object.create;var p=Object.defineProperty;var w=Object.getOwnPropertyDescriptor;var y=Object.getOwnPropertyNames;var j=Object.getPrototypeOf,k=Object.prototype.hasOwnProperty;var l=(r,t)=>()=>(r&&(t=r(r=0)),t);var q=(r,t)=>()=>(t||r((t={exports:{}}).exports,t),t.exports),m=(r,t)=>{for(var e in t)p(r,e,{get:t[e],enumerable:!0})},v=(r,t,e,i)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of y(t))!k.call(r,o)&&o!==e&&p(r,o,{get:()=>t[o],enumerable:!(i=w(t,o))||i.enumerable});return r};var a=(r,t,e)=>(e=r!=null?g(j(r)):{},v(t||!r||!r.__esModule?p(e,"default",{value:r,enumerable:!0}):e,r));var n=q(u=>{u.label="dep"});var f={};m(f,{get:()=>z});function z(){return c.default.label}var c,b=l(()=>{c=a(n())});var h={};m(h,{other:()=>A});function A(){return"other:"+d.default.label}var d,s=l(()=>{d=a(n())});var x=a(n());async function D(){let r=await Promise.resolve().then(()=>(b(),f)),t=await Promise.resolve().then(()=>(s(),h));return x.default.label+"|"+r.get()+"|"+t.other()}export{D as run};"#;
+
+#[test]
+fn helper_two_lazy_modules_share_with_the_entry_stays_in_the_entry() {
+    // Neither lazy module can export `__toESM`; both import the entry's.
+    let pairs = expect_unpack(COMMONJS_IMPORTED_BY_TWO_LAZY_ES_MODULES, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    for name in ["b.js", "s.js"] {
+        let code = module_code(&pairs, name);
+        assert!(code.contains("import { a } from \"./entry.js\""), "{code}");
+        assert!(!code.contains("export {"), "{code}");
+    }
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("const a = "), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=iife --minify` of an entry that prints
+/// `run()` of `main.js`. `main.js` imports the CommonJS `dep2_c.js`
+/// (`module.exports = function (x) { … }`) and loads `late.js` and
+/// `other.js` with `await import()`; `late.js` imports `dep_c.js` and
+/// `dep2_c.js`, and `other.js` imports them too, one by a named import.
+const COMMONJS_HELPERS_SHARED_BY_LAZY_MODULES_IIFE: &str = r#"(()=>{var q=Object.create;var a=Object.defineProperty;var v=Object.getOwnPropertyDescriptor;var z=Object.getOwnPropertyNames;var A=Object.getPrototypeOf,B=Object.prototype.hasOwnProperty;var f=(t,o)=>()=>(t&&(o=t(t=0)),o);var l=(t,o)=>()=>(o||t((o={exports:{}}).exports,o),o.exports),g=(t,o)=>{for(var r in o)a(t,r,{get:o[r],enumerable:!0})},C=(t,o,r,c)=>{if(o&&typeof o=="object"||typeof o=="function")for(let n of z(o))!B.call(t,n)&&n!==r&&a(t,n,{get:()=>o[n],enumerable:!(c=v(o,n))||c.enumerable});return t};var e=(t,o,r)=>(r=t!=null?q(A(t)):{},C(o||!t||!t.__esModule?a(r,"default",{value:t,enumerable:!0}):r,t));var m=l((G,s)=>{s.exports=function(o){return"<"+o+">"}});var p=l(i=>{i.label="dep";i.count=2});var x={};g(x,{get:()=>D});function D(){return(0,b.default)(u.default.label+u.default.count)}var u,b,h=f(()=>{u=e(p()),b=e(m())});var k={};g(k,{other:()=>E});function E(){return(0,d.default)("o"+w.label)}var d,w,y=f(()=>{d=e(m()),w=e(p())});var T=e(m());async function j(){let t=await Promise.resolve().then(()=>(h(),x)),o=await Promise.resolve().then(()=>(y(),k));return(0,T.default)("m")+"|"+t.get()+"|"+o.other()}j().then(t=>console.log(t));})();"#;
+
+#[test]
+fn helpers_lazy_modules_share_with_an_iife_entry_stay_in_the_entry() {
+    // `__toESM` and the `__copyProps` and `Object` aliases it reads stay in
+    // the entry beside `__commonJS` and `__export`; each lazy module imports
+    // `__toESM` alone.
+    let pairs = expect_unpack(COMMONJS_HELPERS_SHARED_BY_LAZY_MODULES_IIFE, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    for name in ["h.js", "y.js"] {
+        let code = module_code(&pairs, name);
+        assert!(code.contains("import { e } from \"./entry.js\""), "{code}");
+        assert!(!code.contains("const C ="), "{code}");
+    }
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("const C = "), "{entry}");
+    assert!(entry.contains("const e = "), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js`, which loads
+/// `late.js` with `await import()` in `run` and imports nothing else;
+/// `late.js` imports the CommonJS `dep_c.js` (`exports.label = "dep"`).
+const COMMONJS_IMPORTED_ONLY_BY_A_LAZY_ES_MODULE: &str = r#"var m=Object.create;var a=Object.defineProperty;var f=Object.getOwnPropertyDescriptor;var b=Object.getOwnPropertyNames;var d=Object.getPrototypeOf,g=Object.prototype.hasOwnProperty;var s=(t,e)=>()=>(t&&(e=t(t=0)),e);var x=(t,e)=>()=>(e||t((e={exports:{}}).exports,e),e.exports),w=(t,e)=>{for(var n in e)a(t,n,{get:e[n],enumerable:!0})},y=(t,e,n,o)=>{if(e&&typeof e=="object"||typeof e=="function")for(let r of b(e))!g.call(t,r)&&r!==n&&a(t,r,{get:()=>e[r],enumerable:!(o=f(e,r))||o.enumerable});return t};var h=(t,e,n)=>(n=t!=null?m(d(t)):{},y(e||!t||!t.__esModule?a(n,"default",{value:t,enumerable:!0}):n,t));var l=x(i=>{i.label="dep"});var u={};w(u,{get:()=>j});function j(){return p.default.label}var p,c=s(()=>{p=h(l())});async function v(){return"main|"+(await Promise.resolve().then(()=>(c(),u))).get()}export{v as run};"#;
+
+#[test]
+fn helper_only_a_lazy_module_reads_moves_into_it() {
+    // Nothing outside `late.js` reads `__toESM`: `__export` beside
+    // `__copyProps` reads the `Object` aliases, but it is dropped.
+    let pairs = expect_unpack(COMMONJS_IMPORTED_ONLY_BY_A_LAZY_ES_MODULE, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let late = module_code(&pairs, "c.js");
+    assert!(late.contains("const h = "), "{late}");
+    assert!(late.contains("const y = "), "{late}");
+    assert!(!late.contains("./entry.js"), "{late}");
+    let entry = entry_code(&pairs);
+    assert!(!entry.contains("export {"), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import {
+/// shared } from "./shared.js"`, and `await import("./late.js")` in `run`).
+/// `late.js` imports `shared.js` too, so `shared.js` is an `__esm`
+/// initializer; `shared.js` and `late.js` each import the CommonJS
+/// `dep_c.js`.
+const COMMONJS_IMPORTED_BY_A_LAZY_AND_AN_EAGER_ES_MODULE: &str = r#"var h=Object.create;var p=Object.defineProperty;var x=Object.getOwnPropertyDescriptor;var g=Object.getOwnPropertyNames;var w=Object.getPrototypeOf,y=Object.prototype.hasOwnProperty;var f=(r,t)=>()=>(r&&(t=r(r=0)),t);var j=(r,t)=>()=>(t||r((t={exports:{}}).exports,t),t.exports),k=(r,t)=>{for(var e in t)p(r,e,{get:t[e],enumerable:!0})},q=(r,t,e,m)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of g(t))!y.call(r,o)&&o!==e&&p(r,o,{get:()=>t[o],enumerable:!(m=x(t,o))||m.enumerable});return r};var l=(r,t,e)=>(e=r!=null?h(w(r)):{},q(t||!r||!r.__esModule?p(e,"default",{value:r,enumerable:!0}):e,r));var a=j(u=>{u.label="dep"});function n(){return"s:"+d.default.label}var d,i=f(()=>{d=l(a())});var c={};k(c,{get:()=>v});function v(){return n()+s.default.label}var s,b=f(()=>{i();s=l(a())});i();async function E(){let r=await Promise.resolve().then(()=>(b(),c));return n()+"|"+r.get()}export{E as run};"#;
+
+#[test]
+fn helper_a_lazy_module_shares_with_an_initializer_comes_from_the_initializer() {
+    // The initializer module of `shared.js` adopts `__toESM` first and
+    // exports it; the lazy module imports it from there. `shared` itself,
+    // which the entry calls, stays in the entry.
+    let pairs = expect_unpack(
+        COMMONJS_IMPORTED_BY_A_LAZY_AND_AN_EAGER_ES_MODULE,
+        "bundle.js",
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let late = module_code(&pairs, "b.js");
+    assert!(late.contains("import { i, l } from \"./i.js\""), "{late}");
+    assert!(late.contains("import { n } from \"./entry.js\""), "{late}");
+    assert!(!late.contains("export {"), "{late}");
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("function n()"), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
+/// from "./dep_c.js"` and, at its top level, `const late = await
+/// import("./late.js")`), where `late.js` imports `dep_c.js` too.
+const COMMONJS_IMPORTED_BY_A_LAZY_MODULE_UNDER_TOP_LEVEL_AWAIT: &str = r#"var c=Object.create;var l=Object.defineProperty;var d=Object.getOwnPropertyDescriptor;var s=Object.getOwnPropertyNames;var g=Object.getPrototypeOf,x=Object.prototype.hasOwnProperty;var v=(r,e)=>()=>(r&&(e=r(r=0)),e);var w=(r,e)=>()=>(e||r((e={exports:{}}).exports,e),e.exports),P=(r,e)=>{for(var t in e)l(r,t,{get:e[t],enumerable:!0})},h=(r,e,t,p)=>{if(e&&typeof e=="object"||typeof e=="function")for(let o of s(e))!x.call(r,o)&&o!==t&&l(r,o,{get:()=>e[o],enumerable:!(p=d(e,o))||p.enumerable});return r};var i=(r,e,t)=>(t=r!=null?c(g(r)):{},h(e||!r||!r.__esModule?l(t,"default",{value:r,enumerable:!0}):t,r));var n=w(a=>{a.label="dep"});var u={};P(u,{get:()=>j});function j(){return m.default.label}var m,f=v(()=>{m=i(n())});var b=i(n()),k=await Promise.resolve().then(()=>(f(),u));function z(){return Promise.resolve(b.default.label+"|"+k.get())}export{z as run};"#;
+
+#[test]
+fn helper_a_lazy_module_shares_under_top_level_await_is_not_linked_to_the_entry() {
+    // The entry awaits the `import()`: a lazy module that imports the entry
+    // would wait for the entry to finish, and neither would. The lazy module
+    // keeps the helper it cannot export, which the validator reports.
+    let pairs = expect_unpack(
+        COMMONJS_IMPORTED_BY_A_LAZY_MODULE_UNDER_TOP_LEVEL_AWAIT,
+        "bundle.js",
+    );
+    let late = module_code(&pairs, "f.js");
+    assert!(!late.contains("./entry.js"), "{late}");
+    let findings = validate_output_modules(&pairs);
+    assert!(
+        !findings.is_empty()
+            && findings
+                .iter()
+                .all(|finding| finding.kind == OutputFindingKind::MissingImportedName),
+        "{findings:#?}"
+    );
 }
 
 /// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep

@@ -16,7 +16,8 @@ use crate::unpacker::emit_esm::{
     make_named_import_stmt_with_aliases,
 };
 use crate::unpacker::{
-    module_item_declared_binding_ids, spans_byte_ranges, BindingId, SourcePositions, UnpackedModule,
+    module_item_declared_binding_ids, module_items_have_top_level_await, spans_byte_ranges,
+    BindingId, SourcePositions, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 
@@ -287,6 +288,9 @@ struct ScopeMetadata {
     pub(super) top_level_atoms: HashSet<Atom>,
     pub(super) external_imports: HashMap<BindingId, ExternalImport>,
     pub(super) boundaries: Vec<ScopeHoistedBoundary>,
+    /// The bundle has no top-level `await`, so the entry finishes evaluating
+    /// before any module that only `import()` loads runs.
+    pub(super) entry_evaluates_synchronously: bool,
 }
 
 /// Output of the partition pass: per-module metadata plus which entry items
@@ -508,6 +512,7 @@ fn collect_scope_metadata(
         top_level_atoms,
         external_imports,
         boundaries,
+        entry_evaluates_synchronously: !module_items_have_top_level_await(analysis_items),
     })
 }
 
@@ -768,6 +773,98 @@ fn scope_binding_to_module(metas: &[ScopeModuleMeta]) -> HashMap<BindingId, usiz
     binding_to_module
 }
 
+/// What a lazily loaded module may not take from the entry: support
+/// declarations that something outside the module reads.
+struct OutsideReaders<'a> {
+    item_infos: &'a [ItemBindingInfo],
+    /// The items that reference each binding.
+    referencing_items: HashMap<&'a BindingId, Vec<usize>>,
+    /// Items that declare something but are not emitted unless something
+    /// emitted reads it: the `__export` helper and its dependencies, a
+    /// namespace object, and declarations beside a dropped factory helper.
+    droppable: Vec<usize>,
+    /// Items that are never emitted as they stand: the droppable ones and a
+    /// namespace's `__export` call.
+    not_emitted: HashSet<usize>,
+    /// Bindings that factories read.
+    factory_referenced: &'a HashSet<BindingId>,
+}
+
+impl OutsideReaders<'_> {
+    /// Keeps the declarations in `adopted` that only module `module` reads.
+    /// A reader outside it is another scope module, a factory, or an item
+    /// that is not the module's body, does not move into it with `adopted`,
+    /// and stays emitted. What the module loses stays where it is and is a
+    /// reader in turn, so this repeats until nothing changes; the module
+    /// imports what it lost.
+    fn retain_module_internal(
+        &self,
+        adopted: &mut Vec<(BindingId, usize)>,
+        module: usize,
+        metas: &[ScopeModuleMeta],
+    ) {
+        let body: HashSet<usize> = metas[module].body_indices.iter().copied().collect();
+        while !adopted.is_empty() {
+            let kept: HashSet<&BindingId> = adopted.iter().map(|(binding, _)| binding).collect();
+            let moves_with_module = |index: usize| {
+                body.contains(&index)
+                    || (!self.item_infos[index].declared.is_empty()
+                        && self.item_infos[index]
+                            .declared
+                            .iter()
+                            .all(|declared| kept.contains(declared)))
+            };
+            let read_outside = |binding: &BindingId, emitted_droppable: &HashSet<usize>| {
+                self.factory_referenced.contains(binding)
+                    || metas.iter().enumerate().any(|(other, meta)| {
+                        other != module
+                            && (meta.referenced_bindings.contains(binding)
+                                || meta.exported_bindings.contains(binding))
+                    })
+                    || self
+                        .referencing_items
+                        .get(binding)
+                        .into_iter()
+                        .flatten()
+                        .any(|&index| {
+                            !moves_with_module(index)
+                                && (!self.not_emitted.contains(&index)
+                                    || emitted_droppable.contains(&index))
+                        })
+            };
+            let mut emitted_droppable: HashSet<usize> = HashSet::default();
+            loop {
+                let newly_emitted: Vec<usize> = self
+                    .droppable
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        !emitted_droppable.contains(&index)
+                            && !moves_with_module(index)
+                            && self.item_infos[index]
+                                .declared
+                                .iter()
+                                .any(|declared| read_outside(declared, &emitted_droppable))
+                    })
+                    .collect();
+                if newly_emitted.is_empty() {
+                    break;
+                }
+                emitted_droppable.extend(newly_emitted);
+            }
+            let lost: HashSet<BindingId> = adopted
+                .iter()
+                .filter(|(binding, _)| read_outside(binding, &emitted_droppable))
+                .map(|(binding, _)| binding.clone())
+                .collect();
+            if lost.is_empty() {
+                return;
+            }
+            adopted.retain(|(binding, _)| !lost.contains(binding));
+        }
+    }
+}
+
 fn adopt_scope_support_decls(
     analysis_items: &[ModuleItem],
     metadata: &ScopeMetadata,
@@ -785,8 +882,9 @@ fn adopt_scope_support_decls(
         source_slots,
         metas,
         consumed,
+        consumed_ns,
+        removable_export_helper_indices,
         reference_candidate_atoms,
-        ..
     } = partition;
     let item_infos = &metadata.item_infos;
     let external_imports = &metadata.external_imports;
@@ -861,23 +959,70 @@ fn adopt_scope_support_decls(
         entry_writers.entry(owner).or_default().insert(binding);
     }
 
+    // A lazily loaded module exports only its `__export` names, the namespace
+    // its `import()` returns, so it can hold a support declaration only when
+    // nothing outside the module reads it. Plan the other modules first: a
+    // declaration they share with a lazy module goes to one that can export
+    // it, and the lazy module imports it from there or from the entry (see
+    // `compute_scope_imports_exports`). A bundle with a top-level `await`
+    // cannot link a lazy module to the entry, so there the lazy module still
+    // takes the declaration, and the import of it it cannot export is
+    // reported.
+    let mut referencing_items: HashMap<&BindingId, Vec<usize>> = HashMap::default();
+    for (index, info) in item_infos.iter().enumerate() {
+        for binding in &info.references {
+            referencing_items.entry(binding).or_default().push(index);
+        }
+    }
+    let not_emitted: HashSet<usize> = removable_export_helper_indices
+        .iter()
+        .chain(drop_unowned_helper_sibling_indices)
+        .copied()
+        .chain(
+            consumed_ns
+                .iter()
+                .flat_map(|&(ns_index, call_index, _)| [ns_index, call_index]),
+        )
+        .collect();
+    let mut droppable: Vec<usize> = not_emitted
+        .iter()
+        .copied()
+        .filter(|&index| !item_infos[index].declared.is_empty())
+        .collect();
+    droppable.sort_unstable();
+    let outside_readers = OutsideReaders {
+        item_infos,
+        referencing_items,
+        droppable,
+        not_emitted,
+        factory_referenced: refs.factory_referenced,
+    };
+    let mut module_order: Vec<usize> = (0..metas.len()).collect();
+    module_order.sort_by_key(|&mi| metas[mi].public_exports.is_some());
+
     let mut owned_support_by_index: HashMap<usize, HashSet<BindingId>> = HashMap::default();
-    for (mi, meta) in metas.iter_mut().enumerate() {
+    for mi in module_order {
+        let meta = &metas[mi];
         let module_start = meta
             .body_indices
             .iter()
             .min()
             .copied()
             .unwrap_or(usize::MAX);
+        let module_entry_writers = entry_writers.get(&mi);
         let mut queue: Vec<BindingId> = meta
             .referenced_bindings
             .iter()
             .chain(meta.exported_bindings.iter())
-            .chain(entry_writers.get(&mi).into_iter().flatten())
+            .chain(module_entry_writers.into_iter().flatten())
             .cloned()
             .collect();
+        let mut seen: HashSet<BindingId> = meta.referenced_bindings.clone();
+        let mut adopted: Vec<(BindingId, usize)> = Vec::new();
+        let mut adopted_bindings: HashSet<BindingId> = HashSet::default();
         while let Some(binding) = queue.pop() {
-            if meta.declared_bindings.contains(&binding)
+            if adopted_bindings.contains(&binding)
+                || meta.declared_bindings.contains(&binding)
                 || binding_to_module.contains_key(&binding)
                 || factory_preassigned_bindings.contains_key(&binding)
                 || factory_importable_bindings.contains_key(&binding)
@@ -890,35 +1035,43 @@ fn adopt_scope_support_decls(
             let Some(&decl_index) = decl_index_by_binding.get(&binding) else {
                 continue;
             };
+            let is_entry_writer =
+                module_entry_writers.is_some_and(|writers| writers.contains(&binding));
             if consumed.contains(&decl_index)
-                || (decl_index >= module_start
-                    && !entry_writers
-                        .get(&mi)
-                        .is_some_and(|writers| writers.contains(&binding)))
+                || (decl_index >= module_start && !is_entry_writer)
                 || !is_scope_support_declaration_for_binding(&analysis_items[decl_index], &binding)
             {
                 continue;
             }
 
+            adopted_bindings.insert(binding.clone());
+            adopted.push((binding, decl_index));
+
+            // An entry writer's read dependencies keep their existing owners.
+            // Recursively adopting them could move a mutable entry function and
+            // leave its reassignment targeting a new import in entry.js.
+            for ref_binding in &item_infos[decl_index].references {
+                if seen.insert(ref_binding.clone()) && !is_entry_writer {
+                    queue.push(ref_binding.clone());
+                }
+            }
+        }
+
+        if meta.public_exports.is_some() && metadata.entry_evaluates_synchronously {
+            outside_readers.retain_module_internal(&mut adopted, mi, metas);
+        }
+
+        let meta = &mut metas[mi];
+        for (binding, decl_index) in adopted {
             binding_to_module.insert(binding.clone(), mi);
             meta.declared_bindings.insert(binding.clone());
             meta.owned_support_bindings.insert(binding.clone());
             owned_support_by_index
                 .entry(decl_index)
                 .or_default()
-                .insert(binding.clone());
-
-            // An entry writer's read dependencies keep their existing owners.
-            // Recursively adopting them could move a mutable entry function and
-            // leave its reassignment targeting a new import in entry.js.
-            let is_entry_writer = entry_writers
-                .get(&mi)
-                .is_some_and(|writers| writers.contains(&binding));
-            for ref_binding in &item_infos[decl_index].references {
-                if meta.referenced_bindings.insert(ref_binding.clone()) && !is_entry_writer {
-                    queue.push(ref_binding.clone());
-                }
-            }
+                .insert(binding);
+            meta.referenced_bindings
+                .extend(item_infos[decl_index].references.iter().cloned());
 
             let mut atom_collector = AtomRefCollector {
                 candidate_atoms: reference_candidate_atoms,
@@ -1495,6 +1648,13 @@ fn compute_scope_imports_exports(
     // proof of deferral; a reference whose timing cannot be proven, an eager
     // read of entry state, or a write keeps its previous unlinked shape and
     // the output validator reports it as unresolved.
+    //
+    // A lazily loaded module is the exception: only `import()` loads it, and
+    // the module it loads runs in a later job, after the entry finished
+    // evaluating, so every read of the entry sees it initialized. That holds
+    // while the entry's evaluation is synchronous. With a top-level `await`
+    // the entry may wait for the `import()` while the lazy module waits for
+    // the entry, so a bundle with one links nothing this way.
     let entry_declared: HashSet<&BindingId> = remaining_indices
         .iter()
         .flat_map(|&i| item_infos[i].declared.iter())
@@ -1548,6 +1708,8 @@ fn compute_scope_imports_exports(
             }
             let safe = if meta.written_atoms.contains(&binding.0) {
                 false
+            } else if meta.public_exports.is_some() {
+                metadata.entry_evaluates_synchronously && entry_declared.contains(binding)
             } else if profile.eager.contains(binding) {
                 early_callable_functions.contains(binding)
             } else if profile.unprovable.contains(binding) || namespace_read_early {

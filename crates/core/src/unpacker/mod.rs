@@ -326,39 +326,58 @@ pub(crate) fn stmts_have_function_level_return(statements: &[Stmt]) -> bool {
     function_level_returns(statements).0 > 0
 }
 
-fn stmts_have_function_level_await(statements: &[Stmt]) -> bool {
-    #[derive(Default)]
-    struct FunctionLevelAwait {
-        found: bool,
+/// Finds an `await` of the visited code's own level: nested functions,
+/// arrows, and accessors have their own.
+#[derive(Default)]
+struct FunctionLevelAwait {
+    found: bool,
+}
+
+impl Visit for FunctionLevelAwait {
+    fn visit_await_expr(&mut self, _: &swc_core::ecma::ast::AwaitExpr) {
+        self.found = true;
     }
 
-    impl Visit for FunctionLevelAwait {
-        fn visit_await_expr(&mut self, _: &swc_core::ecma::ast::AwaitExpr) {
+    // `for await` carries no AwaitExpr node; the loop head is the await.
+    fn visit_for_of_stmt(&mut self, statement: &swc_core::ecma::ast::ForOfStmt) {
+        if statement.is_await {
             self.found = true;
         }
-
-        // `for await` carries no AwaitExpr node; the loop head is the await.
-        fn visit_for_of_stmt(&mut self, statement: &swc_core::ecma::ast::ForOfStmt) {
-            if statement.is_await {
-                self.found = true;
-            }
-            statement.visit_children_with(self);
-        }
-
-        fn visit_function(&mut self, _: &swc_core::ecma::ast::Function) {}
-
-        fn visit_arrow_expr(&mut self, _: &swc_core::ecma::ast::ArrowExpr) {}
-
-        fn visit_constructor(&mut self, _: &swc_core::ecma::ast::Constructor) {}
-
-        fn visit_getter_prop(&mut self, _: &swc_core::ecma::ast::GetterProp) {}
-
-        fn visit_setter_prop(&mut self, _: &swc_core::ecma::ast::SetterProp) {}
+        statement.visit_children_with(self);
     }
 
+    // Nor does `await using`: its scope exit awaits.
+    fn visit_using_decl(&mut self, declaration: &swc_core::ecma::ast::UsingDecl) {
+        if declaration.is_await {
+            self.found = true;
+        }
+        declaration.visit_children_with(self);
+    }
+
+    fn visit_function(&mut self, _: &swc_core::ecma::ast::Function) {}
+
+    fn visit_arrow_expr(&mut self, _: &swc_core::ecma::ast::ArrowExpr) {}
+
+    fn visit_constructor(&mut self, _: &swc_core::ecma::ast::Constructor) {}
+
+    fn visit_getter_prop(&mut self, _: &swc_core::ecma::ast::GetterProp) {}
+
+    fn visit_setter_prop(&mut self, _: &swc_core::ecma::ast::SetterProp) {}
+}
+
+fn stmts_have_function_level_await(statements: &[Stmt]) -> bool {
     let mut finder = FunctionLevelAwait::default();
     for statement in statements {
         statement.visit_with(&mut finder);
+    }
+    finder.found
+}
+
+/// Whether a module's top level awaits (`await`, `for await`).
+pub(crate) fn module_items_have_top_level_await(items: &[ModuleItem]) -> bool {
+    let mut finder = FunctionLevelAwait::default();
+    for item in items {
+        item.visit_with(&mut finder);
     }
     finder.found
 }

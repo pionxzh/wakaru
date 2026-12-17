@@ -306,6 +306,18 @@ attempted in order — first match wins:
    its own declarations run. A minified build declares several helpers in
    one statement; a helper declared beside `__commonJS` stays in the entry
    while entry code still reads it.
+   A module that only `import()` loads exports only its `__export` names,
+   the namespace the `import()` returns, so it adopts a support declaration
+   only when nothing outside it reads one: the entry, another module, or a
+   factory reading the helper keeps it out. Other scope modules adopt first,
+   so a declaration they share with such a module lands in one that exports
+   it. One that stays in the entry is linked from the entry even when the
+   module reads it eagerly (as an `__esm` initializer's `__toESM(require_x())`
+   does): `import()` runs the module in a later job, after the entry
+   finished evaluating. A bundle with a top-level `await` gets neither: the
+   entry could wait for the `import()` while the module waits for the entry,
+   so the module adopts the declaration as before, and the import of it it
+   cannot export gets the link warning.
    In `--format=cjs` output (producer `esbuild@0.28 --bundle --format=cjs
    --platform=node`, minified or not), the entry module ends with `module.exports =
    __toCommonJS(entry_exports)`. That namespace is the entry's own exports,
