@@ -882,3 +882,126 @@ fn table_import_stub_becomes_a_binding() {
         "got:\n{entry}"
     );
 }
+
+// ========================================================================
+// Table module loads merged into the wrapper declarations
+// ========================================================================
+
+// shape: producer webpack@5.113.0 mode production (default optimization),
+// target node: Terser merges the wrapper and the load of a table module
+// into one declaration
+const MERGED_LOAD: &str = r#"(()=>{var r={338(r,t){t.E=3,t.W=function(){return 2*t.E}}};const t={};function o(e){const s=t[e];if(void 0!==s)return s.exports;const n=t[e]={exports:{}};return r[e](n,n.exports,o),n.exports}o.cw=r=>{var t;return()=>{if(r){var o=r;r=0,t={exports:{}},o.call(t.exports,t,t.exports)}return t.exports}},(()=>{"use strict";var r=o.cw(r=>{var t=0;r.exports=function(){return"label:"+(t+=1)+":"+(void 0===this)}}),t=o(338);r(),globalThis.result=[t.E,(0,t.W)(),r()()].join()})()})();"#;
+
+#[test]
+fn table_wrapper_merged_with_a_table_load_splits() {
+    let modules = raw_modules(MERGED_LOAD);
+    assert_eq!(
+        filenames(&modules),
+        ["entry.js", "module-338.js", "module-cw-0.js"]
+    );
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("var t = require(\"./module-338.js\");")
+            && entry.contains("var r = require(\"./module-cw-0.js\");")
+            && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+
+    let modules = validated_modules(MERGED_LOAD);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("./module-cw-0.js") && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
+}
+
+#[test]
+fn table_wrappers_merged_with_a_load_before_another_load_split() {
+    // Two wrappers and a load in one declaration, then the first stub, a
+    // second load, and the second stub.
+    // shape: producer webpack@5.113.0 mode production (default optimization),
+    // target node
+    let source = r#"(()=>{var r={338(r,t){t.E=3,t.W=function(){return 2*t.E}},566(r,t){t.V=4}};const t={};function e(o){const n=t[o];if(void 0!==n)return n.exports;const s=t[o]={exports:{}};return r[o](s,s.exports,e),s.exports}e.cw=r=>{var t;return()=>{if(r){var e=r;r=0,t={exports:{}},e.call(t.exports,t,t.exports)}return t.exports}},(()=>{"use strict";var r=e.cw(r=>{var t=0;r.exports=function(){return"label:"+(t+=1)+":"+(void 0===this)}}),t=e.cw((r,t)=>{t.read=function(){return"meter:"+(this===t)},t.level=7}),o=e(566);r();var n=e(338);t(),globalThis.result=[o.V,r()(),(0,n.W)(),(0,t().read)(),r()()].join()})()})();"#;
+    let modules = raw_modules(source);
+    assert_eq!(
+        filenames(&modules),
+        [
+            "entry.js",
+            "module-338.js",
+            "module-566.js",
+            "module-cw-0.js",
+            "module-cw-1.js"
+        ]
+    );
+    let entry = module(&modules, "entry.js");
+    let order: Vec<usize> = [
+        "require(\"./module-566.js\")",
+        "require(\"./module-cw-0.js\")",
+        "require(\"./module-338.js\")",
+        "require(\"./module-cw-1.js\")",
+    ]
+    .iter()
+    .map(|load| {
+        entry
+            .find(load)
+            .unwrap_or_else(|| panic!("no {load}, got:\n{entry}"))
+    })
+    .collect();
+    assert!(
+        order.is_sorted() && !entry.contains(".cw"),
+        "the loads keep their order, got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+    validated_modules(source);
+}
+
+#[test]
+fn table_wrapper_merged_with_a_load_and_an_interop_namespace_splits() {
+    // `o = r.t(t, 2)` in the same declaration calls a runtime helper.
+    // shape: producer webpack@5.113.0 mode production (default optimization),
+    // target node, `import * as ns` of a CommonJS module
+    let source = r#"(()=>{var e={338(e,t){t.size=3,t.area=function(){return 2*t.size}}};const t={};function r(o){const n=t[o];if(void 0!==n)return n.exports;const s=t[o]={exports:{}};return e[o](s,s.exports,r),s.exports}r.cw=e=>{var t;return()=>{if(e){var r=e;e=0,t={exports:{}},r.call(t.exports,t,t.exports)}return t.exports}},(()=>{const e=Object.getPrototypeOf;let t;r.t=function(o,n){if(1&n&&(o=this(o)),8&n)return o;if("object"==typeof o&&o){if(4&n&&o.__esModule)return o;if(16&n&&"function"==typeof o.then)return o}const s=Object.create(null);r.r(s);const c=Object.create(null);t=t||[null,e({}),e([]),e(e)];for(var i=2&n&&o;("object"==typeof i||"function"==typeof i)&&!~t.indexOf(i);i=e(i))Object.getOwnPropertyNames(i).forEach(e=>c[e]=()=>o[e]);return c.default=()=>o,r.d(s,c),s}})(),r.d=(e,t)=>{for(var o in t)r.o(t,o)&&!r.o(e,o)&&Object.defineProperty(e,o,{enumerable:!0,get:t[o]})},r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),r.r=e=>{Object.defineProperties(e,{[Symbol.toStringTag]:{value:"Module"},__esModule:{value:!0}})},(()=>{"use strict";var e=r.cw(e=>{var t=0;e.exports=function(){return"label:"+(t+=1)+":"+(void 0===this)}}),t=r(338),o=r.t(t,2);e();const n={make:e(),ns:o};globalThis.result=[typeof o,e()(),n.make(),Object.keys(n.ns).sort().join("|"),n.ns.area()].join()})()})();"#;
+    let modules = raw_modules(source);
+    assert_eq!(
+        filenames(&modules),
+        ["entry.js", "module-338.js", "module-cw-0.js"]
+    );
+    let entry = module(&modules, "entry.js");
+    assert!(!entry.contains(".cw"), "got:\n{entry}");
+    assert_eq!(validate_output_modules(&modules), vec![]);
+    validated_modules(source);
+}
+
+#[test]
+fn table_load_merged_before_the_wrapper_a_body_reads_becomes_a_require() {
+    // shape: hypothetical (the load first, read by the body)
+    let modules = raw_modules(&table_bootstrap(
+        "var q=n(10),o=n.cw(function(e,t){t.run=()=>(0,q.tag)(\"x\")});\
+globalThis.sink={run:()=>o().run()};",
+    ));
+    let wrapped = module(&modules, "module-cw-0.js");
+    assert!(
+        wrapped.contains("require(\"./module-10.js\").tag") && !wrapped.contains("q."),
+        "got:\n{wrapped}"
+    );
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("require(\"./module-10.js\")") && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
+}
+
+#[test]
+fn table_load_merged_after_the_wrapper_a_body_reads_becomes_a_require() {
+    // shape: hypothetical (the producer's order, read by the body)
+    let modules = raw_modules(&table_bootstrap(
+        "var o=n.cw(function(e,t){t.run=()=>(0,q.tag)(\"x\")}),q=n(10);\
+globalThis.sink={run:()=>o().run()};",
+    ));
+    let wrapped = module(&modules, "module-cw-0.js");
+    assert!(
+        wrapped.contains("require(\"./module-10.js\").tag") && !wrapped.contains("q."),
+        "got:\n{wrapped}"
+    );
+}

@@ -616,8 +616,11 @@ The reads keep their values because nothing can run a moved body, an
 accessor, or a namespace getter before what they read is initialized: before
 the first declaration nothing (the runtime, a table module) mentions a
 binding declared from there on; from there to the last declaration the
-statements only declare values and call `n`'s members (`n.cw`, `n.r`,
-`n.d`); after that, up to the last load a body reads, statements read only
+statements only declare values, call `n`'s members (`n.cw`, `n.r`,
+`n.d`), and load table modules (`n(<id>)`, which Terser merges into the
+declarations, `var r = n.cw(…), t = n(338);`, producer `webpack@5.113.0`
+mode production, target node), since a table module cannot reach an
+accessor; after that, up to the last load a body reads, statements read only
 their own bindings, `n`, globals, and table module accessors; and an
 accessor or a moved namespace object is read in place only after that. This relies on webpack's runtime
 helpers keeping their meaning, as the rest of the table path does: `n.d`

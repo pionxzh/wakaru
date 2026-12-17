@@ -3172,12 +3172,16 @@ fn scope_stmts_mut<'a>(
 }
 
 /// A statement among the accessor and namespace object declarations: it only
-/// defines values ([`is_inert_expr`]) and calls members of `R`, webpack's
+/// defines values ([`is_inert_expr`]), calls members of `R`, webpack's
 /// runtime helpers (`R.cw(function () { … })`, `R.d(ns, { a: () => X().a })`,
-/// `R.r(ns)`), which call none of the functions they are given.
+/// `R.r(ns)`), which call none of the functions they are given, and loads
+/// table modules (`R(<id>)`), which cannot reach the bootstrap's bindings.
+/// Terser merges a load into the accessor declarations
+/// (`var r = R.cw(…), t = R(338);`).
 fn is_definition_stmt(stmt: &Stmt, require: &Id, top_ctxt: SyntaxContext) -> bool {
     let defines = |expr: &Expr| {
         is_inert_expr(expr, top_ctxt)
+            || table_load_module_id(expr, require).is_some()
             || matches!(strip_parens(expr), Expr::Call(call)
                 if matches!(&call.callee, Callee::Expr(callee)
                     if matches!(strip_parens(callee), Expr::Member(member)
