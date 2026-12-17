@@ -179,6 +179,40 @@ mod tests {
         );
     }
 
+    /// The module goal rejects these sloppy scripts outright; they parse as
+    /// scripts instead, with no recovered error to report.
+    #[test]
+    fn input_only_a_script_accepts_parses_as_a_script() {
+        for source in [
+            "var yield = 2;\nexports.read = function () { return yield; };",
+            "function read(static) { return static; }\nexports.read = read;",
+            "var await = 3;\nexports.read = function () { return await; };",
+            "outer: for (;;) { yield: for (;;) break yield; }",
+        ] {
+            let output = decompile(source, DecompileOptions::default())
+                .unwrap_or_else(|error| panic!("{source}\n{error}"));
+            assert!(
+                output.warnings.is_empty(),
+                "{source}\n{:#?}",
+                output.warnings
+            );
+            assert!(
+                !output.code.contains("export "),
+                "{source}\n{}",
+                output.code
+            );
+        }
+    }
+
+    /// Input neither goal accepts reports the module parse error.
+    #[test]
+    fn input_neither_goal_accepts_reports_the_module_error() {
+        let error = decompile("var yield = ;", DecompileOptions::default())
+            .expect_err("invalid input should fail");
+        let message = error.to_string();
+        assert!(message.contains("InvalidIdentInStrict"), "{message}");
+    }
+
     #[test]
     fn commonjs_export_residuals_are_reported_without_diagnostics() {
         let output = decompile(

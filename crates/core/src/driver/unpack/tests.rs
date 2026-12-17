@@ -116,6 +116,42 @@ fn recoverably_parsed_sloppy_bundle_fails_closed_to_plain_input() {
     );
 }
 
+/// A bundle the module goal rejects outright (a sloppy factory names a
+/// binding `yield`) is not split: only a script parse accepts it. It stays
+/// one plain input that decompiles and keeps CommonJS.
+#[test]
+fn script_only_bundle_is_a_plain_input_that_stays_commonjs() {
+    let source = r#"
+(function(modules) {
+    var installedModules = {};
+    function __webpack_require__(moduleId) {
+        if (installedModules[moduleId]) return installedModules[moduleId].exports;
+        var module = installedModules[moduleId] = { exports: {} };
+        modules[moduleId].call(module.exports, module, module.exports, __webpack_require__);
+        return module.exports;
+    }
+    return __webpack_require__(0);
+})([
+    function(module) {
+        var yield = 42;
+        module.exports = yield;
+    }
+]);
+"#;
+
+    let input = prepare_unpack_input("sloppy.js".to_string(), source.to_string(), false, true)
+        .expect("a script-only bundle should remain a valid plain input");
+    assert_eq!(input.detection(), PreparedInputDetection::Plain);
+
+    let output = unpack_prepared_inputs(vec![input], DecompileOptions::default(), false, false)
+        .expect("the script-only input should decompile");
+    assert_eq!(output.modules.len(), 1);
+    let code = &output.modules[0].code;
+    assert!(code.contains("yield"), "{code}");
+    assert!(code.contains("module.exports"), "{code}");
+    assert!(!code.contains("export "), "{code}");
+}
+
 #[test]
 fn prepared_inputs_reject_duplicate_physical_identity_names() {
     let inputs = ["const first = 1;", "const second = 2;"]

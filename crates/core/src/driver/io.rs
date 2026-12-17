@@ -3,7 +3,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
 use anyhow::{anyhow, Result};
-use swc_core::common::{sync::Lrc, BytePos, FileName, LineCol, SourceMap, Spanned};
+use swc_core::common::{sync::Lrc, BytePos, FileName, LineCol, SourceFile, SourceMap, Spanned};
 use swc_core::ecma::ast::{Module, ModuleItem};
 use swc_core::ecma::codegen::{text_writer::JsWriter, Config, Emitter};
 use swc_core::ecma::parser::{lexer::Lexer, EsSyntax, Parser, StringInput, Syntax, TsSyntax};
@@ -49,6 +49,13 @@ pub(super) fn parse_js_with_recovery(
     parse_js_with_recovery_owned(source.to_string(), filename, cm)
 }
 
+/// Parse an input file. The module goal comes first, and an input that the
+/// module goal rejects but a script accepts is read as a script: a sloppy
+/// script may use `yield`, `static`, or `await` as identifiers, which a
+/// module cannot, and the parser fails on them with a follow-on syntax error
+/// rather than a recovered one. The script reads into the same [`Module`]
+/// shape; `UnEsm` keeps such a file CommonJS. When neither goal accepts the
+/// input, the module error is the one reported.
 pub(super) fn parse_js_with_recovery_owned(
     source: String,
     filename: &str,
@@ -57,44 +64,17 @@ pub(super) fn parse_js_with_recovery_owned(
     let syntax = detect_syntax(filename);
     let fm = cm.new_source_file(FileName::Custom(filename.to_string()).into(), source);
 
-    let lexer = Lexer::new(syntax, Default::default(), StringInput::from(&*fm), None);
-    let mut parser = Parser::new_from(lexer);
-    let parsed = match panic::catch_unwind(AssertUnwindSafe(|| parser.parse_module())) {
-        Ok(result) => result,
-        Err(_) => return Err(anyhow!("SWC parser panicked on {filename}")),
-    };
-    let parser_errors: Vec<ParseDiagnostic> = parser
-        .take_errors()
-        .into_iter()
-        .map(|error| {
-            let loc = cm.lookup_char_pos(error.span().lo());
-            ParseDiagnostic {
-                filename: filename.to_string(),
-                line: loc.line,
-                column: loc.col_display + 1,
-                message: format!("{:?}", error.kind()),
+    let mut parsed = match parse_source_file(&fm, syntax, &cm, filename, ParseGoal::Module) {
+        Ok(parsed) => parsed,
+        Err(module_error) => {
+            match parse_source_file(&fm, syntax, &cm, filename, ParseGoal::Script) {
+                Ok(parsed) => parsed,
+                Err(_) => return Err(module_error),
             }
-        })
-        .collect();
-
-    match (parsed, parser_errors.is_empty()) {
-        (Ok(mut module), _) => {
-            unwrap_parenthesized_function_args(&mut module);
-            Ok(ParsedModule {
-                module,
-                recoverable_errors: parser_errors,
-            })
         }
-        (Err(error), true) => Err(anyhow!("failed to parse {filename}: {error:?}")),
-        (Err(error), false) => Err(anyhow!(
-            "failed to parse {filename}: {error:?}; {}",
-            parser_errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        )),
-    }
+    };
+    unwrap_parenthesized_function_args(&mut parsed.module);
+    Ok(parsed)
 }
 
 /// Parse as a script. Output diagnostics use this to re-read emitted text
@@ -110,10 +90,34 @@ pub(super) fn parse_script_with_recovery(
         FileName::Custom(filename.to_string()).into(),
         source.to_string(),
     );
+    parse_source_file(&fm, syntax, &cm, filename, ParseGoal::Script)
+}
 
-    let lexer = Lexer::new(syntax, Default::default(), StringInput::from(&*fm), None);
+#[derive(Clone, Copy)]
+enum ParseGoal {
+    Module,
+    Script,
+}
+
+/// Parse `fm` under `goal`; a script's statements become the body of a
+/// [`Module`].
+fn parse_source_file(
+    fm: &SourceFile,
+    syntax: Syntax,
+    cm: &SourceMap,
+    filename: &str,
+    goal: ParseGoal,
+) -> Result<ParsedModule> {
+    let lexer = Lexer::new(syntax, Default::default(), StringInput::from(fm), None);
     let mut parser = Parser::new_from(lexer);
-    let parsed = match panic::catch_unwind(AssertUnwindSafe(|| parser.parse_script())) {
+    let parsed = match panic::catch_unwind(AssertUnwindSafe(|| match goal {
+        ParseGoal::Module => parser.parse_module(),
+        ParseGoal::Script => parser.parse_script().map(|script| Module {
+            span: script.span,
+            body: script.body.into_iter().map(ModuleItem::Stmt).collect(),
+            shebang: script.shebang,
+        }),
+    })) {
         Ok(result) => result,
         Err(_) => return Err(anyhow!("SWC parser panicked on {filename}")),
     };
@@ -132,12 +136,8 @@ pub(super) fn parse_script_with_recovery(
         .collect();
 
     match (parsed, parser_errors.is_empty()) {
-        (Ok(script), _) => Ok(ParsedModule {
-            module: Module {
-                span: script.span,
-                body: script.body.into_iter().map(ModuleItem::Stmt).collect(),
-                shebang: script.shebang,
-            },
+        (Ok(module), _) => Ok(ParsedModule {
+            module,
             recoverable_errors: parser_errors,
         }),
         (Err(error), true) => Err(anyhow!("failed to parse {filename}: {error:?}")),

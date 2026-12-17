@@ -9331,6 +9331,17 @@ fn strict_only_syntax_stays_commonjs_through_the_pipeline() {
     assert!(kept.contains("exports.drop"), "{kept}");
     assert!(!kept.contains("export "), "{kept}");
 
+    // Only a script parse accepts these; the reserved word reaches `UnEsm`.
+    for source in [
+        "var yield = 1; exports.read = function () { return yield; };",
+        "function read(package) { return package; } exports.read = read;",
+        "var await = 1; exports.read = function () { return await; };",
+    ] {
+        let kept = render_pipeline(source);
+        assert!(kept.contains("exports.read"), "{source}\n{kept}");
+        assert!(!kept.contains("export "), "{source}\n{kept}");
+    }
+
     let converted =
         render_pipeline(r#"function code() { return "\01" + 010; } exports.code = code;"#);
     assert!(converted.contains("export "), "{converted}");

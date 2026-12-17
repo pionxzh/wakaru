@@ -124,6 +124,14 @@ carry meaning (`(a?.b).c`, `("use strict");`), and a matcher that reads
 another position, such as an IIFE callee, strips them itself. See
 `unwrap_parenthesized_function_args` in `crates/core/src/utils/paren.rs`.
 
+Input parses use the module goal. `parse_js*` reads an input the module goal
+rejects outright as a script when a script parse accepts it: a sloppy script
+may name a binding `yield`, `static`, or `await`, which fails a module parse
+with a follow-on syntax error instead of a recovered one. `UnEsm` keeps such a
+file CommonJS (`rules/un_esm/strict_mode.rs`). Bundle detection
+(`parse_es_module`) keeps the module goal only, so in unpack mode such an
+input is one plain file and is not split.
+
 Single-file decompile:
 
 ```
