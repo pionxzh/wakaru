@@ -2048,3 +2048,26 @@ export const load = async function load() {
 "#;
     assert_eq_normalized(&apply_pipeline(input), expected);
 }
+
+/// A function expression reads `yield` and `await` as identifiers wherever
+/// it sits. An arrow takes the surrounding context instead: `yield` in an
+/// arrow's parameters inside a generator, and `await` anywhere in a class
+/// static block, are early errors. Such a function keeps its shape. These
+/// sloppy scripts only parse as scripts, so they go through the pipeline.
+#[test]
+fn yield_or_await_identifiers_stay_function() {
+    for source in [
+        "var yield = 1;\nfunction* run() { (function (x = yield) { use(x); })(); }",
+        "var await = 1;\nclass Box { static { (function (x = await) { use(x, await); })(); } }",
+    ] {
+        let output = apply_pipeline(source);
+        assert!(output.contains("function"), "{source}\n{output}");
+        assert!(!output.contains("=>"), "{source}\n{output}");
+    }
+
+    // A nested non-arrow function sets its own context again.
+    let output = apply_pipeline(
+        "var yield = 1;\n[1].map(function () { return function () { return yield; }; });",
+    );
+    assert!(output.contains("=>"), "{output}");
+}

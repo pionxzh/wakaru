@@ -568,6 +568,13 @@ fn try_convert_to_arrow(fn_expr: &mut FnExpr) -> Option<ArrowExpr> {
         return None;
     }
 
+    // A function expression reads `yield` and `await` as identifiers
+    // whatever surrounds it; an arrow takes the surrounding context, where
+    // a generator's parameters or a class static block reject them.
+    if names_yield_or_await(func) {
+        return None;
+    }
+
     // Must have a body
     func.body.as_ref()?;
 
@@ -662,6 +669,13 @@ fn try_convert_bind_this(call: &CallExpr) -> Option<ArrowExpr> {
 
     // Arrow parameter lists reject duplicate names as an early error.
     if has_duplicate_param_names(&func.params) {
+        return None;
+    }
+
+    // A function expression reads `yield` and `await` as identifiers
+    // whatever surrounds it; an arrow takes the surrounding context, where
+    // a generator's parameters or a class static block reject them.
+    if names_yield_or_await(func) {
         return None;
     }
 
@@ -794,6 +808,26 @@ impl Visit for HasThisOrArguments {
 
     // Recurse into arrow expressions because they capture both `this` and
     // `arguments` from this function.
+}
+
+/// Whether the parameters or body of `func` hold an identifier named
+/// `yield` or `await` (a binding, a reference, or a label), outside nested
+/// non-arrow functions, which set their own context again.
+fn names_yield_or_await(func: &Function) -> bool {
+    struct NamesYieldOrAwait(bool);
+    impl Visit for NamesYieldOrAwait {
+        fn visit_ident(&mut self, id: &Ident) {
+            if matches!(id.sym.as_ref(), "yield" | "await") {
+                self.0 = true;
+            }
+        }
+
+        fn visit_function(&mut self, _: &Function) {}
+    }
+
+    let mut finder = NamesYieldOrAwait(false);
+    visit_params_and_body(func, &mut finder);
+    finder.0
 }
 
 // ============================================================
