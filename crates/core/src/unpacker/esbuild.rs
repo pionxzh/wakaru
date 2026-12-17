@@ -12,6 +12,7 @@ use crate::unpacker::{
 };
 
 mod bindings;
+mod commonjs_groups;
 mod dynamic_require;
 mod eager_commonjs;
 mod emit;
@@ -31,14 +32,16 @@ use bindings::{
     collect_top_level_decl_writes, collect_write_bindings, module_item_import_binding_ids,
     TopLevelRefCollector,
 };
+use commonjs_groups::plan_commonjs_groups;
 use dynamic_require::plan_dynamic_require;
 use eager_commonjs::{
     drop_unused_to_esm_helpers, plan_eager_commonjs, rewrite_eager_calls,
     rewrite_eager_calls_in_body, EagerCalls, FactoryReach,
 };
 use emit::{
-    emit_eager_commonjs_module, emit_entry, emit_merged_module_plan, emit_standalone_group,
-    group_standalone_factories, redirect_stub_modules,
+    emit_commonjs_standalone_group, emit_eager_commonjs_module, emit_entry,
+    emit_merged_module_plan, emit_standalone_group, group_standalone_factories,
+    redirect_stub_modules,
 };
 use factories::{
     collect_commonjs_helper_syms, collect_error_keeping_helper_syms, collect_factories,
@@ -561,6 +564,9 @@ fn detect_from_prepared_factories(
         entry_items.push(source_filtered);
         analysis_entry_items.push(analysis_filtered);
     }
+    // Read before the analysis AST goes: as for an eager CommonJS module, a
+    // standalone group written as CommonJS ran in the bundle's strict mode.
+    let bundle_strict = crate::unpacker::module_runs_strict(&analysis_module.body);
     drop(analysis_module);
     if !eager_calls.is_empty() {
         rewrite_eager_calls(&mut entry_items, &eager_calls, None);
@@ -686,6 +692,30 @@ fn detect_from_prepared_factories(
             demoted_factories = apply_demotion(&demoted, &mut standalone_factories, &mut ownership);
         }
     }
+    // A group named `.cjs`/`.cts` cannot export its callables as an ES
+    // module: one that cannot be written as CommonJS is demoted into the
+    // entry, where its factory keeps its cached callable (`commonjs_groups`).
+    let (_, unqualified_commonjs_groups) =
+        plan_commonjs_groups(&standalone_factories, &index, &ownership, bundle_strict);
+    if !unqualified_commonjs_groups.is_empty() {
+        if let Some(demoted) = plan_demotion(
+            unqualified_commonjs_groups,
+            &standalone_factories,
+            &merged_factories,
+            &module_referenced_atoms,
+            &remaining_entry_spans,
+            &index,
+            &ownership,
+        ) {
+            demoted_factories.extend(apply_demotion(
+                &demoted,
+                &mut standalone_factories,
+                &mut ownership,
+            ));
+        }
+    }
+    let (commonjs_groups, _) =
+        plan_commonjs_groups(&standalone_factories, &index, &ownership, bundle_strict);
     let merged_module_plans = plan_merged_modules(
         &modules,
         merged_factories,
@@ -713,6 +743,16 @@ fn detect_from_prepared_factories(
         .flat_map(|factory| factory.write_bindings.iter().cloned())
         .collect();
     for (group_filename, factories) in group_standalone_factories(standalone_factories) {
+        if commonjs_groups.contains(&group_filename) {
+            modules.push(emit_commonjs_standalone_group(
+                group_filename,
+                factories,
+                &commonjs_groups,
+                cm.clone(),
+                positions,
+            ));
+            continue;
+        }
         modules.push(emit_standalone_group(
             group_filename,
             factories,

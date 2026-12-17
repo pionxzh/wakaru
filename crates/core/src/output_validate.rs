@@ -1176,6 +1176,14 @@ pub(crate) fn filename_source_goal(filename: &str) -> SourceGoal {
     }
 }
 
+/// Whether `filename` names a CommonJS file whatever it contains (`.cjs`,
+/// `.cts`, any case). Node loads such a file as CommonJS, so no stage may
+/// give it ESM syntax: single-file decompilation and unpack keep it
+/// CommonJS through this one test, which the validator reads too.
+pub(crate) fn filename_keeps_commonjs(filename: &str) -> bool {
+    filename_source_goal(filename) == SourceGoal::Script
+}
+
 /// Parse with an explicit module or script goal when the filename/graph proves
 /// one. Otherwise try module first and fall back to classic script; single-file
 /// decompile output can legitimately be sloppy-mode code.

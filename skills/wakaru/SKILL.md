@@ -275,8 +275,8 @@ reachability sweep is desired.
   still `require` calls; follow them as imports.
 - A `.cjs` or `.cts` input is decompiled as CommonJS: its `require()` calls and
   `module.exports` stay in place, so its output has no imports to follow.
-  `--unpack` does not apply this yet: a `.cjs` input or recovered module can
-  still come out with ESM syntax, which Node cannot load from a `.cjs` file.
+  `--unpack` does the same for a `.cjs`/`.cts` input and for a recovered module
+  that keeps such a name.
 - Before rebuilding unpack output with a bundler, check ESM modules that
   default-import a CommonJS sibling setting `__esModule`: Node reads
   `module.exports`, a bundler reads `exports.default` (usually `undefined`).

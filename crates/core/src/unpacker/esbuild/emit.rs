@@ -17,14 +17,15 @@ use crate::collections::{HashMap, HashSet};
 use crate::rules::rename_utils::{rename_bindings, BindingRename};
 use crate::unpacker::emit_esm::{make_named_import_stmt, make_named_import_stmt_with_aliases};
 use crate::unpacker::{
-    emit_esm, module_item_declared_binding_ids, span_byte_range, spans_byte_ranges, BindingId,
-    MappedCode, SourcePositions, UnpackedModule,
+    emit_esm, has_use_strict_directive, module_item_declared_binding_ids, span_byte_range,
+    spans_byte_ranges, BindingId, MappedCode, SourcePositions, UnpackedModule,
 };
 
 use super::bindings::{
     atom_to_filename_binding_map, filter_item_excluding_bindings, ident_atoms_in,
     module_item_import_binding_ids, AtomRefCollector, ExternalImport,
 };
+use super::commonjs_groups::CommonJsGroups;
 use super::factories::CjsFactoryParams;
 use super::lazy_import::resolve_lazy_import_placeholders;
 use super::ownership::{
@@ -333,6 +334,7 @@ pub(super) fn emit_standalone_group(
             &factory.var_name,
             factory.cjs_params.as_ref(),
             factory.keeps_error,
+            CallableForm::Export,
             factory_body_stmts,
             &mut reserved_helper_atoms,
             group_filename.clone(),
@@ -346,6 +348,116 @@ pub(super) fn emit_standalone_group(
         code: code.code,
         filename: group_filename,
         source_ranges: group_source_ranges,
+        inspection_context_ranges: Vec::new(),
+        source_input: String::new(),
+        generated_source_map: code.points,
+        verbatim_source_offset: None,
+        mapped_in_every_mode: false,
+        to_esm_namespace_imports: false,
+    }
+}
+
+/// How a factory's callable leaves its file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallableForm {
+    /// `export function name()`.
+    Export,
+    /// `function name()`, which the file publishes on `exports`
+    /// ([`emit_commonjs_standalone_group`]).
+    CommonJs,
+}
+
+/// Emits a standalone group [`CommonJsGroups`] admits as a CommonJS file:
+/// each callable published on `exports`, the callables of other such files
+/// it calls taken from their `require`, then the callables
+/// (`commonjs_groups`).
+pub(super) fn emit_commonjs_standalone_group(
+    group_filename: String,
+    factories: Vec<PendingFactory>,
+    groups: &CommonJsGroups,
+    cm: Lrc<SourceMap>,
+    positions: SourcePositions,
+) -> UnpackedModule {
+    let group_id = factories[0].var_name.to_string();
+    let source_ranges: Vec<_> = factories
+        .iter()
+        .filter_map(|factory| span_byte_range(&cm, factory.span))
+        .collect();
+    let own: HashSet<&BindingId> = factories.iter().map(|factory| &factory.binding).collect();
+    let mut required: HashMap<&str, Vec<&BindingId>> = HashMap::default();
+    for factory in &factories {
+        for binding in &factory.referenced_bindings {
+            if own.contains(binding) {
+                continue;
+            }
+            if let Some(owner) = groups.callables.get(binding) {
+                if owner != &group_filename {
+                    required.entry(owner.as_str()).or_default().push(binding);
+                }
+            }
+        }
+    }
+    let mut reserved: HashSet<Atom> = factories
+        .iter()
+        .map(|factory| factory.var_name.clone())
+        .collect();
+    let mut renames: Vec<BindingRename> = Vec::new();
+    let mut code = MappedCode::default();
+    if groups.strict {
+        code.push_str("\"use strict\";\n");
+    }
+    for factory in &factories {
+        let name = &factory.var_name;
+        code.push_str(&format!("exports.{name} = {name};\n"));
+    }
+    let mut owners: Vec<&str> = required.keys().copied().collect();
+    owners.sort_unstable();
+    for owner in owners {
+        let bindings = required.get_mut(owner).expect("listed owner");
+        bindings.sort_by(|a, b| a.0.cmp(&b.0));
+        bindings.dedup();
+        let names: Vec<String> = bindings
+            .iter()
+            .map(|binding| {
+                let local = reserve_import_atom(&binding.0, &mut reserved);
+                if local == binding.0 {
+                    local.to_string()
+                } else {
+                    renames.push(BindingRename {
+                        old: (*binding).clone(),
+                        new: local.clone(),
+                    });
+                    format!("{}: {local}", binding.0)
+                }
+            })
+            .collect();
+        let specifier = relative_import_path(&group_filename, owner);
+        code.push_str(&format!(
+            "const {{ {} }} = require({});\n",
+            names.join(", "),
+            serde_json::to_string(&specifier).expect("a string serializes")
+        ));
+    }
+    for mut factory in factories {
+        rename_bindings(&mut factory.body_stmts, &renames);
+        code.push_mapped(emit_factory_function_code(
+            &factory.var_name,
+            factory.cjs_params.as_ref(),
+            factory.keeps_error,
+            CallableForm::CommonJs,
+            factory.body_stmts,
+            &mut reserved,
+            group_filename.clone(),
+            cm.clone(),
+            positions,
+        ));
+    }
+    UnpackedModule {
+        id: group_id,
+        is_entry: false,
+        code: code.code,
+        filename: group_filename,
+        source_ranges,
         inspection_context_ranges: Vec::new(),
         source_input: String::new(),
         generated_source_map: code.points,
@@ -542,6 +654,7 @@ pub(super) fn emit_merged_module_plan(
             &body.name,
             body.cjs_params.as_ref(),
             body.keeps_error,
+            CallableForm::Export,
             body.stmts,
             &mut helper_reserved_atoms,
             module.filename.clone(),
@@ -881,6 +994,7 @@ fn emit_factory_function_code(
     name: &Atom,
     cjs_params: Option<&CjsFactoryParams>,
     keeps_error: bool,
+    form: CallableForm,
     stmts: Vec<Stmt>,
     reserved: &mut HashSet<Atom>,
     filename: String,
@@ -891,6 +1005,11 @@ fn emit_factory_function_code(
     // free reference with the same name would shadow it. Reserve every
     // identifier the body mentions; over-reserving only costs a suffix.
     reserved.extend(ident_atoms_in(&stmts));
+    let function_directive = form == CallableForm::CommonJs && has_use_strict_directive(&stmts);
+    let keyword = match form {
+        CallableForm::Export => "export function",
+        CallableForm::CommonJs => "function",
+    };
     let body = emit_items(
         stmts.into_iter().map(ModuleItem::Stmt).collect(),
         filename,
@@ -923,7 +1042,10 @@ fn emit_factory_function_code(
     };
     let cache = reserve_import_atom(&format!("__wakaru_{name}_cache").into(), reserved);
     let exports = &cjs_params.exports;
-    code.push_str(&format!("var {cache};\nexport function {name}() {{\n"));
+    code.push_str(&format!("var {cache};\n{keyword} {name}() {{\n"));
+    if function_directive {
+        code.push_str("\"use strict\";\n");
+    }
     match &cjs_params.module {
         Some(module) => {
             code.push_str(&format!("if ({cache}) return {cache}.exports;\n"));

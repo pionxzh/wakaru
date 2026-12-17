@@ -1517,7 +1517,8 @@ Affects: `UnEsm`, for every sloppy CommonJS module it converts to ESM.
 
 Level: wherever CommonJS becomes ESM: `standard` and above for single-file
 input other than a `.cjs` or `.cts` file (`single_file_esm_consumers`), and
-every level in unpack mode, raw extraction included. This is inherent to
+every level in unpack mode for a module not named so, raw extraction
+included. This is inherent to
 emitting ESM from CommonJS.
 
 Residual risk: a sloppy module that reads the global object through `this`,

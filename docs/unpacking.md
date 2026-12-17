@@ -283,7 +283,28 @@ attempted in order — first match wins:
    imports it from its owner. Synthesized cache and guard names avoid the
    names already declared in the module they land in and every identifier
    the factory body mentions, since a body local or parameter would shadow
-   the helper inside the callable. An unconsumed hoisted entry function can also
+   the helper inside the callable.
+   A standalone group whose file keeps a `.cjs`/`.cts` factory key
+   (producer esbuild@0.25 `--bundle`, not minified: `"dep.cjs"(exports,
+   module) {…}` called in a function of an ES module) cannot export its
+   callable as ESM, since Node loads that file as CommonJS. When every
+   factory in the group is a CommonJS factory that writes no top-level
+   binding, the group owns no support declaration, state, or writer, and
+   every top-level binding its factories read from another file is the
+   callable of another such group, the file is written as CommonJS: it
+   first sets `exports.require_dep = require_dep` for each callable, then
+   takes the callables it calls with `const { require_x } =
+   require("./x.cjs")`, then declares the callables, and starts with `"use
+   strict"` when the bundle ran strict. A callable is a function
+   declaration and is published before the file's first `require`, so a
+   cycle of such files meets every callable on the partial exports. An ES
+   module importer keeps `import { require_dep } from "./dep.cjs"`, which
+   Node links through the `exports.require_dep` assignment. Any other group
+   with such a name demotes into the entry like a group an entry writer
+   cancels, so no `.cjs` file holds ESM syntax; when that demotion is
+   impossible too, the group keeps its ESM callable under the `.cjs` name
+   and output validation reports it (`commonjs_groups.rs`).
+   An unconsumed hoisted entry function can also
    move into a scope module when every binding it writes belongs to that module
    and its other dependencies are itself, that module's bindings, or existing
    imports. A writer reached only from entry may also retain read-only entry
@@ -1405,8 +1426,24 @@ each `.js` file's format. An ESM module imports a CommonJS sibling with a
 default import, which Node resolves to the live `module.exports`. A
 CommonJS module keeps `require("./x.js")` of a sibling that came back as
 ESM, which needs `require(esm)`: Node v22.12 or v20.19 and later. The
-exceptions are listed under [Known gaps](#known-gaps), such as a module
-that keeps a `.cjs` name but comes back with ESM syntax.
+exceptions are listed under [Known gaps](#known-gaps).
+
+A module whose file name is `.cjs` or `.cts` stays CommonJS whatever the
+bundle made of it, because Node loads such a file as CommonJS. The name
+comes from the bundle (webpack `optimization.moduleIds: "named"` or a
+development build, a non-minified esbuild factory key, Browserify's
+dependency map) or from an `--unpack` input. `UnEsm` keeps every such
+module CommonJS in every unpack phase, raw extraction included, through
+the same `filename_keeps_commonjs` test a single-file decompile uses. A
+webpack harmony module under such a name (producer webpack@4.47.0
+`optimization.namedModules` builds a `.cjs` file with ES module syntax as
+one) still has its `require.d`/`require.r` calls lowered to
+`Object.defineProperty(exports, …)` getters and the `__esModule` marker,
+as for any harmony module that stays CommonJS. `UnEnum` publishes no
+enum as an ES module export there. An ES module importer of such a
+provider reads it through its default import, the live `module.exports`;
+an esbuild cached callable under such a name keeps its named import of the
+callable, in the CommonJS form described under esbuild above.
 
 A bundler that rebuilds the tree reads that import by the `__esModule`
 convention instead, because a `.js` importer with no package type is not
@@ -1590,17 +1627,12 @@ layout directly is a proposal:
   writes to it. Its exports object is ordinary, with a getter per export:
   overwriting an export fails in the bundle too, but adding a new property
   (`p.extra = 1`, producer hypothetical) works there and fails after unpack.
-- **A `.cjs` name still gets ESM syntax.** A single-file decompile keeps a
-  `.cjs`/`.cts` input CommonJS (`run_un_esm` stands down), but unpack does
-  not apply that gate. Two inputs reach it: a `.cjs` file passed to
-  `--unpack` (several inputs, or one that is not a bundle), and a recovered
-  module whose id keeps its `.cjs` name (producer `webpack@5.111.1`
-  `optimization.moduleIds: "named"` + Terser). Either way a CommonJS module
-  comes out as `export default ...` in a `.cjs` file, which Node fails to
-  load. Lifting the gate alone is not enough: a harmony module still calls
-  `require.r`/`require.d` until `UnEsm` removes them, so the fix has to
-  decide per module, from what the bundle says it is, whether to keep it
-  CommonJS.
+- **An esbuild `.cjs` group that can neither be CommonJS nor demote.** A
+  standalone factory group under a `.cjs`/`.cts` name that reads state or a
+  binding outside the CommonJS form, and that a scope module or merged
+  factory also references, keeps its `export function` callable in the
+  `.cjs` file, which Node cannot load (producer hypothetical; output
+  validation reports it).
 
 ## Production-build scope
 

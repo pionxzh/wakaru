@@ -347,9 +347,9 @@ runner!(run_un_webpack_interop, |ctx| UnWebpackInterop::new(
 /// classifier the output validator uses, so the validator and the pipeline
 /// cannot disagree about it.
 ///
-/// Unpack does not apply this gate yet (`docs/unpacking.md`, Known gaps): a
-/// harmony module there still calls `require.r`/`require.d`, which only
-/// `UnEsm` removes, so lifting the gate alone would leave runtime calls.
+/// Unpack runs `UnEsm` for such a module instead, which keeps it CommonJS
+/// itself and still lowers a webpack harmony module's `require.r`/`require.d`
+/// calls, which the split output does not define.
 ///
 /// A single file also stays in the module system it was written in below
 /// standard. Its consumers are outside the output, so turning
@@ -359,10 +359,7 @@ runner!(run_un_webpack_interop, |ctx| UnWebpackInterop::new(
 /// and a factory still calls the bundler runtime (`require.r`, `require.d`)
 /// that only `UnEsm` removes, so unpack runs it at every level.
 pub(crate) fn single_file_runs_un_esm(filename: Option<&str>, level: RewriteLevel) -> bool {
-    let script = filename.is_some_and(|filename| {
-        crate::output_validate::filename_source_goal(filename)
-            == crate::output_validate::SourceGoal::Script
-    });
+    let script = filename.is_some_and(crate::output_validate::filename_keeps_commonjs);
     !script && level >= RewriteLevel::Standard
 }
 
@@ -508,9 +505,19 @@ runner!(run_un_parameters, |ctx| UnParameters::new(
     ctx.unresolved_mark,
     ctx.rewrite_level
 ));
-runner!(run_un_enum, |ctx| UnEnum::new_with_mark(
-    ctx.unresolved_mark
-));
+/// A `.cjs`/`.cts` module stays CommonJS, so `UnEnum` folds no enum into an
+/// `export` there: without the mark it reads no `exports.Name` argument.
+fn run_un_enum(module: &mut Module, ctx: RuleRunContext<'_>) {
+    let mut rule = if ctx
+        .current_filename
+        .is_some_and(crate::output_validate::filename_keeps_commonjs)
+    {
+        UnEnum::new()
+    } else {
+        UnEnum::new_with_mark(ctx.unresolved_mark)
+    };
+    module.visit_mut_with(&mut rule);
+}
 runner!(run_un_jsx, |ctx| UnJsx::new_with_level(
     ctx.unresolved_mark,
     ctx.rewrite_level
@@ -1600,7 +1607,8 @@ mod tests {
     #[test]
     fn single_file_mode_gates_un_esm_like_a_decompile() {
         // Below standard, and in a `.cjs` file, a single file stays
-        // CommonJS; unpack runs `UnEsm` at every level and for every name.
+        // CommonJS; unpack runs `UnEsm` at every level, and `UnEsm` keeps a
+        // `.cjs` module CommonJS itself.
         use PipelineMode::{SingleFile, UnpackPhase1};
         use RewriteLevel::{Minimal, Standard};
 
@@ -1610,7 +1618,8 @@ mod tests {
             (SingleFile, Standard, "a.cjs", false),
             (SingleFile, Standard, "a.js", true),
             (UnpackPhase1, Minimal, "a.js", true),
-            (UnpackPhase1, Standard, "a.cjs", true),
+            (UnpackPhase1, Standard, "a.cjs", false),
+            (UnpackPhase1, Standard, "a.js", true),
         ] {
             let options = RulePipelineOptions::until("UnEsm")
                 .with_mode(mode)

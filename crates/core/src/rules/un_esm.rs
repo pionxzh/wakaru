@@ -321,6 +321,20 @@ impl VisitMut for UnEsm {
 impl UnEsm {
     /// Converts `module` to ESM, or keeps it CommonJS.
     fn convert_or_keep(&mut self, module: &mut Module) {
+        // A module named `.cjs`/`.cts` (an unpacked module that keeps a
+        // source path as its name, or an input file) is CommonJS to Node
+        // whatever it contains, so it stays CommonJS. A webpack harmony
+        // module among them still has its runtime calls lowered: the split
+        // output defines no `require.d`/`require.r`.
+        if !has_module_decl(module)
+            && self
+                .current_filename
+                .as_deref()
+                .is_some_and(crate::output_validate::filename_keeps_commonjs)
+        {
+            self.keep_commonjs(module);
+            return;
+        }
         // ESM is strict code and parses under the module goal. A construct
         // that is an early error there (a `with` statement, `delete x`,
         // repeated parameter names, ...) keeps the module CommonJS.

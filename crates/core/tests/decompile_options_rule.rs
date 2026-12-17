@@ -386,19 +386,87 @@ fn ambiguous_extension_still_recovers_esm_from_commonjs() {
     );
 }
 
-/// Current limitation, not a contract: unpack's first phases also run up to
-/// `UnEsm` with no module facts, and the `.cjs` gate is not applied there, so
-/// a recovered module or an input file named `.cjs` still gets ESM syntax
-/// (`docs/unpacking.md`, Known gaps). Standing down there without handling
-/// the module's bundler runtime calls would leave `require.r(...)` and
-/// `require.d(...)` in a harmony module, so a fix must do more than lift this
-/// gate.
+/// Unpack's first phases run up to `UnEsm` with no module facts, and keep a
+/// module named `.cjs`/`.cts` CommonJS there too: Node loads it as CommonJS
+/// whatever it contains.
 #[test]
-fn un_esm_phase_does_not_apply_the_script_extension_gate_yet() {
-    let output = common::render_pipeline_until_with_filename(CJS_INPUT, "UnEsm", "version.cjs");
+fn un_esm_phase_keeps_a_script_extension_commonjs() {
+    for filename in ["version.cjs", "version.cts", "VERSION.CJS"] {
+        let output = common::render_pipeline_until_with_filename(CJS_INPUT, "UnEsm", filename);
+        assert!(
+            output.contains("require(\"./value.cjs\")") && output.contains("module.exports"),
+            "{filename} must keep its CommonJS shape: {output}"
+        );
+        assert!(
+            !output.contains("import ") && !output.contains("export "),
+            "{filename} must not gain ESM syntax: {output}"
+        );
+    }
+}
+
+/// A webpack harmony module named `.cjs` (producer webpack@4.47.0
+/// `optimization.namedModules`, which builds a `.cjs` file with ES module
+/// syntax as a harmony module) stays CommonJS, and its runtime calls are
+/// lowered as for any harmony module that stays CommonJS: the split output
+/// defines no `require.r`/`require.d`.
+#[test]
+fn un_esm_phase_lowers_the_runtime_calls_of_a_harmony_module_named_cjs() {
+    let source = r#"require.r(exports);
+require.d(exports, { tag: function () { return tag; } });
+var dep = require("./dep.js");
+const tag = "t" + dep.a;
+"#;
+    let output = common::render_pipeline_until_with_filename(source, "UnEsm", "esm.cjs");
     assert!(
-        output.contains("import ") && !output.contains("require("),
-        "the unpack phase still recovers ESM for a .cjs name: {output}"
+        !output.contains("require.r") && !output.contains("require.d"),
+        "the runtime calls must be lowered: {output}"
+    );
+    assert!(
+        output.contains("Object.defineProperty(exports, \"tag\""),
+        "the export must stay a getter on `exports`: {output}"
+    );
+    assert!(
+        output.contains("require(\"./dep.js\")") && !output.contains("import "),
+        "the module must stay CommonJS: {output}"
+    );
+}
+
+/// `UnEnum` publishes a folded enum the file exported as an ES module
+/// export; a `.cjs` file keeps its `exports.Name` argument instead.
+#[test]
+fn script_extension_keeps_an_exported_enum_on_exports() {
+    let source = r#""use strict";
+var Color;
+(function (Color) {
+    Color[Color["Red"] = 0] = "Red";
+    Color[Color["Blue"] = 1] = "Blue";
+})(Color = exports.Color || (exports.Color = {}));
+"#;
+    for filename in ["fixture.cjs", "fixture.cts"] {
+        let output = decompile(
+            source,
+            DecompileOptions {
+                filename: filename.to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("decompile should succeed")
+        .code;
+        assert!(!output.contains("export "), "{filename}: {output}");
+        assert!(output.contains("exports.Color"), "{filename}: {output}");
+    }
+    let output = decompile(
+        source,
+        DecompileOptions {
+            filename: "fixture.js".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("decompile should succeed")
+    .code;
+    assert!(
+        output.contains("export"),
+        ".js still folds to an export: {output}"
     );
 }
 

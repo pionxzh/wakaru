@@ -99,10 +99,10 @@ or top-level `await`) runs as ESM, any other file runs as CommonJS. So
 Node's rules hold for the tree only while two things are true:
 
 - No `"type": "module"` covers it.
-- No module keeps a `.cjs` name but comes back with ESM syntax. Unpack can
-  produce that today, and Node then fails to load the module
-  ([Known gaps](../unpacking.md#known-gaps), "A `.cjs` name still gets ESM
-  syntax").
+- No module keeps a `.cjs` name but comes back with ESM syntax. Unpack keeps
+  such a module CommonJS ([Running the output](../unpacking.md#running-the-output)).
+  An esbuild group that can neither be written as CommonJS nor demote is
+  the one residual ([Known gaps](../unpacking.md#known-gaps)).
 
 ## What breaks today
 
@@ -112,7 +112,6 @@ Node's rules hold for the tree only while two things are true:
   usually `undefined`.
 - **A `"type": "module"` project.** If the user copies the tree into one,
   every `.js` module that stayed CommonJS is loaded as ESM and fails.
-- **A `.cjs` name with ESM syntax**, as above.
 - **Transpiling back to CommonJS** (Babel, `tsc` with `esModuleInterop`,
   test runners built on them) applies the `__esModule` convention. Not
   measured.
@@ -203,10 +202,8 @@ Rules and costs:
   broken under either name. It is an existing Known gap, and renaming must
   not try to decide it.
 - **A name that states the format is kept as the format.** A single-file
-  decompile already keeps a `.cjs`/`.cts` input CommonJS. Unpack should
-  follow the same rule. That is the `.cjs` Known gap's own fix, including
-  its harder part: deciding per module, from what the bundle says, whether
-  it is CommonJS. The mirror case, a `.mjs` module that would
+  decompile and unpack already keep a `.cjs`/`.cts` module CommonJS. The
+  mirror case, a `.mjs` module that would
   stay CommonJS, has no producer evidence (`hypothetical`). Record it and do
   not handle it yet.
 - **Every reference moves with a rename**: synthesized import specifiers,

@@ -6645,3 +6645,171 @@ globalThis.result = [(function () { return this === undefined; })(), probe()].jo
         );
     }
 }
+
+/// producer webpack@5.111.1 mode production, target web, Terser,
+/// `optimization.moduleIds: "named"`: `main.js` (`import makeCounter from
+/// "./counter.cjs"; import { area, kind } from "./shape.cjs"; export function
+/// run()`) over the CommonJS `counter.cjs` (`module.exports = makeCounter;
+/// module.exports.label = …`) and `shape.cjs` (`exports.area = …`). The
+/// module ids keep the `.cjs` names.
+const WEBPACK5_NAMED_HARMONY_IMPORTS_CJS: &str = r#"(()=>{var e={"./main.js"(e,t,r){"use strict";r.d(t,{e:()=>c});var n=r("./counter.cjs"),o=r.n(n),s=r("./shape.cjs");function c(){var e=o()(10);return[typeof o(),o().label,e.step(),o().peek(),(0,s.W)(2,3),s.f].join(",")}},"./counter.cjs"(e){"use strict";var t=0;e.exports=function(e){return{start:e,step:function(){return e+(t+=1)}}},e.exports.label="counter",e.exports.peek=function(){return t}},"./shape.cjs"(e,t){t.W=function(e,t){return e*t},t.f="shape"}};const t={};function r(n){const o=t[n];if(void 0!==o)return o.exports;const s=t[n]={exports:{}};return e[n](s,s.exports,r),s.exports}r.n=e=>{const t=e&&e.__esModule?()=>e.default:()=>e;return r.d(t,{a:t}),t},r.d=(e,t)=>{for(var n in t)r.o(t,n)&&!r.o(e,n)&&Object.defineProperty(e,n,{enumerable:!0,get:t[n]})},r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),(()=>{"use strict";var e=r("./main.js");globalThis.sink=e.e})()})();"#;
+
+/// The same producer over the CommonJS `app.cjs`, which requires the ES
+/// module `lib.js` (a default and named exports, one a `let` it writes) and
+/// `shape.cjs`; `lib.js` default-imports `counter.cjs`.
+const WEBPACK5_NAMED_CJS_CONSUMER: &str = r#"(()=>{var e={"./lib.js"(e,t,r){"use strict";r.r(t),r.d(t,{bump:()=>u,default:()=>c,hits:()=>s});var n=r("./counter.cjs"),o=r.n(n);let s=0;function u(){return s++,o()(s).step()}function c(e){return"hi "+e}},"./app.cjs"(e,t,r){"use strict";var n=r("./lib.js"),o=r("./shape.cjs");t.e=function(){return n.bump(),[n.default("x"),n.hits,n.bump(),o.area(2,2)].join("|")}},"./counter.cjs"(e){"use strict";var t=0;e.exports=function(e){return{start:e,step:function(){return e+(t+=1)}}},e.exports.label="counter",e.exports.peek=function(){return t}},"./shape.cjs"(e,t){t.area=function(e,t){return e*t},t.kind="shape"}};const t={};function r(n){const o=t[n];if(void 0!==o)return o.exports;const s=t[n]={exports:{}};return e[n](s,s.exports,r),s.exports}r.n=e=>{const t=e&&e.__esModule?()=>e.default:()=>e;return r.d(t,{a:t}),t},r.d=(e,t)=>{for(var n in t)r.o(t,n)&&!r.o(e,n)&&Object.defineProperty(e,n,{enumerable:!0,get:t[n]})},r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),r.r=e=>{Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})},(()=>{"use strict";var e=r("./app.cjs");globalThis.sink=e.e})()})();"#;
+
+/// producer webpack@4.47.0 mode production, target web, Terser,
+/// `optimization.namedModules`: `esm.cjs` holds ES module syntax
+/// (`export const tag = …; export default function f()`), which webpack 4
+/// builds as a harmony module under the `.cjs` name.
+const WEBPACK4_NAMED_HARMONY_CJS: &str = r#"!function(e){var n={};function t(r){if(n[r])return n[r].exports;var o=n[r]={i:r,l:!1,exports:{}};return e[r].call(o.exports,o,o.exports,t),o.l=!0,o.exports}t.m=e,t.c=n,t.d=function(e,n,r){t.o(e,n)||Object.defineProperty(e,n,{enumerable:!0,get:r})},t.r=function(e){"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})},t.t=function(e,n){if(1&n&&(e=t(e)),8&n)return e;if(4&n&&"object"==typeof e&&e&&e.__esModule)return e;var r=Object.create(null);if(t.r(r),Object.defineProperty(r,"default",{enumerable:!0,value:e}),2&n&&"string"!=typeof e)for(var o in e)t.d(r,o,function(n){return e[n]}.bind(null,o));return r},t.n=function(e){var n=e&&e.__esModule?function(){return e.default}:function(){return e};return t.d(n,"a",n),n},t.o=function(e,n){return Object.prototype.hasOwnProperty.call(e,n)},t.p="",t(t.s="./entry-sink.js")}({"./entry-sink.js":function(e,n,t){"use strict";t.r(n);var r=t("./esm.cjs");globalThis.sink=function(){return Object(r.a)()+r.b}},"./esm.cjs":function(e,n,t){"use strict";t.d(n,"b",(function(){return r})),t.d(n,"a",(function(){return o}));const r="esm-in-cjs";function o(){return 1}}});"#;
+
+/// producer browserify@17.0.1: `app.js` requires `./counter.cjs` and
+/// `./shape.cjs`, and the dependency map keeps both names.
+const BROWSERIFY_CJS_NAMES: &str = r#"(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);if(u)return u(i,!0);var a=new Error("Cannot find module '"+i+"'");throw a.code="MODULE_NOT_FOUND",a}var p=n[i]={exports:{}};e[i][0].call(p.exports,function(r){var n=e[i][1][r];return o(n||r)},p,p.exports,r,e,n,t)}return n[i].exports}for(var u="function"==typeof require&&require,i=0;i<t.length;i++)o(t[i]);return o}return r})()({1:[function(require,module,exports){
+var makeCounter = require("./counter.cjs");
+var shape = require("./shape.cjs");
+exports.run = function () {
+  var c = makeCounter(1);
+  return [typeof makeCounter, makeCounter.label, c.step(), makeCounter.peek(), shape.area(4, 5), shape.kind].join(",");
+};
+
+},{"./counter.cjs":2,"./shape.cjs":4}],2:[function(require,module,exports){
+"use strict";
+var total = 0;
+function makeCounter(start) {
+  return { start: start, step: function () { total += 1; return start + total; } };
+}
+module.exports = makeCounter;
+module.exports.label = "counter";
+module.exports.peek = function () { return total; };
+
+},{}],3:[function(require,module,exports){
+globalThis.sink = require("./app.js").run;
+
+},{"./app.js":1}],4:[function(require,module,exports){
+exports.area = function (w, h) { return w * h; };
+exports.kind = "shape";
+
+},{}]},{},[3]);"#;
+
+/// Every module named `.cjs` stays CommonJS at every level: no ESM syntax
+/// (the validator parses a `.cjs` file as a script) and no webpack runtime
+/// call. Returns the standard-level modules.
+fn assert_cjs_names_stay_commonjs(bundle: &str, cjs_names: &[&str]) -> Vec<(String, String)> {
+    let mut standard = Vec::new();
+    for level in [
+        wakaru_core::RewriteLevel::Minimal,
+        wakaru_core::RewriteLevel::Standard,
+        wakaru_core::RewriteLevel::Aggressive,
+    ] {
+        let output = unpack(
+            bundle,
+            DecompileOptions {
+                level,
+                ..Default::default()
+            },
+        )
+        .expect("the bundle unpacks");
+        assert_eq!(
+            validate_output_modules(&output.modules),
+            vec![],
+            "{level:?}: {:#?}",
+            output.modules
+        );
+        for name in cjs_names {
+            let code = module_code(&output, name);
+            for syntax in [
+                "export ",
+                "import ",
+                "require.d(",
+                "require.r(",
+                "require.n(",
+            ] {
+                assert!(!code.contains(syntax), "{level:?} {name}: {code}");
+            }
+        }
+        if level == wakaru_core::RewriteLevel::Standard {
+            standard = output.modules;
+        }
+    }
+    standard
+}
+
+fn named_module<'a>(modules: &'a [(String, String)], name: &str) -> &'a str {
+    modules
+        .iter()
+        .find(|(filename, _)| filename == name)
+        .map(|(_, code)| code.as_str())
+        .unwrap_or_else(|| panic!("no {name}: {modules:#?}"))
+}
+
+#[test]
+fn webpack5_named_cjs_providers_stay_commonjs_for_an_es_importer() {
+    let modules = assert_cjs_names_stay_commonjs(
+        WEBPACK5_NAMED_HARMONY_IMPORTS_CJS,
+        &["counter.cjs", "shape.cjs"],
+    );
+    let counter = named_module(&modules, "counter.cjs");
+    assert!(counter.starts_with("\"use strict\";"), "{counter}");
+    assert!(counter.contains("module.exports = function"), "{counter}");
+    assert!(counter.contains("module.exports.label = "), "{counter}");
+    assert!(named_module(&modules, "shape.cjs").contains("exports.W = "));
+    // The importer reads each provider through its default import, which
+    // Node gives the provider's `module.exports`.
+    let main = named_module(&modules, "main.js");
+    assert!(
+        main.contains("import counter from \"./counter.cjs\""),
+        "{main}"
+    );
+    assert!(main.contains("import shape from \"./shape.cjs\""), "{main}");
+    assert!(main.contains("shape.W(2, 3)"), "{main}");
+}
+
+#[test]
+fn webpack5_named_cjs_consumer_stays_commonjs() {
+    let modules = assert_cjs_names_stay_commonjs(
+        WEBPACK5_NAMED_CJS_CONSUMER,
+        &["app.cjs", "counter.cjs", "shape.cjs"],
+    );
+    // `app.cjs` keeps requiring the ES module `lib.js` and reads its
+    // members live.
+    let app = named_module(&modules, "app.cjs");
+    assert!(app.contains("require(\"./lib.js\")"), "{app}");
+    assert!(app.contains(".hits"), "{app}");
+    let lib = named_module(&modules, "lib.js");
+    assert!(
+        lib.contains("import counter from \"./counter.cjs\""),
+        "{lib}"
+    );
+}
+
+#[test]
+fn webpack4_harmony_module_named_cjs_stays_commonjs() {
+    let modules = assert_cjs_names_stay_commonjs(WEBPACK4_NAMED_HARMONY_CJS, &["esm.cjs"]);
+    // The runtime's export getters become `Object.defineProperty` getters on
+    // `exports`, which the importer reads through its default import.
+    let provider = named_module(&modules, "esm.cjs");
+    assert!(
+        provider.contains("Object.defineProperty(exports, \"a\""),
+        "{provider}"
+    );
+    assert!(
+        provider.contains("Object.defineProperty(exports, \"b\""),
+        "{provider}"
+    );
+    let entry = named_module(&modules, "entry-sink.js");
+    assert!(entry.contains("from \"./esm.cjs\""), "{entry}");
+}
+
+#[test]
+fn browserify_modules_named_cjs_stay_commonjs() {
+    let modules =
+        assert_cjs_names_stay_commonjs(BROWSERIFY_CJS_NAMES, &["counter.cjs", "shape.cjs"]);
+    let counter = named_module(&modules, "counter.cjs");
+    assert!(
+        counter.contains("module.exports = makeCounter"),
+        "{counter}"
+    );
+}

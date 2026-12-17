@@ -6728,3 +6728,156 @@ function run() {{ return wrapped; }}
         );
     }
 }
+
+/// A `.cjs` input of `--unpack` beside other inputs, and a `.cjs` input
+/// that is not a bundle alone, stay CommonJS: Node loads a `.cjs` file as
+/// CommonJS whatever it contains, so ESM syntax there would not load. The
+/// `.js` consumer still becomes ESM and reads the providers through their
+/// default import, `module.exports`.
+#[test]
+fn commonjs_inputs_named_cjs_stay_commonjs() {
+    let counter = r#""use strict";
+var total = 0;
+function makeCounter(start) {
+  return { start: start, step: function () { total += 1; return start + total; } };
+}
+module.exports = makeCounter;
+module.exports.label = "counter";
+module.exports.peek = function () { return total; };
+"#;
+    let shape = r#"exports.area = function (w, h) { return w * h; };
+exports.kind = "shape";
+"#;
+    // A TypeScript enum compiled to CommonJS without the predeclaration:
+    // `UnEnum` folds it into an export in a `.js` file.
+    let palette = r#""use strict";
+var Color;
+(function (Color) {
+    Color[Color["Red"] = 0] = "Red";
+    Color[Color["Blue"] = 1] = "Blue";
+})(Color = exports.Color || (exports.Color = {}));
+"#;
+    let app = r#"var makeCounter = require("./counter.cjs");
+var shape = require("./shape.cjs");
+var palette = require("./palette.cjs");
+globalThis.sink = function () {
+  var c = makeCounter(1);
+  return [makeCounter.label, c.step(), makeCounter.peek(), shape.area(4, 5), shape.kind, palette.Color.Blue].join(",");
+};
+"#;
+    let input = |filename: &str, source: &str| UnpackInput {
+        filename: filename.into(),
+        source: source.into(),
+    };
+    for level in [
+        wakaru_core::RewriteLevel::Minimal,
+        wakaru_core::RewriteLevel::Standard,
+        wakaru_core::RewriteLevel::Aggressive,
+    ] {
+        let output = unpack_files(
+            vec![
+                input("app.js", app),
+                input("counter.cjs", counter),
+                input("shape.cjs", shape),
+                input("palette.cjs", palette),
+            ],
+            DecompileOptions {
+                level,
+                ..Default::default()
+            },
+        )
+        .expect("the inputs unpack");
+        assert_valid_module_graph(&output.modules);
+        let code = |name: &str| {
+            output
+                .modules
+                .iter()
+                .find(|(filename, _)| filename == name)
+                .map(|(_, code)| code.as_str())
+                .unwrap_or_else(|| panic!("no {name}: {:#?}", output.modules))
+        };
+        for (name, kept) in [
+            ("counter.cjs", "module.exports = makeCounter"),
+            ("shape.cjs", "exports.kind = \"shape\""),
+            ("palette.cjs", "exports.Color"),
+        ] {
+            let provider = code(name);
+            assert!(
+                !provider.contains("export ") && !provider.contains("import "),
+                "{level:?} {name}: {provider}"
+            );
+            assert!(provider.contains(kept), "{level:?} {name}: {provider}");
+        }
+        assert!(
+            code("counter.cjs").starts_with("\"use strict\""),
+            "{}",
+            code("counter.cjs")
+        );
+        if level >= wakaru_core::RewriteLevel::Standard {
+            let app = code("app.js");
+            assert!(app.contains("import "), "{level:?}: {app}");
+            assert!(!app.contains("require("), "{level:?}: {app}");
+        }
+    }
+    // One `.cjs` input that is not a bundle.
+    let output = unpack(
+        palette,
+        DecompileOptions {
+            filename: "palette.cjs".into(),
+            ..Default::default()
+        },
+    )
+    .expect("the input unpacks");
+    assert_valid_module_graph(&output.modules);
+    for (name, code) in &output.modules {
+        assert!(
+            !code.contains("export ") && code.contains("exports.Color"),
+            "{name}: {code}"
+        );
+    }
+}
+
+/// The consumer of [`bundled_tslib_interop_helpers_become_imports`] under a
+/// `.cjs` name stays CommonJS: its requires and helper calls stay, and no
+/// later pass turns them into imports.
+#[test]
+fn bundled_tslib_interop_helpers_stay_calls_in_a_cjs_consumer() {
+    let consumer = r#""use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.run = run;
+const tslib_1 = require("./tslib.js");
+const widget_js_1 = tslib_1.__importDefault(require("./widget.js"));
+const format_js_1 = tslib_1.__importDefault(require("./format.js"));
+function run() {
+    return [new widget_js_1.default("w").label(), (0, format_js_1.default)("v")];
+}
+"#;
+    let inputs = [
+        ("tslib.js", TSLIB_INTEROP_HELPERS),
+        ("consumer.cjs", consumer),
+        ("widget.js", TSC_DEFAULT_CLASS_PROVIDER),
+        ("format.js", MODULE_EXPORTS_FUNCTION_PROVIDER),
+    ]
+    .into_iter()
+    .map(|(filename, source)| UnpackInput {
+        filename: filename.to_string(),
+        source: source.to_string(),
+    })
+    .collect();
+    let output = unpack_files(inputs, DecompileOptions::default()).expect("the inputs unpack");
+    assert_valid_module_graph(&output.modules);
+    let consumer = &output
+        .modules
+        .iter()
+        .find(|(name, _)| name == "consumer.cjs")
+        .expect("the consumer")
+        .1;
+    assert!(
+        !consumer.contains("import ") && !consumer.contains("export "),
+        "{consumer}"
+    );
+    assert!(
+        consumer.contains("__importDefault(require(\"./widget.js\"))"),
+        "{consumer}"
+    );
+}
