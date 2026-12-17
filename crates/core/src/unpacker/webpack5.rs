@@ -2352,7 +2352,8 @@ fn extract_modules_from_container(
 /// A bootstrap IIFE whose concatenated root wraps modules in the `.cw`
 /// runtime first splits with those modules as extra table modules (see
 /// [`super::webpack5_cw::split_table_wrappers`]); when that split fails,
-/// they stay in the entry as before.
+/// they stay in the entry with the runtime inlined into their builds (see
+/// [`super::webpack5_cw::inline_staying_runtime`]).
 fn extract_webpack5_modules_with_plan(
     bootstrap_body: &swc_core::ecma::ast::FunctionBody,
     cm: Lrc<SourceMap>,
@@ -2374,7 +2375,7 @@ fn extract_webpack5_modules_with_plan(
                     positions,
                     surrounding,
                     outer_strict,
-                    Some(&split),
+                    TableWrappers::Split(&split),
                 )
             });
             if result.is_some() {
@@ -2382,6 +2383,14 @@ fn extract_webpack5_modules_with_plan(
             }
         }
     }
+    let staying = super::webpack5_cw::inline_staying_runtime(bootstrap_body);
+    let (bootstrap_body, wrapped) = match &staying {
+        super::webpack5_cw::StayingRuntime::Absent => (bootstrap_body, TableWrappers::InEntry),
+        super::webpack5_cw::StayingRuntime::Inlined(inlined) => (inlined, TableWrappers::InEntry),
+        super::webpack5_cw::StayingRuntime::Unsupported => {
+            (bootstrap_body, TableWrappers::Unsupported)
+        }
+    };
     extract_webpack5_modules_from_bootstrap(
         bootstrap_body,
         cm,
@@ -2389,13 +2398,25 @@ fn extract_webpack5_modules_with_plan(
         positions,
         surrounding,
         outer_strict,
-        None,
+        wrapped,
     )
 }
 
-/// [`extract_webpack5_modules_with_plan`] for one bootstrap. `wrapped`, when
-/// set, is the split that produced `bootstrap_body`: its factories join the
-/// table, and any of them failing to normalize refuses the split.
+/// Where the `.cw` wrapped modules of a bootstrap with a module table go.
+#[derive(Clone, Copy)]
+enum TableWrappers<'a> {
+    /// They join the table: the split produced the bootstrap.
+    Split(&'a super::webpack5_cw::TableWrapperSplit),
+    /// They stay in `entry.js`, or the bootstrap has none.
+    InEntry,
+    /// They stay, and `entry.js` would call a runtime it no longer holds:
+    /// the bootstrap is refused.
+    Unsupported,
+}
+
+/// [`extract_webpack5_modules_with_plan`] for one bootstrap. With
+/// [`TableWrappers::Split`], the split's factories join the table, and any
+/// of them failing to normalize refuses the split.
 fn extract_webpack5_modules_from_bootstrap(
     bootstrap_body: &swc_core::ecma::ast::FunctionBody,
     cm: Lrc<SourceMap>,
@@ -2403,7 +2424,7 @@ fn extract_webpack5_modules_from_bootstrap(
     positions: SourcePositions,
     surrounding: SurroundingItems<'_>,
     outer_strict: bool,
-    wrapped: Option<&super::webpack5_cw::TableWrapperSplit>,
+    wrapped: TableWrappers<'_>,
 ) -> Option<DetectedBundle> {
     let span = tracing::info_span!("webpack5: extract_modules");
     let _enter = span.enter();
@@ -2452,6 +2473,11 @@ fn extract_webpack5_modules_from_bootstrap(
     // The table and webpack's require lifecycle prove the format; any
     // failure from here on refuses a webpack 5 bundle.
     let commitment = refusal::commit(BundleFormat::Webpack5);
+    let wrapped = match wrapped {
+        TableWrappers::Split(split) => Some(split),
+        TableWrappers::InEntry => None,
+        TableWrappers::Unsupported => return None,
+    };
 
     let module_entries = {
         let span = tracing::info_span!("webpack5: collect module entries");

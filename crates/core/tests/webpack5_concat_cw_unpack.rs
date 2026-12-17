@@ -608,7 +608,8 @@ n.r=e=>{{Object.defineProperty(e,\"__esModule\",{{value:!0}})}};\
 }
 
 /// Asserts the table split without moving a wrapped module: the wrappers
-/// stay in entry.js.
+/// stay in entry.js, each built by a copy of the runtime, since entry.js no
+/// longer holds the runtime member.
 fn assert_wrappers_stay(source: &str) {
     let modules = raw_modules(source);
     assert!(
@@ -620,7 +621,10 @@ fn assert_wrappers_stay(source: &str) {
         filenames(&modules)
     );
     let entry = module(&modules, "entry.js");
-    assert!(entry.contains(".cw("), "got:\n{entry}");
+    assert!(
+        entry.contains("n.call(t.exports, t, t.exports)") && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
 }
 
 /// A wrapped ES module exporting through `n.d`, an accessor of table module
@@ -858,13 +862,25 @@ fn table_module_reaching_entry_code_keeps_the_wrappers() {
 }
 
 #[test]
-fn table_replaced_runtime_member_keeps_the_wrappers() {
-    assert_wrappers_stay(&table_bootstrap(&format!("{TABLE_STARTUP}n.cw=e=>e;")));
+fn table_replaced_runtime_member_keeps_the_bundle_whole() {
+    // The wrappers cannot move, and entry.js could not hold the runtime the
+    // later write replaces: the input stays one file.
+    assert_not_split(&table_bootstrap(&format!("{TABLE_STARTUP}n.cw=e=>e;")));
 }
 
 #[test]
-fn table_written_require_function_keeps_the_wrappers() {
-    assert_wrappers_stay(&table_bootstrap(&format!(
+fn table_runtime_member_read_as_a_value_keeps_the_bundle_whole() {
+    // shape: hypothetical
+    assert_not_split(&table_bootstrap(&format!(
+        "{TABLE_STARTUP}globalThis.wrap=n.cw;"
+    )));
+}
+
+#[test]
+fn table_written_require_function_keeps_the_bundle_whole() {
+    // After the write, `n.cw` reads another object; a copy of the runtime
+    // would not.
+    assert_not_split(&table_bootstrap(&format!(
         "{TABLE_STARTUP}globalThis.reset=()=>{{n=null}};"
     )));
 }
@@ -1004,4 +1020,175 @@ globalThis.sink={run:()=>o().run()};",
         wrapped.contains("require(\"./module-10.js\").tag") && !wrapped.contains("q."),
         "got:\n{wrapped}"
     );
+}
+
+// ========================================================================
+// Wrapped modules that stay in entry.js beside a module table
+// ========================================================================
+
+#[test]
+fn table_wrappers_that_stay_keep_a_copy_of_the_runtime() {
+    // The entry module's exports are defined before the wrapper, so the
+    // wrapper stays in entry.js; entry.js builds it with the runtime's
+    // function, since the runtime member is gone with the rest of the runtime.
+    // shape: producer webpack@5.113.0 mode development, concatenateModules,
+    // target node
+    let source = r##"/******/ (() => { // webpackBootstrap
+/******/ 	var __webpack_modules__ = ({
+
+/***/ "./src/shapes.cjs"
+/*!************************!*\
+  !*** ./src/shapes.cjs ***!
+  \************************/
+(__unused_webpack_module, exports) {
+
+exports.size = 3;
+exports.area = function () { return exports.size * 2; };
+
+
+/***/ }
+
+/******/ 	});
+/************************************************************************/
+/******/ 	// The module cache
+/******/ 	const __webpack_module_cache__ = {};
+/******/ 	
+/******/ 	// The require function
+/******/ 	function __webpack_require__(moduleId) {
+/******/ 		// Check if module is in cache
+/******/ 		const cachedModule = __webpack_module_cache__[moduleId];
+/******/ 		if (cachedModule !== undefined) {
+/******/ 			return cachedModule.exports;
+/******/ 		}
+/******/ 		// Create a new module (and put it into the cache)
+/******/ 		const module = __webpack_module_cache__[moduleId] = {
+/******/ 			// no module.id needed
+/******/ 			// no module.loaded needed
+/******/ 			exports: {}
+/******/ 		};
+/******/ 	
+/******/ 		// Execute the module function
+/******/ 		if (!(moduleId in __webpack_modules__)) {
+/******/ 			delete __webpack_module_cache__[moduleId];
+/******/ 			const e = new Error("Cannot find module '" + moduleId + "'");
+/******/ 			e.code = 'MODULE_NOT_FOUND';
+/******/ 			throw e;
+/******/ 		}
+/******/ 		__webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+/******/ 	
+/******/ 		// Return the exports of the module
+/******/ 		return module.exports;
+/******/ 	}
+/******/ 	
+/************************************************************************/
+/******/ 	/* webpack/runtime/concatenation wrap */
+/******/ 	// wrap a concatenated module body as a lazy, memoized accessor; mod is
+/******/ 	// set before the body runs so re-entrant calls (require cycles) observe
+/******/ 	// the partial exports like Node.js
+/******/ 	__webpack_require__.cw = (body) => {
+/******/ 		var mod;
+/******/ 		return () => {
+/******/ 			if (body) {
+/******/ 				var fn = body;
+/******/ 				body = 0;
+/******/ 				mod = { exports: {} };
+/******/ 				fn.call(mod.exports, mod, mod.exports);
+/******/ 			}
+/******/ 			return mod.exports;
+/******/ 		};
+/******/ 	};
+/******/ 	
+/******/ 	/* webpack/runtime/define property getters */
+/******/ 	// define getter/value functions for harmony exports
+/******/ 	__webpack_require__.d = (exports, definition) => {
+/******/ 		for(var key in definition) {
+/******/ 			if(__webpack_require__.o(definition, key) && !__webpack_require__.o(exports, key)) {
+/******/ 				Object.defineProperty(exports, key, { enumerable: true, get: definition[key] });
+/******/ 			}
+/******/ 		}
+/******/ 	};
+/******/ 	
+/******/ 	/* webpack/runtime/hasOwnProperty shorthand */
+/******/ 	__webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop));
+/******/ 	
+/******/ 	/* webpack/runtime/make namespace object */
+/******/ 	// define __esModule on exports
+/******/ 	__webpack_require__.r = (exports) => {
+/******/ 		Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
+/******/ 	};
+/******/ 	
+/************************************************************************/
+let __webpack_exports__ = {};
+// This entry needs to be wrapped in an IIFE because it needs to be in strict mode.
+(() => {
+"use strict";
+/*!********************************!*\
+  !*** ./src/e6.mjs + 1 modules ***!
+  \********************************/
+// ESM COMPAT FLAG
+__webpack_require__.r(__webpack_exports__);
+
+// EXPORTS
+__webpack_require__.d(__webpack_exports__, {
+  run: () => (/* binding */ run)
+});
+
+// MODULE: ./src/counter.cjs
+var counter_namespaceFn = /*#__PURE__*/__webpack_require__.cw((module) => {
+
+var calls = 0;
+module.exports = function makeLabel() { calls += 1; return "label:" + calls + ":" + (this === undefined); };
+
+});
+
+;// ./src/counter.cjs
+counter_namespaceFn();
+
+// EXTERNAL MODULE: ./src/shapes.cjs
+var shapes = __webpack_require__("./src/shapes.cjs");
+;// ./src/e6.mjs
+
+
+function run() { return counter_namespaceFn()() + shapes.size; }
+globalThis.result = [run(), (0, (counter_namespaceFn()))(), (counter_namespaceFn().call)(undefined)].join();
+
+})();
+
+/******/ })()
+;"##;
+    let modules = raw_modules(source);
+    assert_eq!(filenames(&modules), ["entry.js", "src/shapes.cjs"]);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("fn.call(mod.exports, mod, mod.exports)")
+            && entry.contains("counter_namespaceFn()")
+            && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+
+    let modules = validated_modules(source);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("fn.call(mod.exports, mod, mod.exports)") && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
+}
+
+#[test]
+fn top_level_bootstrap_wrappers_keep_a_copy_of_the_runtime() {
+    // `output.iife: false` puts the bootstrap at the file's top level, where
+    // the wrapped modules always stay in entry.js.
+    // shape: producer webpack@5.113.0 mode production (default optimization),
+    // target node, output.iife false
+    let source = r#"var __webpack_modules__={338(_,e){e.E=3}};const __webpack_module_cache__={};function __webpack_require__(_){const e=__webpack_module_cache__[_];if(void 0!==e)return e.exports;const r=__webpack_module_cache__[_]={exports:{}};return __webpack_modules__[_](r,r.exports,__webpack_require__),r.exports}__webpack_require__.cw=_=>{var e;return()=>{if(_){var r=_;_=0,e={exports:{}},r.call(e.exports,e,e.exports)}return e.exports}};let __webpack_exports__={};(()=>{"use strict";var _=__webpack_require__.cw(_=>{var e=0;_.exports=function(){return"label:"+(e+=1)+":"+(void 0===this)}}),e=__webpack_require__(338);_(),globalThis.result=[e.E,_()(),_()()].join()})();"#;
+    let modules = raw_modules(source);
+    assert_eq!(filenames(&modules), ["entry.js", "module-338.js"]);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("r.call(e.exports, e, e.exports)") && !entry.contains(".cw"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+    validated_modules(source);
 }

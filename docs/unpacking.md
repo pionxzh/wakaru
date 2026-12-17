@@ -627,12 +627,10 @@ helpers keeping their meaning, as the rest of the table path does: `n.d`
 and `n.r` define properties without calling the functions they get, and
 `n.cw` is the runtime installed once.
 
-The wrapped modules stay in `entry.js` with their runtime, and only the
-table splits, when:
+The wrapped modules stay in `entry.js`, and only the table splits, when:
 
 - an accessor of a wrapped module is used other than as a zero-argument
-  call, or the runtime member is used for anything but building wrappers
-  (another install or write), or `n` is written;
+  call, or the runtime member is called other than to build a wrapper;
 - a body reads a bootstrap binding other than `n`, an accessor, a namespace
   object, or a table module loaded in place, or one of those orders does not
   hold;
@@ -642,6 +640,17 @@ table splits, when:
   `module.exports` later, or is not in the table;
 - the bootstrap has a `with` statement or a direct `eval`, or a moved module
   fails factory normalization.
+
+`entry.js` does not keep the runtime: the pipeline recovers the helpers
+entry code calls, such as `n.d` and `n.r`, but no rule recovers `n.cw`. So
+each call `n.cw(f)` that stays becomes `(body => { … })(f)`, a call of a
+copy of the runtime function, the form Terser writes for a runtime used
+once. The runtime reads nothing around it and keeps no state between calls,
+so each copy returns the same kind of accessor the member did. When the
+member is used other than through calls (another install or write, or a
+read as a value), is installed other than as `n.cw = …` on the require
+function, or `n` is written, no copy can stand in for it, and the input
+stays one file.
 
 ### Webpack 5 code around the bootstrap
 
@@ -1491,8 +1500,8 @@ layout directly is a proposal:
 
   AMD, Closure, Metro, and Turbopack were not checked with a producer.
 - **Some webpack 5 wrapped modules stay in `entry.js`.** Beside a module
-  table, the wrapped modules stay in `entry.js` with their runtime when
-  [a check](#webpack-5-wrapped-modules-beside-a-module-table) fails, and
+  table, the wrapped modules stay in `entry.js`, with a copy of their
+  runtime, when [a check](#webpack-5-wrapped-modules-beside-a-module-table) fails, and
   always in the `output.iife: false` form, whose bootstrap is the file's
   top level. A table module's accessor does not bind at its
   import-position stub: entry calls of it stay `require()` calls in place.

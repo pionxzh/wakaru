@@ -1801,6 +1801,171 @@ pub(super) fn table_wrapper_id(index: usize) -> String {
     format!("cw:{index}")
 }
 
+/// The `.cw` runtime of a bootstrap with a module table whose wrapped modules
+/// stay in `entry.js` (see [`inline_staying_runtime`]).
+pub(super) enum StayingRuntime {
+    /// The bootstrap holds no `.cw` runtime, or holds it only inlined into
+    /// its calls, where it stays.
+    Absent,
+    /// The bootstrap with every `R.cw(…)` call reading the runtime in place.
+    Inlined(FunctionBody),
+    /// The runtime is used other than through `R.cw(…)` calls: no split of
+    /// the table keeps `entry.js` running.
+    Unsupported,
+}
+
+/// The table path leaves webpack's runtime out of `entry.js` and relies on
+/// the pipeline to recover the helpers entry code calls (`require.d`,
+/// `require.r`, …). Nothing recovers `R.cw`, so a wrapped module that stays
+/// in `entry.js` (when [`split_table_wrappers`] refuses) would call a member
+/// no output defines. Each call `R.cw(f)` becomes `(<runtime>)(f)` instead,
+/// the call Terser writes for a runtime used once: the runtime reads nothing
+/// around it and keeps no state between calls, so a copy at each call
+/// returns the same accessor as the shared member.
+///
+/// That needs the runtime installed once, as `R.cw = …` on the require
+/// function `R` (a function declaration of the bootstrap that nothing
+/// writes), with every other use of the member a call. Anything else is
+/// [`StayingRuntime::Unsupported`].
+pub(super) fn inline_staying_runtime(bootstrap_body: &FunctionBody) -> StayingRuntime {
+    if !bootstrap_body.stmts.iter().any(stmt_holds_runtime) {
+        return StayingRuntime::Absent;
+    }
+    let span = tracing::info_span!("webpack5: inline_staying_cw");
+    let _enter = span.enter();
+
+    let mut analysis = Module {
+        span: DUMMY_SP,
+        body: bootstrap_body
+            .stmts
+            .iter()
+            .cloned()
+            .map(ModuleItem::Stmt)
+            .collect(),
+        shebang: None,
+    };
+    let unresolved_mark = Mark::new();
+    let top_level_mark = Mark::new();
+    analysis.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
+    let top_ctxt = SyntaxContext::empty().apply_mark(top_level_mark);
+    let mut bootstrap: Vec<Stmt> = analysis
+        .body
+        .into_iter()
+        .filter_map(|item| match item {
+            ModuleItem::Stmt(stmt) => Some(stmt),
+            ModuleItem::ModuleDecl(_) => None,
+        })
+        .collect();
+
+    let (require, prop, runtime) = {
+        let top: Vec<&Stmt> = bootstrap.iter().collect();
+        let sites = collect_runtime_sites(&top, top_ctxt);
+        let site = match sites.as_slice() {
+            // Only inlined into its calls (`(…)(function () { … })`), the
+            // runtime stays where it is called.
+            [] => return StayingRuntime::Absent,
+            [site] => site,
+            _ => return StayingRuntime::Unsupported,
+        };
+        let RuntimeHost::Member(require, prop) = &site.host else {
+            return StayingRuntime::Unsupported;
+        };
+        let require_is_function = top.iter().any(|stmt| {
+            matches!(stmt, Stmt::Decl(Decl::Fn(function)) if function.ident.to_id() == *require)
+        });
+        let Stmt::Expr(ExprStmt { expr, .. }) = top[site.stmt] else {
+            return StayingRuntime::Unsupported;
+        };
+        let runtime = assign_elements(expr).find_map(|(member, value)| {
+            (matches!(&*member.obj, Expr::Ident(object) if object.to_id() == *require)
+                && static_prop_name(&member.prop) == Some(prop.as_str()))
+            .then(|| value.clone())
+        });
+        match runtime {
+            Some(runtime) if site.assigned && require_is_function => {
+                (require.clone(), prop.clone(), runtime)
+            }
+            _ => return StayingRuntime::Unsupported,
+        }
+    };
+
+    struct MemberUses<'a> {
+        require: &'a Id,
+        prop: &'a Atom,
+        all: usize,
+        calls: usize,
+        /// `R` is assigned or declared again, so `R.cw` may read another
+        /// object.
+        written: bool,
+    }
+    impl MemberUses<'_> {
+        fn is_member(&self, expr: &Expr) -> bool {
+            matches!(strip_parens(expr), Expr::Member(member) if self.matches(member))
+        }
+        fn matches(&self, member: &MemberExpr) -> bool {
+            matches!(&*member.obj, Expr::Ident(object) if object.to_id() == *self.require)
+                && static_prop_name(&member.prop) == Some(self.prop.as_str())
+        }
+    }
+    impl Visit for MemberUses<'_> {
+        fn visit_call_expr(&mut self, call: &CallExpr) {
+            if matches!(&call.callee, Callee::Expr(callee) if self.is_member(callee)) {
+                self.calls += 1;
+            }
+            call.visit_children_with(self);
+        }
+        fn visit_member_expr(&mut self, member: &MemberExpr) {
+            if self.matches(member) {
+                self.all += 1;
+            }
+            member.visit_children_with(self);
+        }
+        fn visit_binding_ident(&mut self, binding: &swc_core::ecma::ast::BindingIdent) {
+            self.written |= binding.id.to_id() == *self.require;
+        }
+    }
+    let mut uses = MemberUses {
+        require: &require,
+        prop: &prop,
+        all: 0,
+        calls: 0,
+        written: false,
+    };
+    bootstrap.visit_with(&mut uses);
+    // The install is the one use that is not a call.
+    if uses.written || uses.all != uses.calls + 1 {
+        return StayingRuntime::Unsupported;
+    }
+
+    struct InlineCalls<'a> {
+        uses: MemberUses<'a>,
+        runtime: &'a Expr,
+    }
+    impl VisitMut for InlineCalls<'_> {
+        fn visit_mut_call_expr(&mut self, call: &mut CallExpr) {
+            call.visit_mut_children_with(self);
+            if let Callee::Expr(callee) = &mut call.callee {
+                if self.uses.is_member(callee) {
+                    let span = callee.span();
+                    **callee = Expr::Paren(swc_core::ecma::ast::ParenExpr {
+                        span,
+                        expr: Box::new(self.runtime.clone()),
+                    });
+                }
+            }
+        }
+    }
+    bootstrap.visit_mut_with(&mut InlineCalls {
+        uses,
+        runtime: &runtime,
+    });
+    bootstrap.visit_mut_with(&mut ClearContexts);
+    StayingRuntime::Inlined(FunctionBody {
+        span: bootstrap_body.span,
+        stmts: bootstrap,
+    })
+}
+
 /// The `.cw` wrapped modules of a bootstrap that also has a module table, as
 /// extra factories of that table (see [`split_table_wrappers`]).
 pub(super) struct TableWrapperSplit {
