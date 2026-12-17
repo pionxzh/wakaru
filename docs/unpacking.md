@@ -496,7 +496,8 @@ require-scope object stay in `entry.js` while entry code uses them, and go
 when nothing does.
 
 The import-position stub `X();` becomes `var X = require("./<file>");` and
-every later call reads `X`, so the pipeline sees an import, when both hold:
+every later call `X()` reads `X` (a call of a module's exported function,
+`X()()`, becomes `X()`), so the pipeline sees an import, when both hold:
 
 - every top-level statement before the stub runs nothing a call could see:
   directives, function declarations, declarations and assignments to

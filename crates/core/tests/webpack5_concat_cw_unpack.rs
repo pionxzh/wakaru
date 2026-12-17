@@ -3,7 +3,7 @@
 //! `require()` of it.
 
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
-use wakaru_core::DecompileOptions;
+use wakaru_core::{validate_output_modules, DecompileOptions};
 
 fn raw_modules(source: &str) -> Vec<(String, String)> {
     let output = unpack_raw(
@@ -307,6 +307,168 @@ fn full_pipeline_recovers_the_provider_module() {
     let entry = module(&modules, "entry.js");
     assert!(
         entry.contains("./lib/provider.js") && !entry.contains("namespaceFn"),
+        "got:\n{entry}"
+    );
+}
+
+// ========================================================================
+// An accessor whose module exports a function: `X()()`
+// ========================================================================
+
+/// The fully decompiled modules of `source`, which must form a valid graph.
+fn validated_modules(source: &str) -> Vec<(String, String)> {
+    let output = unpack(
+        source,
+        DecompileOptions {
+            filename: "bundle.js".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("unpack should succeed");
+    assert!(
+        !output.has_errors(),
+        "unexpected warnings: {:?}",
+        output.warnings
+    );
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    output.modules
+}
+
+/// The local name of `entry`'s default import of `specifier`.
+fn default_import<'a>(entry: &'a str, specifier: &str) -> &'a str {
+    let suffix = format!(" from \"{specifier}\";");
+    entry
+        .lines()
+        .find_map(|line| line.strip_prefix("import ")?.strip_suffix(suffix.as_str()))
+        .unwrap_or_else(|| panic!("no default import of {specifier}, got:\n{entry}"))
+}
+
+// shape: producer webpack@5.113.0 mode production (default optimization),
+// Terser inlines the runtime into its only call
+const INLINE_CALLED_EXPORT: &str = r#"(()=>{"use strict";var r=(r=>{var t;return()=>{if(r){var e=r;r=0,t={exports:{}},e.call(t.exports,t,t.exports)}return t.exports}})(r=>{var t=0;r.exports=function(){return"label:"+(t+=1)+":"+(void 0===this)}});r(),globalThis.result=[r()(),typeof r(),r()()].join()})();"#;
+
+#[test]
+fn call_of_an_accessor_result_stays_a_call_of_the_binding() {
+    // `r()` is the exports, a function; `r()()` calls it. Once the stub
+    // binds `r` to the exports, `r()()` is `r()`, not `r`.
+    let modules = raw_modules(INLINE_CALLED_EXPORT);
+    assert_eq!(filenames(&modules), ["entry.js", "module-cw-0.js"]);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("var r = require(\"./module-cw-0.js\");")
+            && entry.matches("    r(),").count() == 1
+            && entry.contains("typeof r,")
+            && entry.contains("    r()\n"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+
+    let modules = validated_modules(INLINE_CALLED_EXPORT);
+    let entry = module(&modules, "entry.js");
+    let local = default_import(entry, "./module-cw-0.js");
+    assert_eq!(
+        entry.matches(&format!("{local}()")).count(),
+        2,
+        "got:\n{entry}"
+    );
+    assert!(entry.contains(&format!("typeof {local},")), "got:\n{entry}");
+}
+
+#[test]
+fn call_of_an_accessor_result_in_a_shared_runtime_bundle() {
+    // shape: producer webpack@5.113.0 mode production (default optimization),
+    // two wrapped modules, Terser keeps the runtime in a binding
+    let source = r#"(()=>{"use strict";const r=r=>{var e;return()=>{if(r){var t=r;r=0,e={exports:{}},t.call(e.exports,e,e.exports)}return e.exports}};var e=r(r=>{var e=0;r.exports=function(){return"label:"+(e+=1)+":"+(void 0===this)}}),t=r((r,e)=>{e.read=function(){return"meter:"+(this===e)},e.level=7});e(),t(),globalThis.result=[e()(),(0,t().read)(),t().level,t().read(),e()()].join()})();"#;
+    let modules = raw_modules(source);
+    assert_eq!(
+        filenames(&modules),
+        ["entry.js", "module-cw-0.js", "module-cw-1.js"]
+    );
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("var e = require(\"./module-cw-0.js\");")
+            && entry.contains("var t = require(\"./module-cw-1.js\");")
+            && entry.matches("    e()").count() == 2
+            && entry.contains("(0, t.read)()")
+            && entry.contains("t.read()"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+
+    let modules = validated_modules(source);
+    let entry = module(&modules, "entry.js");
+    let local = default_import(entry, "./module-cw-0.js");
+    assert_eq!(
+        entry.matches(&format!("{local}()")).count(),
+        2,
+        "got:\n{entry}"
+    );
+}
+
+#[test]
+fn call_of_an_accessor_result_from_two_concatenated_importers() {
+    // Two concatenated modules import the same wrapped module; Terser inlines
+    // one importer's function and the other's expression.
+    // shape: producer webpack@5.113.0 mode production (default optimization)
+    let source = r#"(()=>{"use strict";var r=(r=>{var t;return()=>{if(r){var e=r;r=0,t={exports:{}},e.call(t.exports,t,t.exports)}return t.exports}})(r=>{var t=0;r.exports=function(){return"label:"+(t+=1)+":"+(void 0===this)}});r();const t=()=>"L"+r()();globalThis.result=[t(),"R"+r()(),t()].join()})();"#;
+    let modules = raw_modules(source);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("const t = ()=>\"L\" + r();") && entry.contains("\"R\" + r(),"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+
+    let modules = validated_modules(source);
+    let entry = module(&modules, "entry.js");
+    let local = default_import(entry, "./module-cw-0.js");
+    assert_eq!(
+        entry.matches(&format!("{local}()")).count(),
+        2,
+        "got:\n{entry}"
+    );
+}
+
+#[test]
+fn call_of_an_accessor_result_in_the_unminified_runtime() {
+    // shape: producer webpack@5.113.0 mode development, concatenateModules
+    let source = unminified(
+        "
+// MODULE: ./src/counter.cjs
+var counter_namespaceFn = /*#__PURE__*/__webpack_require__.cw((module) => {
+var calls = 0;
+module.exports = function makeLabel() { calls += 1; return \"label:\" + calls + \":\" + (this === undefined); };
+});
+",
+        "counter_namespaceFn();
+globalThis.result = [counter_namespaceFn()(), typeof (counter_namespaceFn()), counter_namespaceFn()()].join();",
+    );
+    let modules = raw_modules(&source);
+    assert_eq!(filenames(&modules), ["entry.js", "src/counter.cjs"]);
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("var counter_namespaceFn = require(\"./src/counter.cjs\");")
+            && entry.matches("counter_namespaceFn()").count() == 2
+            && entry.contains("typeof counter_namespaceFn,"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+}
+
+#[test]
+fn call_of_an_accessor_result_stays_a_call_of_the_require() {
+    // When the accessor calls stay `require()` calls, `X()()` is
+    // `require(…)()`.
+    let modules = raw_modules(&unminified(
+        "var provider_namespaceFn = __webpack_require__.cw(function(module, exports) {
+  module.exports = () => \"ready\";
+  setTimeout(() => { module.exports = () => \"later\"; });
+});",
+        "provider_namespaceFn();\nglobalThis.check = () => provider_namespaceFn()();",
+    ));
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("require(\"./module-cw-0.js\")()"),
         "got:\n{entry}"
     );
 }

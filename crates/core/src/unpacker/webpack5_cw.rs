@@ -1301,6 +1301,10 @@ fn remove_runtime_property(stmt: &mut Stmt, object: &Id, prop: &Atom) {
 
 /// Rewrites each accessor call `X()` to `require("<X's file>")`, or to the
 /// binding `X` when [`bind_import_stubs`] made `X` hold the exports.
+///
+/// A call is matched before its children are visited, so a replacement is
+/// never matched again: in `X()()` the inner call becomes the binding `X`,
+/// and the outer call, which calls the exports, must stay a call.
 struct AccessorCallRewriter<'a> {
     targets: &'a HashMap<Id, String>,
     bound: &'a HashSet<Id>,
@@ -1308,31 +1312,37 @@ struct AccessorCallRewriter<'a> {
     require_ctxt: SyntaxContext,
 }
 
-impl VisitMut for AccessorCallRewriter<'_> {
-    fn visit_mut_expr(&mut self, expr: &mut Expr) {
-        expr.visit_mut_children_with(self);
+impl AccessorCallRewriter<'_> {
+    fn replacement(&self, expr: &Expr) -> Option<Expr> {
         let Expr::Call(call) = expr else {
-            return;
+            return None;
         };
         if !call.args.is_empty() {
-            return;
+            return None;
         }
         let Callee::Expr(callee) = &call.callee else {
-            return;
+            return None;
         };
         let Expr::Ident(ident) = strip_parens(callee) else {
-            return;
+            return None;
         };
         let id = ident.to_id();
         if self.bound.contains(&id) {
-            *expr = Expr::Ident(Ident::new(id.0, call.span, id.1));
+            return Some(Expr::Ident(Ident::new(id.0, call.span, id.1)));
+        }
+        let target = self.targets.get(&id)?;
+        let specifier = relative_import_specifier(self.from_filename, target);
+        Some(require_call(call.span, &specifier, self.require_ctxt))
+    }
+}
+
+impl VisitMut for AccessorCallRewriter<'_> {
+    fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        if let Some(replacement) = self.replacement(expr) {
+            *expr = replacement;
             return;
         }
-        let Some(target) = self.targets.get(&id) else {
-            return;
-        };
-        let specifier = relative_import_specifier(self.from_filename, target);
-        *expr = require_call(call.span, &specifier, self.require_ctxt);
+        expr.visit_mut_children_with(self);
     }
 }
 
