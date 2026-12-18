@@ -34,6 +34,12 @@
 //! keeps it so (`keep_commonjs` in the rule pipeline options): a module only
 //! that recovery converts misses the provider repairs on its own imports.
 //!
+//! A provider whose required value webpack's `require.t(x, 2)` copies into
+//! a namespace object ([`RequireUses::namespace_copy`]) stays CommonJS too,
+//! without counting as written: that object holds `default`, the `exports`
+//! object, and so does the namespace of a CommonJS module, while one
+//! converted to named exports has none.
+//!
 //! A provider whose required value was never a writable CommonJS `exports`
 //! object is left alone: a webpack harmony module (its exports are getters
 //! `require.d` defined), and a module the input already wrote as ESM.
@@ -732,7 +738,8 @@ pub(crate) struct InterfacePlan {
     written: HashMap<String, String>,
     /// The written providers that stay CommonJS: all but a whole-value
     /// provider whose every write lands on that value. Also every module
-    /// [`PlanModule::keeps_whole_value_commonjs`] marks.
+    /// [`PlanModule::keeps_whole_value_commonjs`] marks, and every provider
+    /// a consumer copies into webpack's namespace object.
     kept: HashSet<String>,
     /// Modules whose required value was not a writable `exports` object.
     closed: HashSet<String>,
@@ -866,11 +873,9 @@ impl InterfacePlan {
             .collect();
         for module in &modules {
             for edge in module.edges.iter() {
-                let Some(uses) = edge
-                    .uses
-                    .as_ref()
-                    .filter(|uses| uses.writes() || uses.default_member_write)
-                else {
+                let Some(uses) = edge.uses.as_ref().filter(|uses| {
+                    uses.writes() || uses.default_member_write || uses.namespace_copy
+                }) else {
                     continue;
                 };
                 let Some(provider) = resolve_module_key(
@@ -901,6 +906,12 @@ impl InterfacePlan {
                     }
                     if closed.contains(&provider) {
                         continue;
+                    }
+                    // webpack's namespace object used whole holds `default`,
+                    // the required value: the namespace of the provider kept
+                    // CommonJS holds it too, one converted to ESM may not.
+                    if uses.namespace_copy {
+                        kept.insert(provider.clone());
                     }
                     // A write to a member of an interop helper's `default`
                     // lands on the value only when the provider is unmarked.
@@ -1001,7 +1012,8 @@ impl InterfacePlan {
     }
 
     /// Whether `UnEsm` keeps the module CommonJS because a consumer in the
-    /// input writes to its `exports` object, or because barrier 0 found a
+    /// input writes to its `exports` object or copies it into webpack's
+    /// namespace object, or because barrier 0 found a
     /// whole-value `module.exports` assignment `UnEsm` cannot convert
     /// ([`PlanModule::keeps_whole_value_commonjs`]). Every `UnEsm` run that
     /// reads the plan, the late recoveries included, keeps it so, whatever
@@ -1246,6 +1258,31 @@ var w = d(require("./whole.js")); w.default.extra = 1;"#,
         assert!(!plan.keeps_commonjs("src/marked.js"));
         assert!(!plan.is_written("src/marked.js"));
         assert!(!plan.keeps_commonjs("src/whole.js"));
+    }
+
+    #[test]
+    fn a_webpack_namespace_object_keeps_its_provider_commonjs() {
+        // `require.t(x, 2)` used whole holds `default`, the `exports`
+        // object; the namespace of a provider converted to named exports has
+        // none. Other modes, a harmony provider, and member reads keep the
+        // usual decision.
+        let plan = plan(
+            r#"var shapes = require("./shapes.js");
+var other = require("./other.js");
+var esm = require("./esm.js");
+var read = require("./read.js");
+register(cache || (cache = require.t(shapes, 2)));
+register(require.t(other, 6));
+register(require.t(esm, 2));
+use(read.size);"#,
+            &["shapes", "other", "esm", "read"],
+            &["esm"],
+        );
+        assert!(plan.keeps_commonjs("src/shapes.js"));
+        assert!(!plan.is_written("src/shapes.js"));
+        assert!(!plan.keeps_commonjs("src/other.js"));
+        assert!(!plan.keeps_commonjs("src/esm.js"));
+        assert!(!plan.keeps_commonjs("src/read.js"));
     }
 
     #[test]

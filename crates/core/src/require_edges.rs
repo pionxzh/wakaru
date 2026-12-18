@@ -156,6 +156,12 @@ pub struct RequireUses {
     /// write lands on it; for a marked one it lands on the provider's
     /// `default` export. Not one of [`RequireUses::writes`].
     pub default_member_write: bool,
+    /// The value is the first argument of webpack's `require.t(x, 2)`,
+    /// the namespace object of an `import * as ns` of a CommonJS module:
+    /// own keys of the value as getters, and `default` set to the value
+    /// itself. `UnWebpackInterop` rewrites a static member read of that
+    /// object before `UnEsm`, so a call still here is used whole.
+    pub namespace_copy: bool,
 }
 
 impl RequireUses {
@@ -848,6 +854,9 @@ impl fmt::Display for RequireUses {
         if self.default_member_write {
             parts.push("writes a member of its interop default".to_string());
         }
+        if self.namespace_copy {
+            parts.push("webpack namespace object".to_string());
+        }
         if parts.is_empty() {
             f.write_str("unused")
         } else {
@@ -899,6 +908,21 @@ fn is_require_n(callee: &Expr, unresolved_mark: Mark) -> bool {
         if matches!(member.obj.as_ref(), Expr::Ident(id)
             if is_unresolved_ident(id, "require", unresolved_mark))
             && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "n"))
+}
+
+/// `require.t(_, 2)`: webpack's namespace object of a CommonJS module.
+fn is_require_t_namespace_call(
+    callee: &Expr,
+    args: &[swc_core::ecma::ast::ExprOrSpread],
+    unresolved_mark: Mark,
+) -> bool {
+    matches!(strip_parens(callee), Expr::Member(member)
+        if matches!(member.obj.as_ref(), Expr::Ident(id)
+            if is_unresolved_ident(id, "require", unresolved_mark))
+            && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "t"))
+        && matches!(args, [_, mode]
+            if mode.spread.is_none()
+                && matches!(strip_parens(&mode.expr), Expr::Lit(Lit::Num(mode)) if mode.value == 2.0))
 }
 
 /// The interop a callee declared in the module (or `require.n`) applies to
@@ -1851,9 +1875,12 @@ impl UseCollector<'_> {
                 arg.visit_with(self);
                 continue;
             };
+            let namespace_copy =
+                index == 0 && is_require_t_namespace_call(callee, args, self.unresolved_mark);
             let callee = self.argument_callee(callee, index, args);
             let uses = self.uses(key);
             uses.escapes = true;
+            uses.namespace_copy |= namespace_copy;
             match callee {
                 ArgumentCallee::Reads => {}
                 ArgumentCallee::Writes { interop_key } => {

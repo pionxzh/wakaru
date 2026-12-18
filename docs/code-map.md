@@ -55,7 +55,7 @@ crates/
       rsc.rs                        — React Server Components payload decoding and Next.js `__next_f` extraction (façade: `wakaru::rsc`)
       commonjs_export_residual.rs   — `exports` accesses left in ESM output (`commonjs_export_unrecovered`)
       kept_require.rs               — requires that stay calls: positions, the default read of a kept require, ES-source evidence, and their warnings
-      interface_plan.rs             — the plan built at barrier 0 from every module's require edges and helper exports: which providers stay CommonJS because a consumer writes to them, which sources each consumer reads a whole `module.exports = v` value from, and which interop helpers each consumer reaches through a bundled provider
+      interface_plan.rs             — the plan built at barrier 0 from every module's require edges and helper exports: which providers stay CommonJS because a consumer writes to them or holds webpack's `require.t(x, 2)` namespace object of them, which sources each consumer reads a whole `module.exports = v` value from, and which interop helpers each consumer reaches through a bundled provider
       provider_helpers.rs           — the interop helpers a module exports, read before `UnEsm` (export storage + helper body)
       provider_interface.rs         — what `require` of a provider returned and which import reads it, from the provider's facts (Phase 2 passes)
       require_edges.rs              — one record per `require()` call (form, interop, uses), keyed by the call's span

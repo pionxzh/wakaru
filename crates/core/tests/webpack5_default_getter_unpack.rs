@@ -401,3 +401,113 @@ fn getter_call_through_a_kept_require_reads_the_default() {
         output.warnings
     );
 }
+
+// ========================================================================
+// `import * as ns` of a CommonJS provider: `require.t(x, 2)`
+// ========================================================================
+
+/// A harmony consumer that imports provider `id` as a namespace and uses
+/// the namespace whole, through webpack's cached namespace object.
+// shape: producer webpack@5.113.0 mode development, target node, an `.mjs`
+// consumer of a CommonJS provider (`import * as ns`, the namespace kept in
+// an object and enumerated)
+fn namespace_consumer(id: &str) -> String {
+    format!(
+        r#"
+        10(__unused_webpack_module, __webpack_exports__, __webpack_require__) {{
+            __webpack_require__.d(__webpack_exports__, {{
+                e: () => (run)
+            }});
+            var _shapes__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__({id});
+            var _shapes__WEBPACK_IMPORTED_MODULE_0___namespace_cache;
+            const keep = {{ ns: /*#__PURE__*/ (_shapes__WEBPACK_IMPORTED_MODULE_0___namespace_cache || (_shapes__WEBPACK_IMPORTED_MODULE_0___namespace_cache = __webpack_require__.t(_shapes__WEBPACK_IMPORTED_MODULE_0__, 2))) }};
+            function run() {{
+                return [Object.keys(keep.ns).sort().join("|"), keep.ns.default.size, keep.ns.area()];
+            }}
+        }},
+"#
+    )
+}
+
+/// Provider `key`: a CommonJS module writing two names on `exports`.
+fn shapes_provider(key: &str) -> String {
+    format!(
+        r#"
+        {key}(__unused_webpack_module, exports) {{
+            exports.size = 3;
+            exports.area = function () {{ return exports.size * 2; }};
+        }}
+"#
+    )
+}
+
+/// Asserts the consumer reads the provider through a namespace import and
+/// the provider stayed CommonJS, so the namespace holds `default`.
+fn assert_namespace_of_commonjs_provider(modules: &[(String, String)], provider: &str) {
+    let main = module(modules, "module-10.js");
+    let specifier = format!("\"./{provider}\";");
+    assert!(
+        main.lines()
+            .any(|line| line.starts_with("import * as ") && line.ends_with(&specifier))
+            && !main.contains("require.t"),
+        "the namespace object becomes a namespace import:\n{main}"
+    );
+    let shapes = module(modules, provider);
+    assert!(
+        shapes.contains("exports.size = 3") && !shapes.contains("export "),
+        "the provider stays CommonJS, whose namespace holds `default`:\n{shapes}"
+    );
+    assert!(
+        validate_output_modules(modules).is_empty(),
+        "unexpected graph findings: {:#?}",
+        validate_output_modules(modules)
+    );
+}
+
+#[test]
+fn namespace_object_of_a_commonjs_provider_keeps_it_commonjs() {
+    let source = bundle(&format!(
+        "{}{}",
+        namespace_consumer("20"),
+        shapes_provider("20")
+    ));
+    let modules = expect_unpack(&source);
+    assert_namespace_of_commonjs_provider(&modules, "module-20.js");
+}
+
+#[test]
+fn namespace_object_of_a_provider_named_cjs_becomes_a_namespace_import() {
+    // A `.cjs` provider stays CommonJS by its name; `UnEsm` gives it a
+    // default import, which the namespace object must not read.
+    let source = bundle(&format!(
+        "{}{}",
+        namespace_consumer("\"./src/shapes.cjs\""),
+        shapes_provider("\"./src/shapes.cjs\"")
+    ));
+    let modules = expect_unpack(&source);
+    assert_namespace_of_commonjs_provider(&modules, "src/shapes.cjs");
+}
+
+#[test]
+fn namespace_object_beside_a_whole_read_of_a_commonjs_provider() {
+    // The binding is also read whole: it keeps the default import, and the
+    // namespace object gets a namespace import of its own.
+    let consumer = namespace_consumer("\"./src/shapes.cjs\"").replace(
+        "keep.ns.area()];",
+        "keep.ns.area(), _shapes__WEBPACK_IMPORTED_MODULE_0__];",
+    );
+    let source = bundle(&format!(
+        "{}{}",
+        consumer,
+        shapes_provider("\"./src/shapes.cjs\"")
+    ));
+    let modules = expect_unpack(&source);
+    assert_namespace_of_commonjs_provider(&modules, "src/shapes.cjs");
+    let main = module(&modules, "module-10.js");
+    assert!(
+        main.lines().any(|line| line.starts_with("import ")
+            && !line.contains("* as")
+            && line.ends_with("from \"./src/shapes.cjs\";")),
+        "the whole read keeps the default import:\n{main}"
+    );
+}

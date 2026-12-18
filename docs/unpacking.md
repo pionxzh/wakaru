@@ -601,7 +601,10 @@ the accessor does. Beside that:
   parameter used only as `module.exports`, outside every function in it);
 - the import-position stubs bind as above, from the first statement after
   the declarations and loads on; a table module load does not stop the scan,
-  since a table module cannot call an accessor.
+  since a table module cannot call an accessor, and neither does the
+  namespace object of a binding, `n.t(x, 2)`, which lists `x`'s own
+  property names and reads no property
+  (`webpack_namespace_object_source_semantics` in rewrite-assumptions.md).
 
 `n` gets a name no other identifier of the bootstrap spells (usually
 `__webpack_require__`), so no binding can capture the inserted calls. The

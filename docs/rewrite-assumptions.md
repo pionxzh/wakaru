@@ -57,6 +57,7 @@ Without that evidence, the rule keeps the CommonJS behavior, even when the
 ESM form would read better. `namespace_interop_source_semantics`,
 `lowered_dynamic_import_source_semantics`,
 `webpack_lazy_import_source_semantics`,
+`webpack_namespace_object_source_semantics`,
 `esbuild_lazy_import_source_semantics`,
 `inlined_export_getter_declaration`,
 `relative_require_esm_provider`,
@@ -1773,6 +1774,58 @@ Affects: the Phase 2 pass `run_cross_module_webpack_lazy_imports`, and the
 kept-require classification that lets a module with such a loader become an
 ES module in Phase 1. Turbopack async loader modules, which unpack writes as
 `Promise.resolve().then(() => require(target))`, take the same path.
+
+Level: every level, in unpack mode only.
+
+### `webpack_namespace_object_source_semantics`
+
+webpack compiles `import * as ns` of a CommonJS module that the source uses
+as a whole value to a namespace object, cached in a harmony module or built
+once in a concatenated one:
+
+```js
+// source (an .mjs module)
+import * as ns from "./shapes.cjs";
+register(ns);
+// webpack 5, module table
+var shapes = __webpack_require__(338), shapes_cache;
+register(shapes_cache || (shapes_cache = __webpack_require__.t(shapes, 2)));
+// webpack 5, module concatenation
+var shapes = __webpack_require__(338);
+var shapes_namespaceObject = __webpack_require__.t(shapes, 2);
+register(shapes_namespaceObject);
+```
+
+`require.t(x, 2)` returns a new object with a getter for each own property
+name of `x` (the `exports` object) and of its prototypes up to a built-in
+one, and `default` set to `x`, marked `__esModule` with a `Module`
+`toStringTag`. In unpack mode wakaru emits the source's
+`import * as ns from "./shapes.cjs"` and keeps the provider CommonJS: a
+provider recovered with named exports only would give a namespace without
+`default`. The barrier-0 plan keeps it so when a `require.t(x, 2)` of it is
+still in a consumer as `UnEsm` starts; `UnWebpackInterop` has already
+turned a static member read of the object into a read of `x` (`.default`
+into `x` itself), which needs no namespace. The consumer's default import
+of the kept provider becomes a namespace import, or gains one beside it
+when the binding has other uses.
+
+The result follows Node's ESM import of the CommonJS source where it differs
+from the bundle:
+
+- The namespace holds the names cjs-module-lexer detects, with the values
+  they had when the provider finished loading. webpack's getters list every
+  own property name, enumerable or not, and read each value live.
+- Node 23 and later add a `module.exports` key that holds the same value as
+  `default`; enumerating the namespace shows it.
+
+Only mode 2 is read (webpack 5 emits it for an `.mjs` consumer); a
+`require.t` with another mode is left as it is.
+
+Affects: `InterfacePlan` (the kept provider), the Phase 2 pass
+`run_commonjs_namespace_object_repair`, and `UnWebpackInterop`, which
+lowers the namespace object of a namespace import. The webpack 5 `cw` path
+reads `require.t(x, 2)` as running no bundle code before an import stub
+([unpacking.md](unpacking.md#webpack-5-concatenated-commonjs-modules)).
 
 Level: every level, in unpack mode only.
 

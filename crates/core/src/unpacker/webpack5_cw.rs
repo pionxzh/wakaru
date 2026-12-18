@@ -2903,7 +2903,10 @@ struct StubBinding {
 /// bind their module (see [`bind_import_stubs`]): every statement before a
 /// stub runs nothing that can call an accessor, so the stub is the first
 /// call. Loading a table module counts as running nothing: a table module
-/// cannot reach the bootstrap's accessors.
+/// cannot reach the bootstrap's accessors. Nor does `R.t(x, 2)`, the
+/// namespace object module concatenation builds of a CommonJS module:
+/// with mode 2 the runtime lists `x`'s own keys and
+/// defines getters on a new object, reading no property of `x`.
 #[allow(clippy::too_many_arguments)]
 fn table_import_stubs(
     entry: &[&Stmt],
@@ -2926,6 +2929,7 @@ fn table_import_stubs(
             || matches!(strip_parens(expr), Expr::Call(call)
                 if accessor_call_target(call, table_loads).is_some())
             || table_load_module_id(expr, require).is_some()
+            || is_namespace_object_of_binding(expr, require)
     };
     let mut loaded: HashSet<usize> = HashSet::default();
     let mut out = Vec::new();
@@ -3648,6 +3652,30 @@ fn table_accessor_module_id(init: &Expr, require: &Id) -> Option<Expr> {
         _ => return None,
     };
     table_load_module_id(returned, require)
+}
+
+/// `R.t(x, 2)` for an identifier `x`: webpack's namespace object of a
+/// CommonJS module, which reads only `x`'s own key names and prototypes.
+fn is_namespace_object_of_binding(expr: &Expr, require: &Id) -> bool {
+    let Expr::Call(call) = strip_parens(expr) else {
+        return false;
+    };
+    let Callee::Expr(callee) = &call.callee else {
+        return false;
+    };
+    let Expr::Member(member) = strip_parens(callee) else {
+        return false;
+    };
+    if !matches!(strip_parens(&member.obj), Expr::Ident(ident) if ident.to_id() == *require)
+        || !matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "t")
+    {
+        return false;
+    }
+    matches!(call.args.as_slice(), [value, mode]
+        if value.spread.is_none()
+            && mode.spread.is_none()
+            && matches!(strip_parens(&value.expr), Expr::Ident(_))
+            && matches!(strip_parens(&mode.expr), Expr::Lit(Lit::Num(mode)) if mode.value == 2.0))
 }
 
 /// The id literal of `R(<id>)`.

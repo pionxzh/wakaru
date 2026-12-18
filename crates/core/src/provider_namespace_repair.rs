@@ -41,14 +41,16 @@
 //! the consumer's `.default` meant that object, which the namespace now
 //! stands for.
 
-use crate::collections::HashSet;
+use crate::collections::{HashMap, HashSet};
+
+use swc_core::atoms::Atom;
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
     AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Expr, FnDecl, Ident, IdentName,
-    ImportDefaultSpecifier, ImportSpecifier, ImportStarAsSpecifier, MemberExpr, MemberProp, Module,
-    ModuleDecl, ModuleItem, OptChainBase, Pat, SimpleAssignTarget, Stmt, UnaryExpr, UnaryOp,
-    UpdateExpr, VarDeclarator,
+    ImportDefaultSpecifier, ImportSpecifier, ImportStarAsSpecifier, Lit, MemberExpr, MemberProp,
+    Module, ModuleDecl, ModuleItem, OptChainBase, Pat, SimpleAssignTarget, Stmt, UnaryExpr,
+    UnaryOp, UpdateExpr, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -56,6 +58,7 @@ use crate::analysis::{binding_id, ident_matches_binding, BindingId};
 use crate::facts::ModuleFactsMap;
 use crate::provider_interface::{ProviderInterface, RequiredValue};
 use crate::require_edges::{EdgeKey, ImportTags};
+use crate::rules::decl_utils::{fresh_binding_ident, fresh_name_from};
 use crate::rules::expr_utils::is_unresolved_ident;
 use crate::utils::paren::strip_parens;
 
@@ -1037,6 +1040,241 @@ impl Visit for NamespaceCompatibleUsage {
                 // observe or mutate object identity/prototype/extensibility.
                 self.compatible = false;
             }
+        }
+    }
+}
+
+/// Give webpack's namespace object of a provider that stays CommonJS a
+/// namespace import, so `UnWebpackInterop` can lower it.
+///
+/// webpack compiles `import * as ns from "./p"` of a CommonJS provider to
+/// `require.t(p, 2)` (or its cached form `c || (c = require.t(p, 2))`): an
+/// object with a getter for each own key of `p`'s `exports` object, and
+/// `default` set to that object. `UnWebpackInterop` lowers that to the
+/// namespace import it was made from, but `UnEsm` gives a provider that
+/// stays CommonJS a default import, `module.exports`. Node's namespace of
+/// a CommonJS module is the object the source asked for: the names
+/// cjs-module-lexer finds and `default` set to `module.exports`.
+///
+/// Only an import `UnEsm` synthesized from a require, of a provider the
+/// facts prove stays CommonJS, is rewritten. When the binding is read only
+/// as the first argument of `require.t(_, 2)`, its default specifier becomes
+/// a namespace specifier. Otherwise a namespace specifier joins it under a
+/// fresh name (`import p, * as p_namespace from "./p"`), and those arguments
+/// read that name. Every other use keeps the default import.
+pub(crate) fn run_commonjs_namespace_object_repair(
+    module: &mut Module,
+    module_facts: &ModuleFactsMap,
+    current_filename: Option<&str>,
+    unresolved_mark: Mark,
+    import_tags: &ImportTags,
+) {
+    let Some(current_filename) = current_filename else {
+        return;
+    };
+    if crate::rules::eval_utils::has_dynamic_scope_construct(module) {
+        return;
+    }
+    let mut counts = NamespaceObjectArgs {
+        unresolved_mark,
+        counts: HashMap::default(),
+    };
+    module.visit_with(&mut counts);
+    // Default imports with at least one `require.t(x, 2)`: whether every
+    // reference is such an argument.
+    let mut candidates: HashMap<BindingId, bool> = HashMap::default();
+    for item in &module.body {
+        let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
+            continue;
+        };
+        if import.type_only {
+            continue;
+        }
+        let Some(source) = import.src.value.as_str() else {
+            continue;
+        };
+        let stays_commonjs = module_facts
+            .get_from(Some(current_filename), source)
+            .is_some_and(|provider| {
+                ProviderInterface::of(provider).value == RequiredValue::CommonJs
+            });
+        if !stays_commonjs {
+            continue;
+        }
+        for specifier in &import.specifiers {
+            let ImportSpecifier::Default(default) = specifier else {
+                continue;
+            };
+            let binding = binding_id(&default.local);
+            if !import_tags.is_synthesized(&binding) {
+                continue;
+            }
+            let Some(&(refs, args)) = counts.counts.get(&binding) else {
+                continue;
+            };
+            if args > 0 {
+                candidates.insert(binding, refs == args);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut used_names = HashSet::default();
+    module.visit_with(&mut AllNames {
+        names: &mut used_names,
+    });
+    let mut renamed: HashMap<BindingId, Ident> = HashMap::default();
+    let mut rewritten = Vec::with_capacity(module.body.len() + candidates.len());
+    for item in std::mem::take(&mut module.body) {
+        let ModuleItem::ModuleDecl(ModuleDecl::Import(mut import)) = item else {
+            rewritten.push(item);
+            continue;
+        };
+        let Some((index, only_namespace)) =
+            import
+                .specifiers
+                .iter()
+                .enumerate()
+                .find_map(|(index, specifier)| match specifier {
+                    ImportSpecifier::Default(default) => candidates
+                        .get(&binding_id(&default.local))
+                        .map(|only| (index, *only)),
+                    _ => None,
+                })
+        else {
+            rewritten.push(ModuleItem::ModuleDecl(ModuleDecl::Import(import)));
+            continue;
+        };
+        if !only_namespace {
+            // `import p, * as ns from "./p"` is valid only with no named
+            // specifiers; a separate declaration holds the namespace.
+            let ImportSpecifier::Default(default) = &import.specifiers[index] else {
+                unreachable!("the selected import specifier is a default import")
+            };
+            let name =
+                fresh_name_from(&format!("{}_namespace", default.local.sym), &mut used_names);
+            let local = fresh_binding_ident(name, DUMMY_SP);
+            renamed.insert(binding_id(&default.local), local.clone());
+            let mut namespace_import = import.clone();
+            namespace_import.span = DUMMY_SP;
+            namespace_import.specifiers = vec![ImportSpecifier::Namespace(ImportStarAsSpecifier {
+                span: DUMMY_SP,
+                local,
+            })];
+            rewritten.push(ModuleItem::ModuleDecl(ModuleDecl::Import(import)));
+            rewritten.push(ModuleItem::ModuleDecl(ModuleDecl::Import(namespace_import)));
+            continue;
+        }
+        let ImportSpecifier::Default(default) = import.specifiers.remove(index) else {
+            unreachable!("the selected import specifier is a default import")
+        };
+        let namespace = ImportSpecifier::Namespace(ImportStarAsSpecifier {
+            span: DUMMY_SP,
+            local: default.local,
+        });
+        if import.specifiers.is_empty() {
+            import.specifiers.push(namespace);
+            rewritten.push(ModuleItem::ModuleDecl(ModuleDecl::Import(import)));
+        } else {
+            let mut namespace_import = import.clone();
+            namespace_import.span = DUMMY_SP;
+            namespace_import.specifiers = vec![namespace];
+            rewritten.push(ModuleItem::ModuleDecl(ModuleDecl::Import(namespace_import)));
+            rewritten.push(ModuleItem::ModuleDecl(ModuleDecl::Import(import)));
+        }
+    }
+    module.body = rewritten;
+    if !renamed.is_empty() {
+        module.visit_mut_with(&mut NamespaceObjectArgRewriter {
+            unresolved_mark,
+            renamed: &renamed,
+        });
+    }
+}
+
+/// `require.t(_, 2)` with the free `require`: webpack's namespace object of
+/// a CommonJS module.
+fn is_namespace_object_call(call: &CallExpr, unresolved_mark: Mark) -> bool {
+    let Callee::Expr(callee) = &call.callee else {
+        return false;
+    };
+    matches!(strip_parens(callee), Expr::Member(member)
+        if matches!(member.obj.as_ref(), Expr::Ident(id)
+            if is_unresolved_ident(id, "require", unresolved_mark))
+            && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "t"))
+        && matches!(call.args.as_slice(), [first, mode]
+            if first.spread.is_none()
+                && mode.spread.is_none()
+                && matches!(strip_parens(&mode.expr), Expr::Lit(Lit::Num(mode)) if mode.value == 2.0))
+}
+
+/// For each binding: its references, and how many of them are the first
+/// argument of a `require.t(_, 2)` call.
+struct NamespaceObjectArgs {
+    unresolved_mark: Mark,
+    counts: HashMap<BindingId, (usize, usize)>,
+}
+
+impl Visit for NamespaceObjectArgs {
+    fn visit_import_decl(&mut self, _: &swc_core::ecma::ast::ImportDecl) {}
+
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        if is_namespace_object_call(call, self.unresolved_mark) {
+            if let Expr::Ident(base) = strip_parens(&call.args[0].expr) {
+                self.counts.entry(binding_id(base)).or_default().1 += 1;
+            }
+        }
+        call.visit_children_with(self);
+    }
+
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.counts.entry(binding_id(ident)).or_default().0 += 1;
+    }
+
+    fn visit_member_prop(&mut self, prop: &MemberProp) {
+        if let MemberProp::Computed(computed) = prop {
+            computed.visit_with(self);
+        }
+    }
+
+    fn visit_prop_name(&mut self, prop: &swc_core::ecma::ast::PropName) {
+        if let swc_core::ecma::ast::PropName::Computed(computed) = prop {
+            computed.visit_with(self);
+        }
+    }
+}
+
+/// Every identifier name in the module, declared or referenced.
+struct AllNames<'a> {
+    names: &'a mut HashSet<Atom>,
+}
+
+impl Visit for AllNames<'_> {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.names.insert(ident.sym.clone());
+    }
+}
+
+/// Points the first argument of each `require.t(x, 2)` at the namespace
+/// import made for `x`.
+struct NamespaceObjectArgRewriter<'a> {
+    unresolved_mark: Mark,
+    renamed: &'a HashMap<BindingId, Ident>,
+}
+
+impl VisitMut for NamespaceObjectArgRewriter<'_> {
+    fn visit_mut_call_expr(&mut self, call: &mut CallExpr) {
+        call.visit_mut_children_with(self);
+        if !is_namespace_object_call(call, self.unresolved_mark) {
+            return;
+        }
+        let Expr::Ident(base) = strip_parens(&call.args[0].expr) else {
+            return;
+        };
+        if let Some(local) = self.renamed.get(&binding_id(base)) {
+            *call.args[0].expr = Expr::Ident(local.clone());
         }
     }
 }

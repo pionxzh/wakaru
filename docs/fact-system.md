@@ -466,7 +466,10 @@ The same list holds, with no names, each module that assigns the whole
 loop, `switch`, or `try`, a top-level conditional or logical expression
 statement, or a function body (`keeps_whole_value_commonjs`, read on the
 AST `UnEsm` sees; its doc comment lists the shapes left out). The plan also
-marks each one kept (`keeps_commonjs`), so every `UnEsm` run that reads the
+marks each one kept (`keeps_commonjs`), as it does each provider whose
+`require.t(x, 2)` namespace object a consumer still holds when `UnEsm`
+starts (`webpack_namespace_object_source_semantics` in
+rewrite-assumptions.md), so every `UnEsm` run that reads the
 plan, the late recoveries included, keeps it CommonJS even after a later
 pass moves the assignment out of its function. `require(p)` then returns
 its `module.exports`, which the default import holds, and every name is
@@ -735,8 +738,7 @@ Neither proof creates a default-object fact available to consumers.
   primitive (`default_object_tail_value` in rewrite-assumptions.md).
   It accepts static member reads, `Object.keys(namespace)`, and namespace values
   used as `Object.assign` sources, and a namespace passed on as a value
-  (`use(ns)`, webpack's `require.t(ns, 2)` namespace object): the default
-  import it replaces cannot link. Simple local aliases preserve that proof; an
+  (`use(ns)`): the default import it replaces cannot link. Simple local aliases preserve that proof; an
   exact, unconditional top-level replacement assignment ends an alias's
   namespace lifetime after its right-hand side is evaluated. Hoisted function
   declarations are always checked against the original lifetime regardless of
@@ -751,6 +753,12 @@ Neither proof creates a default-object fact available to consumers.
   has no facts; the `UnEsm` runner makes the same rewrite
   for relative sources from evidence in the importing module alone
   (`relative_require_esm_provider` in rewrite-assumptions.md).
+- **`run_commonjs_namespace_object_repair`** — gives webpack's namespace
+  object `require.t(x, 2)` of a provider that stays CommonJS a namespace
+  import of it: the default import `UnEsm` synthesized becomes one when the
+  binding is read only as that argument, and gains one beside it otherwise.
+  `UnWebpackInterop` then lowers the object to the namespace import
+  (`webpack_namespace_object_source_semantics` in rewrite-assumptions.md).
 - **`run_cross_module_lowered_dynamic_imports`** — restores a lowered
   `import()`, `Promise.resolve().then(() => _(require(x)))`, when `_` is
   imported from a module whose helper export fact proves it is the wildcard

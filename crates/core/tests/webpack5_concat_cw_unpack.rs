@@ -986,7 +986,162 @@ fn table_wrapper_merged_with_a_load_and_an_interop_namespace_splits() {
     let entry = module(&modules, "entry.js");
     assert!(!entry.contains(".cw"), "got:\n{entry}");
     assert_eq!(validate_output_modules(&modules), vec![]);
-    validated_modules(source);
+
+    // The namespace object holds `default`, the `exports` object: the
+    // provider stays CommonJS, whose namespace import holds it too.
+    let modules = validated_modules(source);
+    assert_namespace_import_of_commonjs(&modules, "module-338.js");
+}
+
+/// Asserts entry.js reads `provider` through a namespace import and no
+/// `require.t`, and `provider` stayed CommonJS.
+fn assert_namespace_import_of_commonjs(modules: &[(String, String)], provider: &str) {
+    let entry = module(modules, "entry.js");
+    let specifier = format!("\"./{provider}\";");
+    assert!(
+        entry
+            .lines()
+            .any(|line| line.starts_with("import * as ") && line.ends_with(&specifier))
+            && !entry.contains("require"),
+        "got:\n{entry}"
+    );
+    let shapes = module(modules, provider);
+    assert!(
+        shapes.contains("exports.size") && !shapes.contains("export "),
+        "got:\n{shapes}"
+    );
+}
+
+/// An unminified concatenated entry that loads table module `id` (a
+/// CommonJS provider) and builds its namespace object before the stub of
+/// the wrapped module `wrapped`.
+// shape: producer webpack@5.113.0 mode production, minimize false, target
+// node (runtime comments dropped)
+fn unminified_namespace_object(id: &str, wrapped: &str) -> String {
+    format!(
+        r#"(() => {{
+var __webpack_modules__ = ({{
+{id}
+(__unused_webpack_module, exports) {{
+exports.size = 3;
+exports.area = function () {{ return exports.size * 2; }};
+}}
+}});
+const __webpack_module_cache__ = {{}};
+function __webpack_require__(moduleId) {{
+	const cachedModule = __webpack_module_cache__[moduleId];
+	if (cachedModule !== undefined) {{
+		return cachedModule.exports;
+	}}
+	const module = __webpack_module_cache__[moduleId] = {{
+		exports: {{}}
+	}};
+	__webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+	return module.exports;
+}}
+__webpack_require__.cw = (body) => {{
+	var mod;
+	return () => {{
+		if (body) {{
+			var fn = body;
+			body = 0;
+			mod = {{ exports: {{}} }};
+			fn.call(mod.exports, mod, mod.exports);
+		}}
+		return mod.exports;
+	}};
+}};
+(() => {{
+	const getProto = Object.getPrototypeOf;
+	let leafPrototypes;
+	__webpack_require__.t = function(value, mode) {{
+		if(mode & 1) value = this(value);
+		if(mode & 8) return value;
+		if(typeof value === 'object' && value) {{
+			if((mode & 4) && value.__esModule) return value;
+			if((mode & 16) && typeof value.then === 'function') return value;
+		}}
+		const ns = Object.create(null);
+		__webpack_require__.r(ns);
+		const def = Object.create(null);
+		leafPrototypes = leafPrototypes || [null, getProto({{}}), getProto([]), getProto(getProto)];
+		for(var current = mode & 2 && value; (typeof current == 'object' || typeof current == 'function') && !~leafPrototypes.indexOf(current); current = getProto(current)) {{
+			Object.getOwnPropertyNames(current).forEach((key) => (def[key] = () => (value[key])));
+		}}
+		def['default'] = () => (value);
+		__webpack_require__.d(ns, def);
+		return ns;
+	}};
+}})();
+__webpack_require__.d = (exports, definition) => {{
+	for(var key in definition) {{
+		if(__webpack_require__.o(definition, key) && !__webpack_require__.o(exports, key)) {{
+			Object.defineProperty(exports, key, {{ enumerable: true, get: definition[key] }});
+		}}
+	}}
+}};
+__webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop));
+__webpack_require__.r = (exports) => {{
+	Object.defineProperties(exports, {{ [Symbol.toStringTag]: {{ value: 'Module' }}, __esModule: {{ value: true }} }});
+}};
+let __webpack_exports__ = {{}};
+(() => {{
+"use strict";
+
+// MODULE: {wrapped}
+var counter_namespaceFn = /*#__PURE__*/__webpack_require__.cw((module) => {{
+var calls = 0;
+module.exports = function makeLabel() {{ calls += 1; return "label:" + calls; }};
+}});
+
+// EXTERNAL MODULE: ./src/shapes
+var shapes = __webpack_require__({id});
+var shapes_namespaceObject = /*#__PURE__*/__webpack_require__.t(shapes, 2);
+;// {wrapped}
+counter_namespaceFn();
+
+;// ./src/main.mjs
+const keep = {{ make: (counter_namespaceFn()), ns: shapes_namespaceObject }};
+globalThis.result = [typeof shapes_namespaceObject, keep.make(), Object.keys(keep.ns).sort().join("|"), keep.ns.area()].join();
+}})();
+}})()
+;"#
+    )
+}
+
+#[test]
+fn table_stub_after_a_namespace_object_binds_its_module() {
+    // `R.t(x, 2)` runs no code of the bundle, so the stub after it still
+    // loads the wrapped module first, and entry.js can become ESM.
+    let source = unminified_namespace_object("338", "./src/counter.js");
+    let modules = raw_modules(&source);
+    assert_eq!(
+        filenames(&modules),
+        ["entry.js", "module-338.js", "src/counter.js"]
+    );
+    let entry = module(&modules, "entry.js");
+    assert!(
+        entry.contains("var counter_namespaceFn = require(\"./src/counter.js\")")
+            && entry.contains("make: counter_namespaceFn,"),
+        "got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+
+    let modules = validated_modules(&source);
+    assert_namespace_import_of_commonjs(&modules, "module-338.js");
+}
+
+#[test]
+fn table_namespace_object_of_a_provider_named_cjs() {
+    // shape: producer webpack@5.113.0 mode development, concatenateModules,
+    // target node (module ids are paths)
+    let source = unminified_namespace_object("\"./src/shapes.cjs\"", "./src/counter.cjs");
+    let modules = validated_modules(&source);
+    assert_eq!(
+        filenames(&modules),
+        ["entry.js", "src/counter.cjs", "src/shapes.cjs"]
+    );
+    assert_namespace_import_of_commonjs(&modules, "src/shapes.cjs");
 }
 
 #[test]

@@ -65,7 +65,8 @@ use crate::kept_require::run_kept_require_default_reads;
 use crate::namespace_decomposition::run_namespace_decomposition_with_tags;
 use crate::provider_helpers::ProviderHelpers;
 use crate::provider_namespace_repair::{
-    run_default_getter_repair, run_provider_namespace_repair, run_whole_value_wildcard_repair,
+    run_commonjs_namespace_object_repair, run_default_getter_repair, run_provider_namespace_repair,
+    run_whole_value_wildcard_repair,
 };
 use crate::require_edges::{
     declarator_require_calls, tag_declarator_imports, ImportTags, RequireEdges,
@@ -1460,6 +1461,13 @@ pub(super) fn unpack_multi_module_with_plan(
                 &mut module,
                 facts_ref,
                 Some(&unpacked.module.filename),
+            );
+            run_commonjs_namespace_object_repair(
+                &mut module,
+                facts_ref,
+                Some(&unpacked.module.filename),
+                unresolved_mark,
+                &import_tags,
             );
             run_cross_module_lowered_dynamic_imports(
                 &mut module,
@@ -3322,11 +3330,25 @@ exports.alpha = provider.alpha;
             .find(|module| module.filename == "consumer.js")
             .map(|module| module.code.as_str())
             .expect("expected consumer module");
+        // The namespace object holds `default`: the provider stays CommonJS,
+        // whose namespace holds it too. The member read keeps the default
+        // import, the live `module.exports`.
         assert!(
-            consumer.contains("import * as provider from \"./provider.js\";")
-                && consumer.contains("register(provider)")
+            consumer.contains("import * as provider_namespace from \"./provider.js\";")
+                && consumer.contains("register(provider_namespace)")
+                && consumer.contains("import provider from \"./provider.js\";")
                 && !consumer.contains("require.t"),
             "webpack's namespace object of a whole import is the namespace import:\n{consumer}"
+        );
+        let provider = output
+            .modules
+            .iter()
+            .find(|module| module.filename == "provider.js")
+            .map(|module| module.code.as_str())
+            .expect("expected provider module");
+        assert!(
+            provider.contains("exports.alpha = 1") && !provider.contains("export "),
+            "the provider stays CommonJS:\n{provider}"
         );
     }
 
