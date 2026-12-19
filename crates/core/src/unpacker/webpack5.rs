@@ -6,10 +6,10 @@ use swc_core::common::{
 };
 use swc_core::ecma::ast::{
     ArrayLit, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp, CallExpr,
-    Callee, Decl, ExportDecl, Expr, ExprStmt, FnExpr, Id, Ident, IdentName, ImportSpecifier,
-    KeyValueProp, Lit, MemberExpr, MemberProp, Module, ModuleDecl, ModuleExportName, ModuleItem,
-    ObjectLit, Pat, Prop, PropName, PropOrSpread, SeqExpr, SimpleAssignTarget, Stmt, Str,
-    UnaryExpr, UnaryOp, VarDecl, VarDeclarator,
+    Callee, Decl, ExportDecl, Expr, ExprStmt, FnExpr, ForHead, ForInStmt, Id, Ident, IdentName,
+    ImportSpecifier, KeyValueProp, Lit, MemberExpr, MemberProp, Module, ModuleDecl,
+    ModuleExportName, ModuleItem, ObjectLit, Pat, Prop, PropName, PropOrSpread, SeqExpr,
+    SimpleAssignTarget, Stmt, Str, UnaryExpr, UnaryOp, VarDecl, VarDeclKind, VarDeclarator,
 };
 use swc_core::ecma::codegen::Config;
 use swc_core::ecma::transforms::base::resolver;
@@ -3354,33 +3354,33 @@ fn extract_webpack5_inline_startup(
     // dropping its declaration) corrupts the entry.
     let (body_stmts, exports_sym) = match empty_object_anchor(&entry_region[0]) {
         Some((binding, var_decl)) => {
-            // The region with the empty-object declarator removed.
-            let mut without_anchor: Vec<Stmt> = Vec::new();
-            if var_decl.decls.len() > 1 {
-                let mut rest = var_decl.clone();
-                rest.decls.remove(0);
-                without_anchor.push(Stmt::Decl(swc_core::ecma::ast::Decl::Var(Box::new(rest))));
-            }
-            without_anchor.extend(entry_region[1..].iter().cloned());
+            let mut without_anchor = region_without_anchor(var_decl, &entry_region[1..]);
 
             let mut evidence = anchor_export_helper_evidence(&entry_region, &require_sym, &binding);
-            // A library build hands the exports object to its wrapper last:
-            // `return …, o` (UMD and other factory-returning types) or
-            // `module.exports = o` (commonjs2). That hand-off is plumbing, not
-            // entry code: entry.js's own exports are the library's.
+            // A library build hands the exports object to the CommonJS module
+            // or its wrapper last (see `strip_library_exports_handoff`). That
+            // hand-off is plumbing, not entry code: entry.js's own exports
+            // are the library's.
             if evidence.helper && evidence.other_uses {
-                if let Some(stripped) = strip_library_exports_handoff(&without_anchor, &binding) {
-                    let mut region = vec![entry_region[0].clone()];
-                    region.extend(stripped.iter().cloned());
+                if let Some(stripped) = strip_library_exports_handoff(&entry_region, &binding) {
                     let stripped_evidence =
-                        anchor_export_helper_evidence(&region, &require_sym, &binding);
+                        anchor_export_helper_evidence(&stripped, &require_sym, &binding);
                     if stripped_evidence.helper && !stripped_evidence.other_uses {
-                        without_anchor = stripped;
+                        without_anchor = region_without_anchor(var_decl, &stripped[1..]);
                         evidence = stripped_evidence;
                     }
                 }
             }
-            if evidence.helper && !evidence.other_uses {
+            // An entry that needs strict mode runs in a wrapper between the
+            // declaration and the hand-off; its helper calls are not in the
+            // startup scope, so the evidence above does not see them.
+            let wrapper_body =
+                (!evidence.helper && var_decl.decls.len() == 1 && entry_declaration.is_none())
+                    .then(|| library_entry_wrapper_body(&entry_region, &require_sym, &binding))
+                    .flatten();
+            if let Some(body) = wrapper_body {
+                (body, Some(binding))
+            } else if evidence.helper && !evidence.other_uses {
                 // Real exports anchor (`require.r(binding)` / `require.d(binding,
                 // ...)`): drop the declaration and rename the binding to
                 // `exports` so the export helpers are recovered.
@@ -3416,110 +3416,450 @@ fn extract_webpack5_inline_startup(
     })
 }
 
-/// `stmts` without a library build's final hand-off of the exports object
-/// `binding` to its wrapper: the value of a final `return` (`return o` or
-/// `return …, o`), or a final `module.exports = o` statement or sequence
-/// element, with `module` not bound in `stmts`. `None` when the last
-/// statement is no such hand-off.
-fn strip_library_exports_handoff(stmts: &[Stmt], binding: &Atom) -> Option<Vec<Stmt>> {
-    let is_anchor =
-        |expr: &Expr| matches!(strip_parens(expr), Expr::Ident(ident) if ident.sym == *binding);
-    let is_module_exports_write = |expr: &Expr| {
-        let Expr::Assign(assign) = strip_parens(expr) else {
-            return false;
-        };
-        let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &assign.left else {
-            return false;
-        };
-        assign.op == AssignOp::Assign
-            && is_anchor(&assign.right)
-            && matches!(&*member.obj, Expr::Ident(obj) if obj.sym == "module")
-            && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "exports")
+/// `region` (a startup region whose first statement declares the exports
+/// object `binding`) without a library build's final hand-off of that object
+/// to the CommonJS module, or `None` when it does not end in one. The region
+/// after the declaration is flattened first (see
+/// [`flatten_startup_statements`]); the hand-off is one of:
+///
+/// - `…, o;`, a UMD factory's `return …, o` after [`lower_final_return`];
+/// - `module.exports = o;` (`commonjs2`);
+/// - `const n = exports; for (var i in o) n[i] = o[i];` and the
+///   `__esModule` copy guarded by `o.__esModule` (`commonjs`);
+/// - `exports.k = o.k;` for each export, `for (var i in o)` copying the
+///   names not in that list, and `Object.defineProperty(exports,
+///   "__esModule", { value: true })` (`commonjs-static`).
+///
+/// `module` and `exports` must be free, and the alias and loop bindings must
+/// occur nowhere else, so dropping their statements loses nothing.
+fn strip_library_exports_handoff(region: &[Stmt], binding: &Atom) -> Option<Vec<Stmt>> {
+    let (anchor, rest) = region.split_first()?;
+    let mut stmts = vec![anchor.clone()];
+    stmts.extend(flatten_startup_statements(rest));
+    let (probe, unresolved_ctxt) = resolve_probe(&stmts)?;
+    let Some(Stmt::Decl(swc_core::ecma::ast::Decl::Var(var_decl))) = probe.first() else {
+        return None;
     };
-    // The hand-off as the last element of `expr`: `None` when it is not one,
-    // `Some(None)` when it is all of `expr`, `Some(Some(rest))` otherwise.
-    let without_handoff = |expr: &Expr, is_handoff: &dyn Fn(&Expr) -> bool| match strip_parens(expr)
-    {
-        Expr::Seq(seq) if seq.exprs.last().is_some_and(|last| is_handoff(last)) => {
-            let mut rest = seq.exprs[..seq.exprs.len() - 1].to_vec();
-            Some(Some(if rest.len() == 1 {
-                rest.pop().expect("one element left")
-            } else {
-                Box::new(Expr::Seq(SeqExpr {
-                    span: seq.span,
-                    exprs: rest,
-                }))
-            }))
-        }
-        expr if is_handoff(expr) => Some(None),
-        _ => None,
+    let Pat::Ident(anchor_ident) = &var_decl.decls.first()?.name else {
+        return None;
     };
-    let (last, init) = stmts.split_last()?;
-    let mut out = init.to_vec();
-    match last {
-        Stmt::Return(ret) => {
-            let rest = without_handoff(ret.arg.as_deref()?, &is_anchor)?;
-            out.push(Stmt::Return(swc_core::ecma::ast::ReturnStmt {
-                span: ret.span,
-                arg: rest,
-            }));
-        }
-        // A final `return` already lowered to a statement ends in the read of
-        // the declared anchor, which has no effect; commonjs2 assigns it.
-        Stmt::Expr(expr_stmt) => {
-            let is_handoff = |expr: &Expr| is_anchor(expr) || is_module_exports_write(expr);
-            if let Some(rest) = without_handoff(&expr_stmt.expr, &is_handoff)? {
-                out.push(Stmt::Expr(ExprStmt {
-                    span: expr_stmt.span,
-                    expr: rest,
-                }));
-            }
-        }
-        _ => return None,
-    }
-    if binds_name(stmts, "module") {
+    if anchor_ident.id.sym != *binding {
         return None;
     }
-    Some(out)
+    let handoff = LibraryHandoff {
+        anchor: anchor_ident.id.to_id(),
+        unresolved_ctxt,
+    };
+    let (len, locals) = handoff.match_tail(&probe[1..])?;
+    let keep = stmts.len() - len;
+    if !locals.is_empty() {
+        let ids: HashSet<Id> = locals.into_iter().collect();
+        let mut others = IdOccurrences {
+            ids: &ids,
+            counts: HashMap::default(),
+        };
+        probe[..keep].visit_with(&mut others);
+        if !others.counts.is_empty() {
+            return None;
+        }
+    }
+    stmts.truncate(keep);
+    Some(stmts)
 }
 
-/// Whether any declaration or parameter in `stmts`, at any depth, binds
-/// `name`.
-fn binds_name(stmts: &[Stmt], name: &str) -> bool {
-    struct Binder<'a> {
-        name: &'a str,
-        found: bool,
+/// `stmts` with each top-level comma sequence statement split into one
+/// statement per element, and a sequence in the head of a `for (var i in
+/// …)` moved before the loop except for its last element. Both evaluate the
+/// same expressions in the same order: the head of a `for…in` runs once,
+/// before the first iteration, and a `var` binding has no temporal dead zone.
+/// Terser merges a library's hand-off into such sequences (`(() => {…})(),
+/// module.exports = o`, `for (var n in (() => {…})(), exports.k = o.k, o)`).
+fn flatten_startup_statements(stmts: &[Stmt]) -> Vec<Stmt> {
+    let split = |expr: &Expr, out: &mut Vec<Stmt>| {
+        if let Expr::Seq(seq) = strip_parens(expr) {
+            out.extend(seq.exprs.iter().map(|expr| {
+                Stmt::Expr(ExprStmt {
+                    span: expr.span(),
+                    expr: expr.clone(),
+                })
+            }));
+        } else {
+            out.push(Stmt::Expr(ExprStmt {
+                span: expr.span(),
+                expr: Box::new(expr.clone()),
+            }));
+        }
+    };
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        match stmt {
+            Stmt::Expr(expr_stmt) if matches!(strip_parens(&expr_stmt.expr), Expr::Seq(_)) => {
+                split(&expr_stmt.expr, &mut out);
+            }
+            Stmt::ForIn(for_in)
+                if matches!(&for_in.left, ForHead::VarDecl(var) if var.kind == VarDeclKind::Var)
+                    && matches!(strip_parens(&for_in.right), Expr::Seq(_)) =>
+            {
+                let Expr::Seq(seq) = strip_parens(&for_in.right) else {
+                    unreachable!("matched a sequence");
+                };
+                let (last, init) = seq.exprs.split_last().expect("a sequence is never empty");
+                for expr in init {
+                    split(expr, &mut out);
+                }
+                out.push(Stmt::ForIn(ForInStmt {
+                    right: last.clone(),
+                    ..for_in.clone()
+                }));
+            }
+            _ => out.push(stmt.clone()),
+        }
     }
-    impl Visit for Binder<'_> {
-        fn visit_binding_ident(&mut self, ident: &swc_core::ecma::ast::BindingIdent) {
-            self.found |= ident.id.sym == self.name;
+    out
+}
+
+/// Matches a library build's hand-off of the exports object `anchor` on
+/// probe-resolved statements; see [`strip_library_exports_handoff`].
+struct LibraryHandoff {
+    anchor: Id,
+    unresolved_ctxt: SyntaxContext,
+}
+
+impl LibraryHandoff {
+    /// How many statements at the end of `stmts` are the hand-off, and the
+    /// local bindings (alias, loop variable) only those statements may use.
+    fn match_tail(&self, stmts: &[Stmt]) -> Option<(usize, Vec<Id>)> {
+        let exprs: Vec<Option<&Expr>> = stmts
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Expr(ExprStmt { expr, .. }) => Some(strip_parens(expr)),
+                _ => None,
+            })
+            .collect();
+        let last = *exprs.last()?;
+        // `…, o` and `module.exports = o`.
+        if let Some(expr) = last {
+            if self.is_anchor(expr)
+                || matches!(expr, Expr::Assign(assign) if assign.op == AssignOp::Assign
+                    && self.is_anchor(&assign.right)
+                    && self.is_free_member_target(&assign.left, "module", "exports"))
+            {
+                return Some((1, Vec::new()));
+            }
         }
-        fn visit_fn_decl(&mut self, decl: &swc_core::ecma::ast::FnDecl) {
-            self.found |= decl.ident.sym == self.name;
-            decl.visit_children_with(self);
+        let n = stmts.len();
+        // commonjs: alias, copy loop, guarded marker copy.
+        if n >= 3 {
+            if let Some(alias) = self.exports_alias(&stmts[n - 3]) {
+                if let Some(key) = self.copy_loop(&stmts[n - 2], Some(&alias)) {
+                    if self.guarded_marker_copy(&stmts[n - 1], &alias) {
+                        return Some((3, vec![alias, key]));
+                    }
+                }
+            }
         }
-        fn visit_class_decl(&mut self, decl: &swc_core::ecma::ast::ClassDecl) {
-            self.found |= decl.ident.sym == self.name;
-            decl.visit_children_with(self);
+        // commonjs-static: named copies, filtered copy loop, marker.
+        if n >= 2 && last.is_some_and(|expr| self.is_exports_marker(expr, None)) {
+            let loop_id = self.copy_loop(&stmts[n - 2], None)?;
+            let named = exprs[..n - 2]
+                .iter()
+                .rev()
+                .take_while(|expr| expr.is_some_and(|expr| self.is_named_copy(expr)))
+                .count();
+            return Some((named + 2, vec![loop_id]));
         }
-        fn visit_fn_expr(&mut self, expr: &swc_core::ecma::ast::FnExpr) {
-            self.found |= expr
-                .ident
-                .as_ref()
-                .is_some_and(|ident| ident.sym == self.name);
-            expr.visit_children_with(self);
-        }
-        fn visit_class_expr(&mut self, expr: &swc_core::ecma::ast::ClassExpr) {
-            self.found |= expr
-                .ident
-                .as_ref()
-                .is_some_and(|ident| ident.sym == self.name);
-            expr.visit_children_with(self);
-        }
+        None
     }
-    let mut binder = Binder { name, found: false };
-    stmts.visit_with(&mut binder);
-    binder.found
+
+    fn is_anchor(&self, expr: &Expr) -> bool {
+        matches!(strip_parens(expr), Expr::Ident(ident) if ident.to_id() == self.anchor)
+    }
+
+    fn is_free(&self, expr: &Expr, name: &str) -> bool {
+        matches!(strip_parens(expr), Expr::Ident(ident)
+            if ident.sym == name && ident.ctxt == self.unresolved_ctxt)
+    }
+
+    /// `<name>.<prop>` as an assignment target, with `name` free.
+    fn is_free_member_target(&self, target: &AssignTarget, name: &str, prop: &str) -> bool {
+        let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = target else {
+            return false;
+        };
+        self.is_free(&member.obj, name)
+            && matches!(&member.prop, MemberProp::Ident(ident) if ident.sym == prop)
+    }
+
+    /// `const n = exports;`: the alias binding.
+    fn exports_alias(&self, stmt: &Stmt) -> Option<Id> {
+        let Stmt::Decl(swc_core::ecma::ast::Decl::Var(var)) = stmt else {
+            return None;
+        };
+        let [declarator] = var.decls.as_slice() else {
+            return None;
+        };
+        let Pat::Ident(alias) = &declarator.name else {
+            return None;
+        };
+        self.is_free(declarator.init.as_deref()?, "exports")
+            .then(|| alias.id.to_id())
+    }
+
+    /// `for (var i in o) <copy>`: with `alias`, the copy is `alias[i] =
+    /// o[i]`; without, it is `exports[i] = o[i]` (`exports` free) under `if
+    /// ([…].indexOf(i) === -1)` or the minified `-1 === […].indexOf(i) &&
+    /// (…)`. The loop binding.
+    fn copy_loop(&self, stmt: &Stmt, alias: Option<&Id>) -> Option<Id> {
+        let Stmt::ForIn(for_in) = stmt else {
+            return None;
+        };
+        let ForHead::VarDecl(var) = &for_in.left else {
+            return None;
+        };
+        let [declarator] = var.decls.as_slice() else {
+            return None;
+        };
+        let (Pat::Ident(key), None) = (&declarator.name, &declarator.init) else {
+            return None;
+        };
+        if var.kind != VarDeclKind::Var || !self.is_anchor(&for_in.right) {
+            return None;
+        }
+        let key = key.id.to_id();
+        let copy = match alias {
+            Some(_) => single_expr(&for_in.body)?,
+            None => {
+                let (test, copy) = match single_stmt(&for_in.body) {
+                    Stmt::If(if_stmt) if if_stmt.alt.is_none() => {
+                        (&*if_stmt.test, single_expr(&if_stmt.cons)?)
+                    }
+                    stmt => match single_expr(stmt)? {
+                        Expr::Bin(BinExpr {
+                            op: BinaryOp::LogicalAnd,
+                            left,
+                            right,
+                            ..
+                        }) => (&**left, strip_parens(right)),
+                        _ => return None,
+                    },
+                };
+                if !is_not_listed(test, &key) {
+                    return None;
+                }
+                copy
+            }
+        };
+        let Expr::Assign(assign) = copy else {
+            return None;
+        };
+        let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left else {
+            return None;
+        };
+        let Expr::Member(source) = strip_parens(&assign.right) else {
+            return None;
+        };
+        let is_key = |prop: &MemberProp| {
+            matches!(prop, MemberProp::Computed(computed)
+                if matches!(strip_parens(&computed.expr), Expr::Ident(ident) if ident.to_id() == key))
+        };
+        let target_ok = match alias {
+            Some(alias) => {
+                matches!(strip_parens(&target.obj), Expr::Ident(ident) if ident.to_id() == *alias)
+            }
+            None => self.is_free(&target.obj, "exports"),
+        };
+        (assign.op == AssignOp::Assign
+            && target_ok
+            && is_key(&target.prop)
+            && self.is_anchor(&source.obj)
+            && is_key(&source.prop))
+        .then_some(key)
+    }
+
+    /// `if (o.__esModule) Object.defineProperty(n, "__esModule", { value:
+    /// true })` or `o.__esModule && Object.defineProperty(…)`.
+    fn guarded_marker_copy(&self, stmt: &Stmt, alias: &Id) -> bool {
+        let (test, marker) = match stmt {
+            Stmt::If(if_stmt) if if_stmt.alt.is_none() => {
+                (&*if_stmt.test, single_expr(&if_stmt.cons))
+            }
+            Stmt::Expr(ExprStmt { expr, .. }) => match strip_parens(expr) {
+                Expr::Bin(BinExpr {
+                    op: BinaryOp::LogicalAnd,
+                    left,
+                    right,
+                    ..
+                }) => (&**left, Some(strip_parens(right))),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let reads_marker = matches!(strip_parens(test), Expr::Member(member)
+            if self.is_anchor(&member.obj)
+                && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "__esModule"));
+        reads_marker && marker.is_some_and(|marker| self.is_exports_marker(marker, Some(alias)))
+    }
+
+    /// `Object.defineProperty(t, "__esModule", { value: true })` with `t`
+    /// the free `exports`, or `alias` when given; `true` may be minified to
+    /// `!0`.
+    fn is_exports_marker(&self, expr: &Expr, alias: Option<&Id>) -> bool {
+        let Expr::Call(call) = strip_parens(expr) else {
+            return false;
+        };
+        let Callee::Expr(callee) = &call.callee else {
+            return false;
+        };
+        let Expr::Member(callee) = strip_parens(callee) else {
+            return false;
+        };
+        if !self.is_free(&callee.obj, "Object")
+            || !matches!(&callee.prop, MemberProp::Ident(prop) if prop.sym == "defineProperty")
+        {
+            return false;
+        }
+        let [target, key, descriptor] = call.args.as_slice() else {
+            return false;
+        };
+        if target.spread.is_some() || key.spread.is_some() || descriptor.spread.is_some() {
+            return false;
+        }
+        let target_ok = match alias {
+            Some(alias) => {
+                matches!(strip_parens(&target.expr), Expr::Ident(ident) if ident.to_id() == *alias)
+            }
+            None => self.is_free(&target.expr, "exports"),
+        };
+        let key_ok = matches!(strip_parens(&key.expr), Expr::Lit(Lit::Str(key))
+            if key.value == "__esModule");
+        let Expr::Object(descriptor) = strip_parens(&descriptor.expr) else {
+            return false;
+        };
+        let value_ok = match descriptor.props.as_slice() {
+            [PropOrSpread::Prop(prop)] => matches!(&**prop, Prop::KeyValue(KeyValueProp {
+                key: PropName::Ident(key),
+                value,
+            }) if key.sym == "value" && is_true_literal(value)),
+            _ => false,
+        };
+        target_ok && key_ok && value_ok
+    }
+
+    /// `exports.k = o.k` (or `exports["k"] = o["k"]`), with `exports` free.
+    fn is_named_copy(&self, expr: &Expr) -> bool {
+        let Expr::Assign(assign) = expr else {
+            return false;
+        };
+        let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left else {
+            return false;
+        };
+        let Expr::Member(source) = strip_parens(&assign.right) else {
+            return false;
+        };
+        let name = |prop: &MemberProp| match prop {
+            MemberProp::Ident(ident) => Some(ident.sym.clone()),
+            MemberProp::Computed(computed) => match strip_parens(&computed.expr) {
+                Expr::Lit(Lit::Str(name)) => name.value.as_atom().cloned(),
+                _ => None,
+            },
+            MemberProp::PrivateName(_) => None,
+        };
+        assign.op == AssignOp::Assign
+            && self.is_free(&target.obj, "exports")
+            && self.is_anchor(&source.obj)
+            && name(&target.prop).is_some_and(|key| name(&source.prop) == Some(key))
+    }
+}
+
+/// `stmt`, or the only statement of the block `stmt` is.
+fn single_stmt(stmt: &Stmt) -> &Stmt {
+    match stmt {
+        Stmt::Block(block) => match block.stmts.as_slice() {
+            [stmt] => single_stmt(stmt),
+            _ => stmt,
+        },
+        _ => stmt,
+    }
+}
+
+/// The expression of `stmt` when it is an expression statement, alone or as
+/// the only statement of a block.
+fn single_expr(stmt: &Stmt) -> Option<&Expr> {
+    match single_stmt(stmt) {
+        Stmt::Expr(ExprStmt { expr, .. }) => Some(strip_parens(expr)),
+        _ => None,
+    }
+}
+
+/// `[…].indexOf(key) === -1` (either operand order, `==` too) over an array
+/// of string literals.
+fn is_not_listed(test: &Expr, key: &Id) -> bool {
+    let Expr::Bin(bin) = strip_parens(test) else {
+        return false;
+    };
+    if !matches!(bin.op, BinaryOp::EqEqEq | BinaryOp::EqEq) {
+        return false;
+    }
+    let is_minus_one = |expr: &Expr| {
+        matches!(strip_parens(expr), Expr::Unary(UnaryExpr { op: UnaryOp::Minus, arg, .. })
+            if matches!(strip_parens(arg), Expr::Lit(Lit::Num(num)) if num.value == 1.0))
+    };
+    let is_lookup = |expr: &Expr| {
+        let Expr::Call(call) = strip_parens(expr) else {
+            return false;
+        };
+        let Callee::Expr(callee) = &call.callee else {
+            return false;
+        };
+        let Expr::Member(member) = strip_parens(callee) else {
+            return false;
+        };
+        let Expr::Array(ArrayLit { elems, .. }) = strip_parens(&member.obj) else {
+            return false;
+        };
+        elems.iter().all(|elem| {
+            matches!(elem, Some(elem) if elem.spread.is_none()
+                && matches!(strip_parens(&elem.expr), Expr::Lit(Lit::Str(_))))
+        }) && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "indexOf")
+            && matches!(call.args.as_slice(), [arg] if arg.spread.is_none()
+                && matches!(strip_parens(&arg.expr), Expr::Ident(ident) if ident.to_id() == *key))
+    };
+    (is_minus_one(&bin.left) && is_lookup(&bin.right))
+        || (is_lookup(&bin.left) && is_minus_one(&bin.right))
+}
+
+/// `true`, or Terser's `!0`.
+fn is_true_literal(expr: &Expr) -> bool {
+    match strip_parens(expr) {
+        Expr::Lit(Lit::Bool(value)) => value.value,
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Bang,
+            arg,
+            ..
+        }) => matches!(strip_parens(arg), Expr::Lit(Lit::Num(num)) if num.value == 0.0),
+        _ => false,
+    }
+}
+
+/// The body of a library build's strict-mode entry wrapper: the startup
+/// region `region` (its first statement declaring the exports object
+/// `binding` alone) is the wrapper `(() => { "use strict"; … })()` and a
+/// hand-off ([`strip_library_exports_handoff`]), and the wrapper's body
+/// passes the object to webpack's export helpers and uses it nowhere else.
+/// Unwrapped, that body is the entry module and the object its `exports`.
+fn library_entry_wrapper_body(
+    region: &[Stmt],
+    require_sym: &Atom,
+    binding: &Atom,
+) -> Option<Vec<Stmt>> {
+    let stripped = strip_library_exports_handoff(region, binding)?;
+    let [anchor, wrapper] = stripped.as_slice() else {
+        return None;
+    };
+    let body = extract_iife_stmt_body(wrapper)?;
+    let mut unwrapped = vec![anchor.clone()];
+    unwrapped.extend(body.stmts.iter().cloned());
+    let evidence = anchor_export_helper_evidence(&unwrapped, require_sym, binding);
+    (evidence.helper && !evidence.other_uses).then(|| body.stmts.clone())
 }
 
 /// Recover the complete startup region before choosing whether a trailing
@@ -3815,6 +4155,19 @@ fn returned_value_has_effect(expr: &Expr) -> bool {
         strip_parens(expr),
         Expr::Call(_) | Expr::New(_) | Expr::Assign(_) | Expr::Await(_) | Expr::Seq(_)
     )
+}
+
+/// `rest`, the startup region after the anchor declaration `var_decl`, led
+/// by that declaration's other declarators (`var o = {}, e = r(9)`).
+fn region_without_anchor(var_decl: &VarDecl, rest: &[Stmt]) -> Vec<Stmt> {
+    let mut stmts = Vec::with_capacity(rest.len() + 1);
+    if var_decl.decls.len() > 1 {
+        let mut others = var_decl.clone();
+        others.decls.remove(0);
+        stmts.push(Stmt::Decl(swc_core::ecma::ast::Decl::Var(Box::new(others))));
+    }
+    stmts.extend(rest.iter().cloned());
+    stmts
 }
 
 /// If `stmt` begins with an empty-object declarator (`var x = {}` — webpack's

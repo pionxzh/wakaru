@@ -425,12 +425,27 @@ the whole startup region, optionally preceded by a standalone unused empty-objec
 anchor or a canonical `__webpack_exports__ = {}` anchor used exclusively by
 webpack export helpers. A live anchor passed to application code or captured by
 a closure retains its declaration and wrapper, even with the canonical name.
-A library build's final hand-off of the anchor to its wrapper does not count
-as such a use: `return …, o` in a UMD factory (also after the return is
-lowered to `…, o;`) and `module.exports = o` in `commonjs2` output are
-dropped, and the anchor becomes the entry's own `exports`, since the
-library's exports are the entry module's. The anchor stays a local when any
-other code reads it, or when a binding named `module` exists. Entry declarations and side effects before
+A library build's final hand-off of the anchor does not count as such a use,
+and is dropped: `return …, o` in a UMD factory (also after the return is
+lowered to `…, o;`), `module.exports = o` in `commonjs2` output, the copy
+into `exports` through an alias with the guarded `__esModule` copy in
+`commonjs` output, and the named copies, filtered copy loop, and
+`__esModule` definition in `commonjs-static` output. Terser merges these
+into comma sequences and into the head of the copy loop
+(`for (var n in (() => {…})(), exports.k = o.k, o)`); those are split into
+statements first. The anchor then becomes the entry's own `exports`, since
+the library's exports are the entry module's. This holds whether the entry
+code follows the anchor directly or sits in the strict-mode wrapper webpack
+places between the anchor and the hand-off
+(`let o = {}; (() => { "use strict"; r.r(o); r.d(o, {…}); … })(); module.exports = o`),
+whatever the anchor's name; the wrapper is unwrapped as above. The anchor
+stays a local when any other code reads it, when the hand-off's `module` or
+`exports` is a binding of the startup, or when the hand-off's alias or loop
+variable is used anywhere else. `entry.js` is then an ES module, so
+`require()` of it returns its namespace: the same export names, as live
+bindings rather than the copies `commonjs` and `commonjs-static` make, and
+with no `__esModule` property unless it has a default export (the bundle's
+library sets that property). Entry declarations and side effects before
 an authored trailing call remain in `entry.js`, including entry expressions
 merged into the last runtime sequence. Terser can also merge the wrapper itself
 into that sequence (`r.d = ..., r.o = ..., (() => { ... })()`); the wrapper at

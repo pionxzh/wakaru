@@ -1167,6 +1167,146 @@ fn library_exports_object_read_before_the_hand_off_stays_a_local() {
     );
 }
 
+/// A library whose ES module entry needs strict mode: webpack runs the entry
+/// in `(() => { "use strict"; … })()` between the exports object and the
+/// hand-off. `startup` follows the runtime of [`esm_library_bootstrap`].
+fn strict_entry_library(startup: &str) -> String {
+    format!("(()=>{{{}}})();", esm_library_bootstrap(startup))
+}
+
+/// Asserts that `pairs` has an ES module entry exporting `names`, with no
+/// export helper, hand-off, or entry wrapper left.
+fn assert_library_entry_exports(pairs: &[(String, String)], names: &[&str]) {
+    let entry = entry_of(pairs);
+    for name in names {
+        assert!(
+            entry.contains(&format!("export const {name}"))
+                || entry.contains(&format!("export function {name}"))
+                || entry.contains(&format!("export {{ {name} }}")),
+            "`{name}` should be an export of entry.js, got:\n{entry}"
+        );
+    }
+    assert!(
+        !entry.contains("require.")
+            && !entry.contains("module.exports")
+            && !entry.contains("exports.")
+            && !entry.contains("__esModule")
+            && !entry.contains("use strict"),
+        "the hand-off and the wrapper should be gone, got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(pairs), vec![]);
+}
+
+#[test]
+fn library_entry_wrapper_with_a_commonjs2_hand_off_becomes_the_entry() {
+    // shape: producer webpack@5.113.0 mode=production target=node
+    // output.library commonjs2 (Terser), ES module entry.
+    let source = strict_entry_library(
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{kind:()=>s,run:()=>n});var e=t(240);function n(){return e.q("run")}const s="shapes";globalThis.result=[n(),s].join()})(),module.exports=o"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    assert_library_entry_exports(&pairs, &["run", "kind"]);
+}
+
+#[test]
+fn library_entry_wrapper_with_a_commonjs_hand_off_becomes_the_entry() {
+    // The copy loop's `s` is not the wrapper's `const s`.
+    // shape: producer webpack@5.113.0 mode=production target=node
+    // output.library commonjs (Terser), ES module entry.
+    let source = strict_entry_library(
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{kind:()=>s,run:()=>n});var e=t(240);function n(){return e.q("run")}const s="shapes";globalThis.result=[n(),s].join()})();const n=exports;for(var s in o)n[s]=o[s];o.__esModule&&Object.defineProperty(n,"__esModule",{value:!0})"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    assert_library_entry_exports(&pairs, &["run", "kind"]);
+}
+
+#[test]
+fn library_entry_wrapper_with_a_commonjs_static_hand_off_becomes_the_entry() {
+    // Terser moves the wrapper and the named copies into the loop's head.
+    // shape: producer webpack@5.113.0 mode=production target=node
+    // output.library commonjs-static (Terser), ES module entry.
+    let source = strict_entry_library(
+        r#"let o={};for(var n in(()=>{"use strict";t.r(o),t.d(o,{kind:()=>s,run:()=>n});var e=t(240);function n(){return e.q("run")}const s="shapes";globalThis.result=[n(),s].join()})(),exports.kind=o.kind,exports.run=o.run,o)-1===["kind","run"].indexOf(n)&&(exports[n]=o[n]);Object.defineProperty(exports,"__esModule",{value:!0})"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    assert_library_entry_exports(&pairs, &["run", "kind"]);
+}
+
+#[test]
+fn unminified_library_entry_wrapper_hand_offs_become_the_entry() {
+    // A nested `module` parameter is not the `module` the hand-off writes.
+    // shape: producer webpack@5.113.0 mode=production target=node
+    // optimization.minimize=false, output.library commonjs2 / commonjs /
+    // commonjs-static, ES module entry.
+    let hand_offs = [
+        "module.exports = __webpack_exports__;",
+        r#"const __webpack_export_target__ = exports;
+for(var __webpack_i__ in __webpack_exports__) __webpack_export_target__[__webpack_i__] = __webpack_exports__[__webpack_i__];
+if(__webpack_exports__.__esModule) Object.defineProperty(__webpack_export_target__, "__esModule", { value: true });"#,
+        r#"exports.kind = __webpack_exports__.kind;
+exports.run = __webpack_exports__.run;
+for(var __webpack_i__ in __webpack_exports__) {
+  if (["kind","run"].indexOf(__webpack_i__) === -1) {
+    exports[__webpack_i__] = __webpack_exports__[__webpack_i__];
+  }
+}
+Object.defineProperty(exports, "__esModule", { value: true });"#,
+    ];
+    for hand_off in hand_offs {
+        let source = strict_entry_library(&format!(
+            r#"let __webpack_exports__ = {{}};
+(() => {{
+"use strict";
+t.r(__webpack_exports__);
+t.d(__webpack_exports__, {{ kind: () => kind, run: () => run }});
+var shapes = t(240);
+function counter(module) {{ return module.id; }}
+function run() {{ return shapes.q(counter({{ id: "run" }})); }}
+const kind = "shapes";
+globalThis.result = [run(), kind].join();
+}})();
+{hand_off}"#
+        ));
+        let pairs = expect_unpack(&source, "bundle.js");
+        assert_library_entry_exports(&pairs, &["run", "kind"]);
+    }
+}
+
+#[test]
+fn inline_library_entry_with_a_commonjs_or_commonjs_static_hand_off_becomes_the_entry() {
+    // shape: producer webpack@5.113.0 mode=production target=node
+    // concatenateModules=false, output.library commonjs / commonjs-static
+    // (Terser), ES module entry over ES module providers only.
+    for startup in [
+        r#"let o={};t.r(o),t.d(o,{kind:()=>s,run:()=>l});var n=t(240);function l(){return n.q("run")}const s="shapes";globalThis.result=[l(),s].join();const i=exports;for(var a in o)i[a]=o[a];o.__esModule&&Object.defineProperty(i,"__esModule",{value:!0})"#,
+        r#"let o={};t.r(o),t.d(o,{kind:()=>s,run:()=>i});var n=t(240);function i(){return n.q("run")}const s="shapes";for(var u in globalThis.result=[i(),s].join(),exports.kind=o.kind,exports.run=o.run,o)-1===["kind","run"].indexOf(u)&&(exports[u]=o[u]);Object.defineProperty(exports,"__esModule",{value:!0})"#,
+    ] {
+        let source = format!(
+            "(()=>{{\"use strict\";{}}})();",
+            esm_library_bootstrap(startup)
+        );
+        let pairs = expect_unpack(&source, "bundle.js");
+        assert_library_entry_exports(&pairs, &["run", "kind"]);
+    }
+}
+
+#[test]
+fn library_entry_wrapper_reading_its_exports_object_keeps_it_a_local() {
+    // shape: hypothetical (the entry also stores its exports object; the
+    // commonjs alias is read after the hand-off).
+    for startup in [
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{kind:()=>s});const s="shapes";globalThis.keep=o,t(240)})(),module.exports=o"#,
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{kind:()=>s});const s="shapes";t(240)})();const n=exports;for(var s in o)n[s]=o[s];o.__esModule&&Object.defineProperty(n,"__esModule",{value:!0});globalThis.keep=n"#,
+    ] {
+        let pairs = expect_unpack(&strict_entry_library(startup), "bundle.js");
+        let entry = entry_of(&pairs);
+        assert!(
+            entry.contains("let o = {}") && entry.contains("globalThis.keep"),
+            "an exports object or alias read elsewhere stays an entry local, got:\n{entry}"
+        );
+    }
+}
+
 #[test]
 fn directly_invoked_require_as_an_interop_argument_becomes_the_entry_require() {
     // Terser inlines the require into its only call, the argument of
