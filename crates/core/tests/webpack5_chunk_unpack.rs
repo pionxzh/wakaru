@@ -888,7 +888,7 @@ fn banner_statement_before_the_push_goes_to_the_prelude() {
     );
     assert!(
         !prelude.contains("webpackChunk_app") && !prelude.contains("use strict"),
-        "the push and the directive are not prelude code, got:\n{prelude}"
+        "the push is not prelude code, and the string after the banner is no directive, got:\n{prelude}"
     );
     assert_prelude_required_by_every_module(&pairs);
     assert!(
@@ -1004,7 +1004,7 @@ fn chunk_module_reading_a_prelude_declaration_imports_it() {
     );
     assert!(
         !prelude.contains("webpackChunk_app") && !prelude.contains("use strict"),
-        "the push and the directive are not prelude code, got:\n{prelude}"
+        "the push is not prelude code, and the string after the banner is no directive, got:\n{prelude}"
     );
     // The helper's call around the getter is the getter itself, so the
     // export is recovered.
@@ -1201,9 +1201,27 @@ fn code_after_the_push_in_the_sequence_goes_to_the_prelude() {
             && prelude.contains("self.loaded.chunk = 1;"),
         "the footer must be kept in the prelude, got:\n{prelude}"
     );
+    // The chunk file ran the footer in strict mode; the prelude keeps it so.
     assert!(
-        !prelude.contains("use strict"),
-        "the directive is not prelude code, got:\n{prelude}"
+        prelude.starts_with("\"use strict\";\n") && prelude.matches("use strict").count() == 1,
+        "the prelude must run strict like the chunk file, got:\n{prelude}"
+    );
+    assert_prelude_required_by_every_module(&pairs);
+}
+
+#[test]
+fn prelude_of_a_sloppy_chunk_gets_no_directive() {
+    // Without a directive at the top of the chunk file, the footer ran
+    // sloppy, and the prelude stays a sloppy script. shape: hypothetical
+    // (the footer of `code_after_the_push_in_the_sequence_goes_to_the_prelude`
+    // in a chunk without "use strict").
+    let source = format!(r#"{CHUNK_PUSH},self.loaded=self.loaded||{{}},self.loaded.chunk=1;"#);
+
+    let pairs = expect_unpack(&source, "204.js");
+    let prelude = file(&pairs, "prelude-204.js");
+    assert!(
+        prelude.contains("self.loaded.chunk = 1;") && !prelude.contains("use strict"),
+        "a sloppy chunk's prelude must stay sloppy, got:\n{prelude}"
     );
     assert_prelude_required_by_every_module(&pairs);
 }

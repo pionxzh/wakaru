@@ -892,6 +892,7 @@ pub(super) fn detect_chunk_from_module_prepared(
                 &prelude_items,
                 &filename,
                 names.as_ref(),
+                strict,
                 &mut all_modules,
                 &mut all_prepared,
                 &cm,

@@ -30,7 +30,8 @@ use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
 use crate::rules::un_esbuild_keep_names::is_name_descriptor;
 use crate::unpacker::chunk_prelude::declares_top_level;
 use crate::unpacker::{
-    emit_module_with_source_map, resolve_prepared_module, spans_byte_ranges, UnpackedModule,
+    emit_module_with_source_map, module_runs_strict, resolve_prepared_module, spans_byte_ranges,
+    use_strict_directive, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 
@@ -294,6 +295,9 @@ impl SurroundingCode {
             &items,
             prelude.exported(),
             PRELUDE_FILENAME,
+            // The code before the bundle statement carries the file's own
+            // directive prologue.
+            false,
             cm,
         )?);
         Some(true)
@@ -601,14 +605,20 @@ impl PreludeNames {
 }
 
 /// The prelude file `filename`: `items` in source order, then an export of
-/// `exported` when there is any.
+/// `exported` when there is any. With `strict` (the items ran in strict
+/// code whose directive they do not carry), a script prelude starts with
+/// `"use strict"`.
 pub(super) fn prelude_module(
     items: &[&ModuleItem],
     exported: Vec<Atom>,
     filename: &str,
+    strict: bool,
     cm: &Lrc<SourceMap>,
 ) -> Option<UnpackedModule> {
     let mut body: Vec<ModuleItem> = items.iter().map(|item| (*item).clone()).collect();
+    if strict && !module_runs_strict(&body) {
+        body.insert(0, ModuleItem::Stmt(use_strict_directive()));
+    }
     if !exported.is_empty() {
         body.push(ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(
             NamedExport {

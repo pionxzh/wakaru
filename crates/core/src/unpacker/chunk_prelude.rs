@@ -45,7 +45,9 @@ pub(super) fn prelude_filename(chunk_id: Option<usize>) -> String {
 /// each prepared chunk module a side-effect `require` of it. With `names`,
 /// a module that reads a name the prelude declares gets
 /// `var { name } = require(...)` instead, and the prelude exports the name
-/// (see [`PreludeNames`]). Returns `None` when no module can carry the
+/// (see [`PreludeNames`]). `strict` says the chunk file ran `items` in
+/// strict mode; its directive is not prelude code, so the prelude gets its
+/// own. Returns `None` when no module can carry the
 /// `require` (every factory is opaque or empty, or declares its own
 /// top-level `require`), a read cannot be bound, or the name is taken: the
 /// code would then run from no output file, or a module would read an
@@ -54,6 +56,7 @@ pub(super) fn attach(
     items: &[&ModuleItem],
     filename: &str,
     names: Option<&PreludeNames>,
+    strict: bool,
     modules: &mut Vec<UnpackedModule>,
     prepared: &mut Vec<Option<PreparedModuleAst>>,
     cm: &Lrc<SourceMap>,
@@ -100,7 +103,7 @@ pub(super) fn attach(
     }
 
     let exported = names.map(PreludeNames::exported).unwrap_or_default();
-    let prelude = prelude_module(items, exported, filename, cm)?;
+    let prelude = prelude_module(items, exported, filename, strict, cm)?;
     modules.push(prelude);
     prepared.push(None);
     Some(())
