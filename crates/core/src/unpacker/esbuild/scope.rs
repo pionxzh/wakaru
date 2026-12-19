@@ -2145,7 +2145,7 @@ fn emit_scope_modules(
             }
             module_items.push(make_named_import_stmt_with_aliases(
                 &names,
-                &metas[source_mi].filename,
+                &relative_import_path(&meta.filename, &metas[source_mi].filename),
             ));
         }
         reserved_import_atoms.extend(imported_atoms.iter().cloned());

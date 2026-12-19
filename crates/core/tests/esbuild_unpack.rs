@@ -7489,6 +7489,72 @@ fn entry_imports_a_namespace_its_initializer_file_owns() {
     assert!(!entry.contains("const n ="), "{entry}");
 }
 
+/// esbuild@0.25 `--bundle --format=esm` of `main.js`, which loads `late.js`
+/// with `await import()` in `run`. `late.js` lists the keys of `import * as
+/// ns from "./reexp.js"` and calls `ns.more()`; `reexp.js` exports the
+/// function `more` and `const extra = "extra"`.
+const LAZY_MODULE_UNDER_A_SOURCE_PATH_READS_A_SCOPE_NAMESPACE: &str = r#"var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+
+// src/v13/reexp.js
+var reexp_exports = {};
+__export(reexp_exports, {
+  extra: () => extra,
+  more: () => more
+});
+function more() {
+  return "+";
+}
+var extra;
+var init_reexp = __esm({
+  "src/v13/reexp.js"() {
+    extra = "extra";
+  }
+});
+
+// src/v13/late.js
+var late_exports = {};
+__export(late_exports, {
+  get: () => get
+});
+function get() {
+  return Object.keys(reexp_exports).join() + more();
+}
+var init_late = __esm({
+  "src/v13/late.js"() {
+    init_reexp();
+  }
+});
+
+// src/v13/main.js
+async function run() {
+  const a = await Promise.resolve().then(() => (init_late(), late_exports));
+  return "m|" + a.get();
+}
+export {
+  run
+};"#;
+
+#[test]
+fn lazy_module_under_a_source_path_imports_a_scope_module_relatively() {
+    // `late.js` is emitted at its source path and `reexp_exports.js` at the
+    // output root, so the import climbs out of `src/v13/`.
+    let pairs = expect_unpack(
+        LAZY_MODULE_UNDER_A_SOURCE_PATH_READS_A_SCOPE_NAMESPACE,
+        "bundle.js",
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let late = module_code(&pairs, "src/v13/late.js");
+    assert!(late.contains("from \"../../reexp_exports.js\""), "{late}");
+}
+
 /// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
 /// from "./dep.cjs"; export function run() { return String(dep.sloppy) }`),
 /// where `dep.cjs` reads its own strictness (`(function () { return this
