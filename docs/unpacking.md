@@ -339,6 +339,18 @@ attempted in order — first match wins:
    entry could wait for the `import()` while the module waits for the entry,
    so the module adopts the declaration as before, and the import of it it
    cannot export gets the link warning.
+   A module that is only its `__esm` initializer at the top level (its
+   namespace `var ns = {}; __export(ns, { … })`, the `var x;` state the
+   initializer assigns, and the initializer) forms no scope module, so its
+   namespace object, when something reads it, is restored into the entry.
+   When the initializer's own
+   body uses the object, as `__reExport(ns, __toESM(require_x()))` for
+   `export * from` a CommonJS module does, the initializer's file declares
+   it with its getters and exports it instead, and every reader imports it
+   from there: the initializer copies the CommonJS names into the same
+   object the readers see. The re-export stays a `__reExport` call, not
+   `export * from`, because the CommonJS target is emitted exporting its
+   `require_x()` initializer rather than its names.
    In `--format=cjs` output (producer `esbuild@0.28 --bundle --format=cjs
    --platform=node`, minified or not), the entry module ends with `module.exports =
    __toCommonJS(entry_exports)`. That namespace is the entry's own exports,

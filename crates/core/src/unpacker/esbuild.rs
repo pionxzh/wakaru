@@ -365,7 +365,7 @@ fn detect_from_prepared_factories(
         .chain(factory_syms.iter())
         .cloned()
         .collect();
-    let index = TopLevelIndex {
+    let mut index = TopLevelIndex {
         decl_binding_by_atom: atom_binding_map_from_keys(&decl_indices),
         decl_references: collect_top_level_decl_references(
             &analysis_module.body,
@@ -610,6 +610,7 @@ fn detect_from_prepared_factories(
         module_mentioned_atoms,
         scope_claimed_factory_bindings,
         entry_link_export_names,
+        initializer_namespaces,
     } = {
         let span = tracing::info_span!("esbuild: extract scope-hoisted modules");
         let _enter = span.enter();
@@ -634,6 +635,25 @@ fn detect_from_prepared_factories(
     // writer goes, then emit. Emission never changes ownership.
     let mut ownership = FactoryOwnership::new(binding_to_filename);
     ownership.entry_link_export_names = entry_link_export_names;
+    // An initializer's file owns its module's namespace declaration like any
+    // support declaration; the declaration's references include the
+    // getters' bindings, so the file imports what they read.
+    for (namespace, owned) in initializer_namespaces {
+        ownership.own(namespace.clone(), &owned.filename);
+        index
+            .decl_references
+            .entry(namespace.clone())
+            .or_default()
+            .extend(
+                owned
+                    .export_entries
+                    .iter()
+                    .map(|(_, binding)| binding.clone()),
+            );
+        ownership
+            .namespace_getters
+            .insert(namespace, owned.export_entries);
+    }
     let remaining_entry_spans: HashSet<(u32, u32)> = remaining_entry
         .iter()
         .map(|item| (item.span().lo.0, item.span().hi.0))

@@ -7413,6 +7413,82 @@ fn helper_a_lazy_module_shares_under_top_level_await_is_not_linked_to_the_entry(
     );
 }
 
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js`, which
+/// imports the CommonJS `dep2_c.js` (`module.exports = function (x) { … }`)
+/// and loads `late.js` and `other.js` with `await import()` in `run`.
+/// `late.js` reads `ns.label`, `ns.count`, and `ns.extra` of `import * as
+/// ns from "./reexp.js"`; `reexp.js` is `export * from "./dep_c.js"; export
+/// const extra = "extra"`, where the CommonJS `dep_c.js` sets
+/// `exports.label` and `exports.count`. `other.js` imports `dep_c.js` too.
+const COMMONJS_REEXPORTED_BY_AN_INITIALIZER: &str = r#"var A=Object.create;var u=Object.defineProperty;var B=Object.getOwnPropertyDescriptor;var C=Object.getOwnPropertyNames;var D=Object.getPrototypeOf,E=Object.prototype.hasOwnProperty;var c=(r,t)=>()=>(r&&(t=r(r=0)),t);var b=(r,t)=>()=>(t||r((t={exports:{}}).exports,t),t.exports),f=(r,t)=>{for(var o in t)u(r,o,{get:t[o],enumerable:!0})},i=(r,t,o,l)=>{if(t&&typeof t=="object"||typeof t=="function")for(let e of C(t))!E.call(r,e)&&e!==o&&u(r,e,{get:()=>t[e],enumerable:!(l=B(t,e))||l.enumerable});return r},m=(r,t,o)=>(i(r,t,"default"),o&&i(o,t,"default")),a=(r,t,o)=>(o=r!=null?A(D(r)):{},i(t||!r||!r.__esModule?u(o,"default",{value:r,enumerable:!0}):o,r));var p=b((I,h)=>{h.exports=function(t){return"<"+t+">"}});var x=b(s=>{s.label="dep";s.count=2});var n={};f(n,{extra:()=>g});var g,w=c(()=>{m(n,a(x()));g="extra"});var k={};f(k,{get:()=>F});function F(){return(0,d.default)(n.label+n.count+g)}var d,y=c(()=>{w();d=a(p())});var q={};f(q,{other:()=>G});function G(){return(0,T.default)("o"+j.label)}var T,j,v=c(()=>{T=a(p()),j=a(x())});var z=a(p());async function L(){let r=await Promise.resolve().then(()=>(y(),k)),t=await Promise.resolve().then(()=>(v(),q));return(0,z.default)("m")+"|"+r.get()+"|"+t.other()}export{L as run};"#;
+
+#[test]
+fn namespace_an_initializer_re_exports_into_lives_in_the_initializer_file() {
+    // `reexp.js` is only its `__esm` initializer (`w`), whose
+    // `__reExport(n, …)` copies `dep_c.js`'s names onto its namespace `n`.
+    // The initializer's file declares `n` with its getters and exports it;
+    // `late.js` imports it from there, not from the entry.
+    let pairs = expect_unpack(COMMONJS_REEXPORTED_BY_AN_INITIALIZER, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let initializer = module_code(&pairs, "w.js");
+    assert!(initializer.contains("const n = {};"), "{initializer}");
+    assert!(
+        initializer.contains("Object.defineProperty(n, \"extra\""),
+        "{initializer}"
+    );
+    assert!(initializer.contains(" n, "), "{initializer}");
+    assert!(!initializer.contains("./entry.js"), "{initializer}");
+    let late = module_code(&pairs, "y.js");
+    assert!(
+        late.contains("import { a, g, n, w } from \"./w.js\""),
+        "{late}"
+    );
+    let entry = entry_code(&pairs);
+    assert!(!entry.contains("const n ="), "{entry}");
+}
+
+/// [`COMMONJS_REEXPORTED_BY_AN_INITIALIZER`] where `reexp.js` also has
+/// `export { base } from "./esm_dep.js"` (`export const base = "b"`), and
+/// `other.js` lists the keys of `import * as ns from "./reexp.js"`.
+const COMMONJS_AND_ES_REEXPORTED_BY_AN_INITIALIZER: &str = r#"var A=Object.create;var f=Object.defineProperty;var B=Object.getOwnPropertyDescriptor;var C=Object.getOwnPropertyNames;var D=Object.getPrototypeOf,E=Object.prototype.hasOwnProperty;var s=(o,t)=>()=>(o&&(t=o(o=0)),t);var h=(o,t)=>()=>(t||o((t={exports:{}}).exports,t),t.exports),u=(o,t)=>{for(var e in t)f(o,e,{get:t[e],enumerable:!0})},c=(o,t,e,l)=>{if(t&&typeof t=="object"||typeof t=="function")for(let n of C(t))!E.call(o,n)&&n!==e&&f(o,n,{get:()=>t[n],enumerable:!(l=B(t,n))||l.enumerable});return o},a=(o,t,e)=>(c(o,t,"default"),e&&c(e,t,"default")),m=(o,t,e)=>(e=o!=null?A(D(o)):{},c(t||!o||!o.__esModule?f(e,"default",{value:o,enumerable:!0}):e,o));var p=h((I,j)=>{j.exports=function(t){return"<"+t+">"}});var k=h(x=>{x.label="dep";x.count=2});var i,w=s(()=>{i="b"});var r={};u(r,{base:()=>i,extra:()=>b});var b,g=s(()=>{a(r,m(k()));w();b="extra"});var d={};u(d,{get:()=>F});function F(){return(0,y.default)(r.label+r.count+b+"b")}var y,O=s(()=>{g();y=m(p())});var q={};u(q,{other:()=>G});function G(){return(0,T.default)("o"+r.label+Object.keys(r).sort().join())}var T,v=s(()=>{T=m(p());g()});var z=m(p());async function N(){let o=await Promise.resolve().then(()=>(O(),d)),t=await Promise.resolve().then(()=>(v(),q));return(0,z.default)("m")+"|"+o.get()+"|"+t.other()}export{N as run};"#;
+
+#[test]
+fn initializer_namespace_getter_imports_a_re_exported_binding() {
+    // The `base` getter of `r` reads `esm_dep.js`'s state, which the
+    // initializer's file imports from that module's own initializer file.
+    let pairs = expect_unpack(COMMONJS_AND_ES_REEXPORTED_BY_AN_INITIALIZER, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let initializer = module_code(&pairs, "g.js");
+    assert!(initializer.contains("const r = {"), "{initializer}");
+    assert!(initializer.contains("from \"./w.js\""), "{initializer}");
+    for name in ["O.js", "v.js"] {
+        let code = module_code(&pairs, name);
+        assert!(code.contains(" r } from \"./g.js\""), "{code}");
+    }
+    let entry = entry_code(&pairs);
+    assert!(!entry.contains("const r ="), "{entry}");
+}
+
+/// esbuild@0.25 `--bundle --format=esm --minify` of `main.js`, which lists
+/// the keys of `import * as ns from "./reexp.js"` and loads `late.js` with
+/// `await import()` in `run`. `reexp.js` re-exports the CommonJS `dep_c.js`
+/// as in [`COMMONJS_REEXPORTED_BY_AN_INITIALIZER`]; `late.js` imports it too.
+const ENTRY_READS_A_NAMESPACE_AN_INITIALIZER_RE_EXPORTS_INTO: &str = r#"var j=Object.create;var c=Object.defineProperty;var y=Object.getOwnPropertyDescriptor;var d=Object.getOwnPropertyNames;var k=Object.getPrototypeOf,w=Object.prototype.hasOwnProperty;var x=(t,r)=>()=>(t&&(r=t(t=0)),r);var O=(t,r)=>()=>(r||t((r={exports:{}}).exports,r),r.exports),f=(t,r)=>{for(var o in r)c(t,o,{get:r[o],enumerable:!0})},a=(t,r,o,u)=>{if(r&&typeof r=="object"||typeof r=="function")for(let e of d(r))!w.call(t,e)&&e!==o&&c(t,e,{get:()=>r[e],enumerable:!(u=y(r,e))||u.enumerable});return t},s=(t,r,o)=>(a(t,r,"default"),o&&a(o,r,"default")),h=(t,r,o)=>(o=t!=null?j(k(t)):{},a(r||!t||!t.__esModule?c(o,"default",{value:t,enumerable:!0}):o,t));var l=O(p=>{p.label="dep";p.count=2});var n={};f(n,{extra:()=>i});var i,m=x(()=>{s(n,h(l()));i="extra"});var b={};f(b,{get:()=>q});function q(){return n.label+n.count+i}var g=x(()=>{m()});m();async function B(){let t=await Promise.resolve().then(()=>(g(),b));return"m"+Object.keys(n).sort().join()+"|"+t.get()}export{B as run};"#;
+
+#[test]
+fn entry_imports_a_namespace_its_initializer_file_owns() {
+    let pairs = expect_unpack(
+        ENTRY_READS_A_NAMESPACE_AN_INITIALIZER_RE_EXPORTS_INTO,
+        "bundle.js",
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    let initializer = module_code(&pairs, "m.js");
+    assert!(initializer.contains("const n = {};"), "{initializer}");
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("import { m, n } from \"./m.js\""), "{entry}");
+    assert!(!entry.contains("const n ="), "{entry}");
+}
+
 /// esbuild@0.25 `--bundle --format=esm --minify` of `main.js` (`import dep
 /// from "./dep.cjs"; export function run() { return String(dep.sloppy) }`),
 /// where `dep.cjs` reads its own strictness (`(function () { return this

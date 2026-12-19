@@ -35,7 +35,7 @@ use super::ownership::{
 use super::synthesis::{
     emit_items, entry_link_imported_name, export_items, factory_owned_decl_items,
     factory_owned_export_names, filter_item_to_owned_bindings, make_external_import_stmt,
-    relative_import_path, reserve_import_atom,
+    namespace_getter_items, relative_import_path, reserve_import_atom,
 };
 
 /// Re-synthesizes demoted factories into the entry at their source positions
@@ -155,15 +155,23 @@ pub(super) fn emit_standalone_group(
         .iter()
         .flat_map(|factory| factory.write_bindings.iter().cloned())
         .collect();
-    let mut owned_prelude_items: Vec<(u32, ModuleItem)> = factory_owned_decl_items(
+    // An owned namespace's getters follow its declaration, at its position.
+    let mut owned_prelude_items: Vec<(u32, ModuleItem)> = Vec::new();
+    for item in factory_owned_decl_items(
         &group_filename,
         factory_owned_bindings,
         &index.decl_indices,
         source_items,
-    )
-    .into_iter()
-    .map(|item| (item.span().lo.0, item))
-    .collect();
+    ) {
+        let position = item.span().lo.0;
+        let getters = namespace_getter_items(
+            &item,
+            factory_owned_bindings.get(&group_filename),
+            &ownership.namespace_getters,
+        );
+        owned_prelude_items.push((position, item));
+        owned_prelude_items.extend(getters.into_iter().map(|getter| (position, getter)));
+    }
     owned_prelude_items.extend(relocated_writer_items.iter().map(|writer| {
         let item = source_items[writer.source_index].clone();
         (item.span().lo.0, item)

@@ -292,6 +292,10 @@ pub(super) struct FactoryOwnership {
     /// Entry bindings whose atom the entry's own export list already uses for
     /// another binding, mapped to the name importers use instead.
     pub(super) entry_link_export_names: HashMap<Atom, Atom>,
+    /// `(export name, local binding)` getters of each namespace object an
+    /// initializer's file owns. The file defines them right after the
+    /// namespace's declaration.
+    pub(super) namespace_getters: HashMap<BindingId, Vec<(Atom, BindingId)>>,
 }
 
 impl FactoryOwnership {
@@ -304,6 +308,7 @@ impl FactoryOwnership {
             relocated_writers: HashMap::default(),
             entry_duplicate_declarations: HashSet::default(),
             entry_link_export_names: HashMap::default(),
+            namespace_getters: HashMap::default(),
         }
     }
 
@@ -821,7 +826,12 @@ pub(super) fn plan_demotion(
             .any(|binding| demoted_bindings.contains(binding))
     }) && !module_referenced_atoms
         .values()
-        .any(|atoms| atoms.iter().any(|atom| demoted_atoms.contains(atom)));
+        .any(|atoms| atoms.iter().any(|atom| demoted_atoms.contains(atom)))
+        // The entry no longer holds an initializer-owned namespace's
+        // declaration or its `__export` call, so it cannot take one back.
+        && !demoted_bindings
+            .iter()
+            .any(|binding| ownership.namespace_getters.contains_key(binding));
     demotion_safe.then_some(demoted)
 }
 

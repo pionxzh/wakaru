@@ -278,6 +278,17 @@ pub(super) struct ScopeExtractionResult {
     /// Entry bindings imported from the entry under another name; see
     /// `synthesis::entry_link_imported_name`.
     pub(super) entry_link_export_names: HashMap<Atom, Atom>,
+    /// Namespace objects an initializer's file declares and exports, by
+    /// namespace binding (see `initializer_owned_namespaces`).
+    pub(super) initializer_namespaces: HashMap<BindingId, InitializerNamespace>,
+}
+
+/// A namespace object that a lazily initialized module's initializer file
+/// owns: the file declares it, defines its getters, and exports it.
+pub(super) struct InitializerNamespace {
+    pub(super) filename: String,
+    /// `(export name, local binding)` pairs of the bundle's `__export` call.
+    pub(super) export_entries: Vec<(Atom, BindingId)>,
 }
 
 /// Module-level facts collected before any item is moved out of the entry.
@@ -308,6 +319,9 @@ struct ScopeBindingMaps {
     factory_preassigned_by_atom: HashMap<Atom, (BindingId, String)>,
     binding_to_module: HashMap<BindingId, usize>,
     pub(super) decl_index_by_binding: HashMap<BindingId, usize>,
+    /// Namespaces of initializer-only modules, mapped to the initializer's
+    /// file (see `initializer_owned_namespaces`).
+    initializer_namespaces: HashMap<BindingId, String>,
 }
 
 struct ScopeImportExportMaps {
@@ -448,6 +462,8 @@ pub(super) fn extract_scope_hoisted_modules(
     // complete write inventory and rebuild the module index.
     merge_conflicting_factory_scope_metas(&mut partition.metas, &maps.factory_preassigned_by_atom);
     maps.binding_to_module = scope_binding_to_module(&partition.metas);
+    maps.initializer_namespaces =
+        initializer_owned_namespaces(&metadata.boundaries, &partition.metas, &maps, &refs);
     let ie = compute_scope_imports_exports(analysis_items, &metadata, &partition, &maps, &refs);
     let emitted = emit_scope_modules(
         cm,
@@ -460,8 +476,23 @@ pub(super) fn extract_scope_hoisted_modules(
     );
     let (module_already_imports, remaining_entry) =
         build_scope_entry(&metadata, &mut partition, &maps, &ie, &refs);
+    let initializer_namespaces = metadata
+        .boundaries
+        .iter()
+        .filter_map(|boundary| {
+            let filename = maps.initializer_namespaces.get(&boundary.ns_binding)?;
+            Some((
+                boundary.ns_binding.clone(),
+                InitializerNamespace {
+                    filename: filename.clone(),
+                    export_entries: boundary.export_entries.clone(),
+                },
+            ))
+        })
+        .collect();
 
     ScopeExtractionResult {
+        initializer_namespaces,
         modules: emitted.modules,
         remaining_entry,
         binding_to_filename: ie.binding_to_filename,
@@ -757,7 +788,71 @@ fn build_scope_binding_maps(
         factory_preassigned_by_atom,
         binding_to_module,
         decl_index_by_binding,
+        initializer_namespaces: HashMap::default(),
     }
+}
+
+/// Namespace objects that belong to a lazily initialized module made only of
+/// its `__esm` initializer, mapped to that initializer's file.
+///
+/// esbuild declares such a module's namespace (`var ns = {}; __export(ns,
+/// {...})`) and its exported state (`var x;`) at the top level, and the rest
+/// of the module inside the initializer, so no scope module forms around
+/// the namespace and it would be restored into the entry. When the
+/// initializer's own body uses the object, as
+/// `__reExport(ns, __toESM(require_x()))` for `export * from` a CommonJS
+/// module does, the object is that module's state: the initializer's file
+/// declares and exports it, and every user imports it from there.
+///
+/// The initializer is the factory that writes every exported binding
+/// declared between this namespace and the next one, and it must be the
+/// first factory whose body reads the namespace. A namespace whose
+/// initializer a scope module claims keeps the entry restore.
+fn initializer_owned_namespaces(
+    boundaries: &[ScopeHoistedBoundary],
+    metas: &[ScopeModuleMeta],
+    maps: &ScopeBindingMaps,
+    refs: &ScopeExtractionRefs<'_>,
+) -> HashMap<BindingId, String> {
+    let claimed_factory_files: HashSet<&String> = metas
+        .iter()
+        .flat_map(|meta| meta.written_atoms.iter())
+        .filter_map(|atom| maps.factory_preassigned_by_atom.get(atom))
+        .map(|(_, filename)| filename)
+        .collect();
+    let mut namespaces = HashMap::default();
+    for (bi, boundary) in boundaries.iter().enumerate() {
+        let namespace = &boundary.ns_binding;
+        if is_lazy_namespace(refs, namespace) || maps.binding_to_module.contains_key(namespace) {
+            continue;
+        }
+        let Some(initializer) = refs.factory_importable_bindings.get(namespace) else {
+            continue;
+        };
+        if claimed_factory_files.contains(initializer) {
+            continue;
+        }
+        let next_start = boundaries
+            .get(bi + 1)
+            .map_or(usize::MAX, |next| next.ns_decl_index);
+        let local_exports: Vec<&BindingId> = boundary
+            .exported_bindings
+            .iter()
+            .filter(|binding| {
+                maps.decl_index_by_binding
+                    .get(*binding)
+                    .is_some_and(|&index| index > boundary.ns_decl_index && index < next_start)
+            })
+            .collect();
+        if !local_exports.is_empty()
+            && local_exports
+                .iter()
+                .all(|binding| refs.factory_preassigned_bindings.get(*binding) == Some(initializer))
+        {
+            namespaces.insert(namespace.clone(), initializer.clone());
+        }
+    }
+    namespaces
 }
 
 fn scope_binding_to_module(metas: &[ScopeModuleMeta]) -> HashMap<BindingId, usize> {
@@ -1494,8 +1589,17 @@ fn compute_scope_imports_exports(
     }
     // A lazily loaded module's namespace is never restored: `import()`
     // returns the module's own namespace instead. Nor is one its module
-    // owns: users import the module's object.
+    // owns, or its initializer's file owns: users import that object.
+    let mut initializer_namespace_references: HashSet<BindingId> = HashSet::default();
     for &(ns_idx, call_idx, boundary) in consumed_ns.iter() {
+        if maps
+            .initializer_namespaces
+            .contains_key(&boundary.ns_binding)
+        {
+            initializer_namespace_references
+                .extend(item_infos[call_idx].references.iter().cloned());
+            continue;
+        }
         if is_lazy_namespace(refs, &boundary.ns_binding)
             || binding_to_module
                 .get(&boundary.ns_binding)
@@ -1540,8 +1644,12 @@ fn compute_scope_imports_exports(
             effective_exports[source_mi].insert(ref_binding.0.clone());
         }
     }
-    // Also expand for references from factory modules.
-    for ref_binding in factory_referenced {
+    // Also expand for references from factory modules, and from the getters
+    // of a namespace an initializer's file defines.
+    for ref_binding in factory_referenced
+        .iter()
+        .chain(&initializer_namespace_references)
+    {
         if let Some(&source_mi) = binding_to_module.get(ref_binding) {
             effective_exports[source_mi].insert(ref_binding.0.clone());
         }
@@ -1622,6 +1730,10 @@ fn compute_scope_imports_exports(
     // (`var ns_a = {}; __export(ns_a, {...})`) is restored into the entry
     // when the entry's own export declaration references it.  Factories
     // that use `ns_a.greet()` need to import the namespace from there.
+    // A namespace an initializer's file owns is imported from that file.
+    for (namespace, filename) in &maps.initializer_namespaces {
+        binding_to_filename.insert(namespace.clone(), filename.clone());
+    }
     for boundary in boundaries.iter() {
         if factory_referenced.contains(&boundary.ns_binding) {
             binding_to_filename
@@ -1748,7 +1860,10 @@ fn compute_scope_imports_exports(
             boundaries
                 .iter()
                 .map(|boundary| &boundary.ns_binding)
-                .filter(|binding| factory_referenced.contains(*binding)),
+                .filter(|binding| {
+                    factory_referenced.contains(*binding)
+                        && !maps.initializer_namespaces.contains_key(*binding)
+                }),
         )
         .map(|(atom, _)| atom.clone())
         .collect();
@@ -2281,7 +2396,11 @@ fn build_scope_entry(
     let mut synthesized_entry_exports: Vec<Atom> = Vec::new();
     let mut restored_namespace_bindings: HashSet<BindingId> = HashSet::default();
     for &(ns_idx, call_idx, boundary) in consumed_ns.iter() {
-        if is_lazy_namespace(refs, &boundary.ns_binding) {
+        if is_lazy_namespace(refs, &boundary.ns_binding)
+            || maps
+                .initializer_namespaces
+                .contains_key(&boundary.ns_binding)
+        {
             continue;
         }
         let entry_needs = entry_referenced.contains(&boundary.ns_binding);

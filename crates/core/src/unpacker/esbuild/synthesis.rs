@@ -154,6 +154,37 @@ pub(super) fn make_namespace_define_property_items(
     items
 }
 
+/// The `Object.defineProperty` getters of every namespace in
+/// `namespace_getters` that `item` declares and `owned` lists, in name order.
+pub(super) fn namespace_getter_items(
+    item: &ModuleItem,
+    owned: Option<&HashSet<BindingId>>,
+    namespace_getters: &HashMap<BindingId, Vec<(Atom, BindingId)>>,
+) -> Vec<ModuleItem> {
+    let Some(owned) = owned else {
+        return Vec::new();
+    };
+    if namespace_getters.is_empty() {
+        return Vec::new();
+    }
+    let declared: HashSet<Atom> = crate::unpacker::module_item_declared_binding_ids(item)
+        .into_iter()
+        .map(|(atom, _)| atom)
+        .collect();
+    let mut namespaces: Vec<(&BindingId, &Vec<(Atom, BindingId)>)> = owned
+        .iter()
+        .filter(|binding| declared.contains(&binding.0))
+        .filter_map(|binding| Some((binding, namespace_getters.get(binding)?)))
+        .collect();
+    namespaces.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
+    namespaces
+        .into_iter()
+        .flat_map(|(namespace, entries)| {
+            make_namespace_define_property_items(&namespace.0, entries)
+        })
+        .collect()
+}
+
 /// `export var {namespace} = {};` — the seed object a namespace's
 /// `Object.defineProperty` getters attach to.
 pub(super) fn make_namespace_object_decl(namespace: &Atom) -> ModuleItem {
