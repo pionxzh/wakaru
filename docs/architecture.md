@@ -313,8 +313,13 @@ Name recovery works by:
 
 1. For each identifier at generated position `(line, col)`
 2. Look up original position via source map mappings
-3. Read the identifier at that position from `sourcesContent`
+3. Take the mapping's name, or read the identifier at that position from `sourcesContent`
 4. Vote on the best original name per binding (majority wins)
+5. Keep names unique among the bindings of one scope (same resolver context):
+   a bundler can merge many original files into one scope, so later
+   claimants take `name_2`, `name_3`
+6. Resolve the renamed module again and drop any rename that changes which
+   binding an identifier refers to
 
 This works even when the `names` array is empty (common in esbuild output).
 

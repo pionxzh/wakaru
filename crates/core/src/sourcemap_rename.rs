@@ -5,15 +5,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use sourcemap::SourceMap;
 use swc_core::atoms::Atom;
-use swc_core::common::{sync::Lrc, Mark, SourceMap as SwcSourceMap};
-use swc_core::ecma::ast::{
-    Ident, ImportSpecifier, MemberProp, Module, ModuleDecl, ModuleItem, PropName, Stmt,
-};
-use swc_core::ecma::visit::{Visit, VisitWith};
+use swc_core::common::{sync::Lrc, Mark, SourceMap as SwcSourceMap, SyntaxContext};
+use swc_core::ecma::ast::{Ident, MemberProp, Module, PropName};
+use swc_core::ecma::transforms::base::resolver;
+use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::driver::line_index::LineIndex;
 use crate::js_names::is_valid_identifier_name;
-use crate::rules::decl_utils::collect_decl_binding_ids;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingId, BindingRename};
 
 /// Parse a source map from raw bytes.
@@ -72,16 +70,22 @@ pub fn resolve_source_path(out_dir: &Path, source: &str) -> PathBuf {
 ///
 /// Strategy:
 /// 1. For every identifier, look up its generated position in the source map,
-///    map it to the original source file + position, and extract the identifier
-///    at that position from `sourcesContent`.
+///    map it to the original source file + position, and take the mapping's
+///    name or the identifier at that position in `sourcesContent`.
 /// 2. Vote on the original name per binding `(sym, SyntaxContext)`.
-/// 3. Apply plurality winners as renames, with the following disambiguation rule:
-///    - **Local bindings** (function params, block-scoped locals): all claimants for
-///      the same name get the bare name — they live in nested scopes and shadow each
-///      other just like in the original source.
-///    - **Module-level bindings** (imports, top-level let/const/var/fn): claimants
-///      must be unique because the bundler merged all original module scopes into one
-///      flat namespace.
+/// 3. Give each binding its plurality winner, unique within its own scope.
+///    The resolver gives every binding of a scope that scope's context, so
+///    bindings that share a context are siblings. A bundler can merge many
+///    original files into one scope (a module's top level, or the function
+///    that holds a concatenated module), so two siblings can claim the same
+///    name; the first by position keeps it and the rest take `name_2`,
+///    `name_3`, and so on. Bindings in different scopes may share a name, as
+///    they did in the original source.
+/// 4. Check the result by resolving the renamed module again. A rename that
+///    would change which binding any identifier refers to (a nested
+///    declaration capturing an outer reference or a global, or a minified
+///    name that collides with an original one) is dropped, and the remaining
+///    renames are planned again.
 pub fn apply_sourcemap_renames(
     module: &mut Module,
     sm: &SourceMap,
@@ -98,8 +102,6 @@ fn collect_sourcemap_renames(
     cm: &Lrc<SwcSourceMap>,
     unresolved_mark: Mark,
 ) -> Vec<BindingRename> {
-    let module_level_ids = collect_module_level_bindings(module);
-
     // Index every original source once. A minified vendor file can be one
     // long line that many identifiers map into, so turning a (line, UTF-16
     // column) into a byte offset must not rescan the line on each lookup.
@@ -129,95 +131,236 @@ fn collect_sourcemap_renames(
     };
     module.visit_with(&mut voter);
 
-    // Phase 2: group winning names by claimant type.
-    let mut claimants: HashMap<Atom, (Vec<BindingId>, Vec<BindingId>)> = HashMap::default();
+    // Phase 2: pick each binding's winning name, in a fixed order so the
+    // suffixes do not depend on hash iteration.
+    let scopes = ScopeNames::collect(module, unresolved_mark);
+    let mut wanted: Vec<(BindingId, Atom)> = voter
+        .votes
+        .iter()
+        .filter_map(|(binding, votes)| {
+            let winner = plurality_winner(votes)?;
+            (winner != binding.0).then(|| (binding.clone(), winner))
+        })
+        .collect();
+    wanted.sort_by_key(|(binding, _)| scopes.first_seen.get(binding).copied());
 
-    for (binding_id, vote_map) in &voter.votes {
-        let Some(winner) = plurality_winner(vote_map) else {
-            continue;
-        };
-        if winner == binding_id.0 {
-            continue; // already has the right name
+    // Phases 3 and 4: plan, check, and plan again without the renames that
+    // changed resolution. Each round drops at least one rename.
+    let mut dropped: HashSet<BindingId> = HashSet::default();
+    loop {
+        let renames = plan_scope_unique_renames(&wanted, &dropped, &scopes);
+        let changed = renames_that_change_resolution(module, &renames);
+        if changed.is_empty() {
+            return renames;
         }
-        let entry = claimants.entry(winner).or_default();
-        if module_level_ids.contains(binding_id) {
-            entry.0.push(binding_id.clone());
-        } else {
-            entry.1.push(binding_id.clone());
-        }
+        dropped.extend(changed);
     }
+}
 
-    // Phase 3: emit renames.
-    let mut renames = Vec::new();
+/// Every name bound in each scope, keyed by the scope's context, and the
+/// first position each binding appears at.
+struct ScopeNames {
+    names_by_scope: HashMap<SyntaxContext, HashSet<Atom>>,
+    first_seen: HashMap<BindingId, u32>,
+}
 
-    for (new_name, (module_claimants, local_claimants)) in claimants {
-        // Local bindings: all get the bare name — they live in nested scopes.
-        for binding in local_claimants {
-            renames.push(BindingRename {
-                old: binding,
-                new: new_name.clone(),
-            });
+impl ScopeNames {
+    fn collect(module: &Module, unresolved_mark: Mark) -> Self {
+        struct Collector {
+            unresolved_mark: Mark,
+            names: ScopeNames,
         }
 
-        // Module-level bindings: must be unique in the merged top-level scope.
-        if module_claimants.len() == 1 {
-            renames.push(BindingRename {
-                old: module_claimants.into_iter().next().unwrap(),
-                new: new_name,
-            });
-        } else {
-            for (i, binding) in module_claimants.into_iter().enumerate() {
-                let actual: Atom = if i == 0 {
-                    new_name.clone()
-                } else {
-                    format!("{}_{}", new_name, i + 1).into()
-                };
-                if actual != binding.0 {
-                    renames.push(BindingRename {
-                        old: binding,
-                        new: actual,
-                    });
+        impl Visit for Collector {
+            fn visit_ident(&mut self, ident: &Ident) {
+                if ident.ctxt == SyntaxContext::empty()
+                    || ident.ctxt.outer() == self.unresolved_mark
+                {
+                    return;
                 }
+                self.names
+                    .names_by_scope
+                    .entry(ident.ctxt)
+                    .or_default()
+                    .insert(ident.sym.clone());
+                let position = ident.span.lo.0;
+                self.names
+                    .first_seen
+                    .entry((ident.sym.clone(), ident.ctxt))
+                    .and_modify(|first| *first = (*first).min(position))
+                    .or_insert(position);
             }
         }
+
+        let mut collector = Collector {
+            unresolved_mark,
+            names: ScopeNames {
+                names_by_scope: HashMap::default(),
+                first_seen: HashMap::default(),
+            },
+        };
+        module.visit_with(&mut collector);
+        collector.names
+    }
+}
+
+/// Give each wanted binding its name, or the first free `name_N`, so that no
+/// two bindings of one scope end up with the same name. A binding that keeps
+/// its current name holds that name in its scope.
+fn plan_scope_unique_renames(
+    wanted: &[(BindingId, Atom)],
+    dropped: &HashSet<BindingId>,
+    scopes: &ScopeNames,
+) -> Vec<BindingRename> {
+    let renamed: HashSet<&BindingId> = wanted
+        .iter()
+        .map(|(binding, _)| binding)
+        .filter(|binding| !dropped.contains(*binding))
+        .collect();
+    let mut taken: HashMap<SyntaxContext, HashSet<Atom>> = HashMap::default();
+    for (ctxt, names) in &scopes.names_by_scope {
+        let kept = names
+            .iter()
+            .filter(|name| !renamed.contains(&((*name).clone(), *ctxt)))
+            .cloned()
+            .collect();
+        taken.insert(*ctxt, kept);
     }
 
+    let mut renames = Vec::new();
+    for (binding, name) in wanted {
+        if dropped.contains(binding) {
+            continue;
+        }
+        let names = taken.entry(binding.1).or_default();
+        let mut actual = name.clone();
+        let mut suffix = 2;
+        while names.contains(&actual) {
+            actual = format!("{name}_{suffix}").into();
+            suffix += 1;
+        }
+        names.insert(actual.clone());
+        if actual != binding.0 {
+            renames.push(BindingRename {
+                old: binding.clone(),
+                new: actual,
+            });
+        }
+    }
     renames
 }
 
+/// The renamed bindings that would make an identifier resolve differently.
+///
+/// Applies `renames` to a copy, clears every context, and runs the resolver
+/// again. Before and after, the identifiers must fall into the same groups:
+/// two identifiers name the same binding afterwards exactly when they did
+/// before. A group that splits or merges blames every renamed binding in it.
+/// The copy only changes symbols, so its identifiers line up one to one with
+/// the original's in visit order.
+fn renames_that_change_resolution(
+    module: &Module,
+    renames: &[BindingRename],
+) -> HashSet<BindingId> {
+    if renames.is_empty() {
+        return HashSet::default();
+    }
+    let rename_map: HashMap<BindingId, Atom> = renames
+        .iter()
+        .map(|rename| (rename.old.clone(), rename.new.clone()))
+        .collect();
+
+    let mut renamed = module.clone();
+    renamed.visit_mut_with(&mut SymbolOnlyRename {
+        renames: &rename_map,
+    });
+    renamed.visit_mut_with(&mut ClearContexts);
+    renamed.visit_mut_with(&mut resolver(Mark::new(), Mark::new(), false));
+
+    let before = IdentKeys::collect(module);
+    let after = IdentKeys::collect(&renamed);
+    if before.len() != after.len() {
+        // The copy's shape differs, so nothing can be checked: keep none.
+        return rename_map.into_keys().collect();
+    }
+
+    let mut after_by_before: HashMap<&BindingId, HashSet<&BindingId>> = HashMap::default();
+    let mut before_by_after: HashMap<&BindingId, HashSet<&BindingId>> = HashMap::default();
+    for (old, new) in before.iter().zip(&after) {
+        after_by_before.entry(old).or_default().insert(new);
+        before_by_after.entry(new).or_default().insert(old);
+    }
+
+    let mut blamed: HashSet<&BindingId> = HashSet::default();
+    for (old, news) in &after_by_before {
+        if news.len() > 1 {
+            blamed.insert(old);
+            for new in news {
+                blamed.extend(&before_by_after[new]);
+            }
+        }
+    }
+    for olds in before_by_after.values() {
+        if olds.len() > 1 {
+            blamed.extend(olds);
+        }
+    }
+    blamed
+        .into_iter()
+        .filter(|binding| rename_map.contains_key(*binding))
+        .cloned()
+        .collect()
+}
+
+/// Renames identifiers by resolver identity without changing the tree's
+/// shape (no shorthand expansion, no added specifier names), so a copy stays
+/// aligned with its original. Only for the resolution check: the output uses
+/// `BindingRenamer`.
+struct SymbolOnlyRename<'a> {
+    renames: &'a HashMap<BindingId, Atom>,
+}
+
+impl VisitMut for SymbolOnlyRename<'_> {
+    fn visit_mut_ident(&mut self, ident: &mut Ident) {
+        if let Some(new) = self.renames.get(&(ident.sym.clone(), ident.ctxt)) {
+            ident.sym = new.clone();
+        }
+    }
+}
+
+struct ClearContexts;
+
+impl VisitMut for ClearContexts {
+    fn visit_mut_syntax_context(&mut self, ctxt: &mut SyntaxContext) {
+        *ctxt = SyntaxContext::empty();
+    }
+}
+
+/// Every identifier's `(sym, ctxt)` in visit order.
+struct IdentKeys(Vec<BindingId>);
+
+impl IdentKeys {
+    fn collect(module: &Module) -> Vec<BindingId> {
+        let mut keys = IdentKeys(Vec::new());
+        module.visit_with(&mut keys);
+        keys.0
+    }
+}
+
+impl Visit for IdentKeys {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.0.push((ident.sym.clone(), ident.ctxt));
+    }
+}
+
+/// The most-voted name; ties go to the name that sorts first.
 fn plurality_winner(votes: &HashMap<Atom, usize>) -> Option<Atom> {
     votes
         .iter()
-        .max_by_key(|(_, count)| *count)
+        .max_by(|(a_name, a_count), (b_name, b_count)| {
+            a_count.cmp(b_count).then_with(|| b_name.cmp(a_name))
+        })
         .map(|(name, _)| name.clone())
-}
-
-/// Collect the BindingId of every binding declared at the top level of the module.
-fn collect_module_level_bindings(module: &Module) -> HashSet<BindingId> {
-    let mut ids = HashSet::default();
-    for item in &module.body {
-        match item {
-            ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => {
-                for spec in &import.specifiers {
-                    let (sym, ctxt) = match spec {
-                        ImportSpecifier::Named(n) => (n.local.sym.clone(), n.local.ctxt),
-                        ImportSpecifier::Default(d) => (d.local.sym.clone(), d.local.ctxt),
-                        ImportSpecifier::Namespace(n) => (n.local.sym.clone(), n.local.ctxt),
-                    };
-                    ids.insert((sym, ctxt));
-                }
-            }
-            ModuleItem::Stmt(Stmt::Decl(decl))
-            | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(swc_core::ecma::ast::ExportDecl {
-                decl,
-                ..
-            })) => {
-                collect_decl_binding_ids(decl, &mut ids);
-            }
-            _ => {}
-        }
-    }
-    ids
 }
 
 // ---------------------------------------------------------------------------
