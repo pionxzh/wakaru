@@ -5,7 +5,8 @@ use crate::unpacker::emit_esm::emit_module_raw;
 
 use super::bindings::{
     add_factory_atom_import, atom_to_filename_binding_map, collect_top_level_decl_indices,
-    collect_top_level_decl_references, collect_top_level_decl_writes, AtomRefCollector,
+    collect_top_level_decl_references, collect_top_level_decl_writes,
+    unresolved_candidate_references,
 };
 use super::emit::{repair_module_imports, restore_demoted_factories};
 use super::factories::{
@@ -445,18 +446,12 @@ fn collect_atom_refs(source: &str, candidates: &[&str]) -> HashSet<Atom> {
             .expect("test source should parse");
         let candidate_atoms: HashSet<Atom> =
             candidates.iter().map(|name| Atom::from(*name)).collect();
-        let mut collector = AtomRefCollector {
-            candidate_atoms: &candidate_atoms,
-            references: HashSet::default(),
-            shadowed_atoms: vec![HashSet::default()],
-        };
-        module.visit_with(&mut collector);
-        collector.references
+        unresolved_candidate_references(&module.body, &candidate_atoms)
     })
 }
 
 #[test]
-fn atom_ref_collector_finds_unbound_candidate_refs() {
+fn candidate_references_finds_unbound_candidate_refs() {
     let refs = collect_atom_refs(
         r#"
 function read(q) {
@@ -471,7 +466,7 @@ var obj = { [JA]: true };
 }
 
 #[test]
-fn atom_ref_collector_skips_shadowed_refs_and_static_property_keys() {
+fn candidate_references_skips_shadowed_refs_and_static_property_keys() {
     let refs = collect_atom_refs(
         r#"
 function read(JA) {
@@ -489,7 +484,7 @@ var obj = { JA: true };
 }
 
 #[test]
-fn atom_ref_collector_treats_assignment_targets_as_references() {
+fn candidate_references_treats_assignment_targets_as_references() {
     let refs = collect_atom_refs(
         r#"
 JA = value;
@@ -503,6 +498,47 @@ use(JA, KA);
         refs,
         HashSet::from_iter([Atom::from("JA"), Atom::from("KA")]),
         "assignment targets are uses of existing bindings, not shadow declarations"
+    );
+}
+
+#[test]
+fn candidate_references_follow_hoisting_and_block_scope() {
+    let refs = collect_atom_refs(
+        r#"
+function outer() {
+    JA();
+    function JA() { return KA; }
+    var KA = 1;
+    LA: for (;;) { break LA; }
+    try { risky(); } catch (MA) { use(MA); }
+    { let NA = 2; use(NA); }
+    use(MA, NA);
+}
+"#,
+        &["JA", "KA", "LA", "MA", "NA"],
+    );
+
+    assert_eq!(
+        refs,
+        HashSet::from_iter([Atom::from("MA"), Atom::from("NA")]),
+        "hoisted declarations shadow earlier reads, labels are not reads, and \
+         catch and block bindings end with their block"
+    );
+}
+
+#[test]
+fn candidate_references_skip_names_an_import_specifier_takes_from_its_source() {
+    let refs = collect_atom_refs(
+        r#"
+import { JA as local } from "dep";
+use(local);
+"#,
+        &["JA"],
+    );
+
+    assert!(
+        refs.is_empty(),
+        "the imported name of an aliased specifier is not a local read: {refs:?}"
     );
 }
 
@@ -530,6 +566,48 @@ fn import_repair_keeps_assigned_relocated_bindings_visible() {
         assert!(
             output.contains("import { state } from \"./owner.js\""),
             "the relocated binding write must not suppress import repair:\n{output}"
+        );
+    });
+}
+
+#[test]
+fn import_repair_skips_names_that_nested_declarations_shadow() {
+    GLOBALS.set(&Default::default(), || {
+        let cm: Lrc<SourceMap> = Default::default();
+        let module = super::super::parse_es_module(
+            r#"(() => {
+    early();
+    function early() { return hoisted; }
+    var hoisted = 1;
+    try { risky(); } catch (caught) { use(caught); }
+    { let inner = 2; use(inner); }
+})();
+use(outer, inner);"#,
+            "entry.js",
+            cm.clone(),
+        )
+        .expect("fixture should parse");
+        let binding_to_filename = HashMap::from_iter(
+            ["early", "hoisted", "caught", "inner", "outer"].map(|name| {
+                (
+                    (Atom::from(name), Default::default()),
+                    "owner.js".to_string(),
+                )
+            }),
+        );
+
+        let repaired = repair_module_imports(module.body, "entry.js", &binding_to_filename);
+        let output = emit_items(
+            repaired,
+            "entry.js".to_string(),
+            cm,
+            SourcePositions::Discard,
+        )
+        .code;
+
+        assert!(
+            output.contains("import { inner, outer } from \"./owner.js\""),
+            "only names read outside every nested declaration need imports:\n{output}"
         );
     });
 }

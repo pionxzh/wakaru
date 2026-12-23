@@ -11,7 +11,6 @@ use swc_core::ecma::ast::{
     Number, ObjectLit, Pat, Prop, PropName, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt,
     ThrowStmt, TryStmt, VarDecl, VarDeclKind, VarDeclarator,
 };
-use swc_core::ecma::visit::VisitWith;
 
 use crate::collections::{HashMap, HashSet};
 use crate::rules::rename_utils::{rename_bindings, BindingRename};
@@ -23,7 +22,7 @@ use crate::unpacker::{
 
 use super::bindings::{
     atom_to_filename_binding_map, filter_item_excluding_bindings, ident_atoms_in,
-    module_item_import_binding_ids, AtomRefCollector, ExternalImport,
+    module_item_import_binding_ids, unresolved_candidate_references, ExternalImport,
 };
 use super::commonjs_groups::CommonJsGroups;
 use super::factories::CjsFactoryParams;
@@ -1095,14 +1094,7 @@ pub(super) fn repair_module_imports(
         return entry_items;
     }
 
-    let mut collector = AtomRefCollector {
-        candidate_atoms: &candidate_atoms,
-        references: HashSet::default(),
-        shadowed_atoms: vec![HashSet::default()],
-    };
-    for item in &entry_items {
-        item.visit_with(&mut collector);
-    }
+    let references = unresolved_candidate_references(&entry_items, &candidate_atoms);
 
     let mut already_imported: HashSet<Atom> = entry_items
         .iter()
@@ -1115,7 +1107,7 @@ pub(super) fn repair_module_imports(
         .collect();
     let binding_filename_by_atom = atom_to_filename_binding_map(binding_to_filename);
     let mut imports_by_source: HashMap<String, Vec<Atom>> = HashMap::default();
-    for atom in collector.references {
+    for atom in references {
         if already_imported.contains(&atom) {
             continue;
         }

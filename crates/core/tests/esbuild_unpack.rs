@@ -8445,3 +8445,83 @@ fn lazy_commonjs_factory_named_cjs_that_reads_an_es_module_stays_in_the_entry() 
     let entry = entry_code(&pairs);
     assert!(entry.contains("function require_dep()"), "{entry}");
 }
+
+#[test]
+fn esbuild_leading_iife_locals_do_not_import_same_named_helpers() {
+    // A leading shim IIFE declares nested functions whose minified names
+    // match the bundle's top-level runtime helpers (`R` = defineProperty,
+    // `v` = copyProps, `b` = the `__toESM` result). Inside the IIFE those
+    // names resolve to the nested declarations, including a read that comes
+    // before its hoisted declaration, so entry.js must not import them.
+    let bundle = r#"(()=>{var a=globalThis;a.later=function(){return v(1)};function b(n){return n+1}function v(n){return b(n)}function R(){return v(2)}a.shim=R;})();
+var R=Object.defineProperty;var G=Object.getOwnPropertyDescriptor;var K=Object.getOwnPropertyNames;var W=Object.getPrototypeOf,B=Object.prototype.hasOwnProperty;var z=Object.create;
+var g=(e,t)=>()=>(t||e((t={exports:{}}).exports,t),t.exports),Q=(e,t)=>{for(var n in t)R(e,n,{get:t[n],enumerable:!0})},v=(e,t,n,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of K(t))!B.call(e,o)&&o!==n&&R(e,o,{get:()=>t[o],enumerable:!(r=G(t,o))||r.enumerable});return e},l=(e,t,n)=>(v(e,t,"default"),n&&v(n,t,"default")),w=(e,t,n)=>(n=e!=null?z(W(e)):{},v(t||!e||!e.__esModule?R(n,"default",{value:e,enumerable:!0}):n,e));
+var U=g(u=>{"use strict";u.make=function(){return 2};u.label="x"});
+var O=g((m,x)=>{"use strict";x.exports=U()});
+var _={};Q(_,{default:()=>et,make:()=>Oe});
+var b=w(O());l(_,w(O()));
+var Oe=b.make,et=b.default;
+export{Oe as make,et as default};
+"#;
+    for pairs in [
+        expect_unpack_raw(bundle),
+        expect_unpack(bundle, "bundle.js"),
+    ] {
+        let entry = &pairs
+            .iter()
+            .find(|(name, _)| name == "entry.js")
+            .unwrap_or_else(|| panic!("entry not emitted: {pairs:#?}"))
+            .1;
+        for line in entry.lines().filter(|line| line.starts_with("import ")) {
+            for name in ["R", "b", "v"] {
+                assert!(
+                    !line.contains(&format!("{{ {name},"))
+                        && !line.contains(&format!(" {name},"))
+                        && !line.contains(&format!(" {name} }}")),
+                    "the IIFE's own `{name}` must not become an import: {entry}"
+                );
+            }
+        }
+        assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    }
+}
+
+#[test]
+fn esbuild_scope_module_local_does_not_import_same_named_sibling_helper() {
+    // `add` declares a nested `inner` that shares its name with a private
+    // helper of the module `add` already imports from. The nested function
+    // shadows it, so the import must not name the private helper.
+    let bundle = r#"
+var defProp = Object.defineProperty;
+var __export = (target, all) => {
+    for (var name in all)
+        defProp(target, name, { get: all[name], enumerable: true });
+};
+var ns_a = {};
+__export(ns_a, { greet: () => greet });
+function inner() { return "hi"; }
+function greet() { return inner(); }
+var ns_b = {};
+__export(ns_b, { add: () => add });
+function add(a, b) { function inner() { return a; } return greet() + inner() + b; }
+console.log(greet(), add(1, 2));
+export { ns_a, ns_b };
+"#;
+    for pairs in [
+        expect_unpack_raw(bundle),
+        expect_unpack(bundle, "bundle.js"),
+    ] {
+        let ns_b = &pairs
+            .iter()
+            .find(|(name, _)| name == "ns_b.js")
+            .unwrap_or_else(|| panic!("ns_b not split: {pairs:#?}"))
+            .1;
+        assert!(
+            !ns_b
+                .lines()
+                .any(|line| line.starts_with("import ") && line.contains("inner")),
+            "the nested `inner` must not become an import: {ns_b}"
+        );
+        assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+    }
+}

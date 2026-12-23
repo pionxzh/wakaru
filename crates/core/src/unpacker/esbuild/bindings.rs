@@ -2,16 +2,16 @@
 
 use rayon::prelude::*;
 use swc_core::atoms::Atom;
-use swc_core::common::GLOBALS;
+use swc_core::common::{Mark, DUMMY_SP, GLOBALS};
 use swc_core::ecma::ast::{
-    ArrowExpr, AssignTarget, AssignTargetPat, BindingIdent, ClassDecl, Decl, Expr, FnDecl, ForHead,
-    Function, Ident, ImportDecl, ImportSpecifier, ModuleDecl, ModuleItem, ObjectPatProp, Pat,
-    PropName, SimpleAssignTarget, Stmt, VarDeclarator,
+    AssignTarget, AssignTargetPat, BindingIdent, ClassDecl, Decl, Expr, FnDecl, ForHead, Ident,
+    ImportDecl, ImportSpecifier, Module, ModuleDecl, ModuleItem, ObjectPatProp, Pat, PropName,
+    SimpleAssignTarget, Stmt, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::collections::{HashMap, HashSet};
-use crate::unpacker::{module_item_declared_binding_ids, BindingId};
+use crate::unpacker::{module_item_declared_binding_ids, resolve_prepared_module, BindingId};
 
 use super::synthesis::{filter_item_to_owned_bindings, pat_declared_binding_ids};
 
@@ -323,120 +323,44 @@ impl Visit for IdentAtomCollector {
     }
 }
 
-pub(super) struct AtomRefCollector<'a> {
-    pub(super) candidate_atoms: &'a HashSet<Atom>,
-    pub(super) references: HashSet<Atom>,
-    pub(super) shadowed_atoms: Vec<HashSet<Atom>>,
-}
-
-impl AtomRefCollector<'_> {
-    fn visit_assignment_array(&mut self, elems: &[Option<Pat>]) {
-        for elem in elems.iter().flatten() {
-            self.visit_assignment_pat(elem);
-        }
+/// The `candidate_atoms` that `items`, printed as one module, read without
+/// declaring. A copy is resolved afresh from cleared contexts, so scope
+/// follows the printed names: a nested declaration that reuses a candidate's
+/// name (a hoisted function, a parameter, a catch or block binding) shadows
+/// it, and a label or property key is never a read.
+pub(super) fn unresolved_candidate_references(
+    items: &[ModuleItem],
+    candidate_atoms: &HashSet<Atom>,
+) -> HashSet<Atom> {
+    struct Collector<'a> {
+        candidate_atoms: &'a HashSet<Atom>,
+        unresolved_mark: Mark,
+        references: HashSet<Atom>,
     }
 
-    fn visit_assignment_object(&mut self, props: &[ObjectPatProp]) {
-        for prop in props {
-            match prop {
-                ObjectPatProp::KeyValue(prop) => {
-                    prop.key.visit_with(self);
-                    self.visit_assignment_pat(&prop.value);
-                }
-                ObjectPatProp::Assign(prop) => {
-                    self.visit_ident(&prop.key.id);
-                    prop.value.visit_with(self);
-                }
-                ObjectPatProp::Rest(rest) => self.visit_assignment_pat(&rest.arg),
+    impl Visit for Collector<'_> {
+        fn visit_ident(&mut self, ident: &Ident) {
+            if ident.ctxt.outer() == self.unresolved_mark
+                && self.candidate_atoms.contains(&ident.sym)
+            {
+                self.references.insert(ident.sym.clone());
             }
         }
     }
 
-    fn visit_assignment_pat(&mut self, pat: &Pat) {
-        match pat {
-            Pat::Ident(ident) => self.visit_ident(&ident.id),
-            Pat::Array(array) => self.visit_assignment_array(&array.elems),
-            Pat::Object(object) => self.visit_assignment_object(&object.props),
-            Pat::Assign(assign) => {
-                self.visit_assignment_pat(&assign.left);
-                assign.right.visit_with(self);
-            }
-            Pat::Rest(rest) => self.visit_assignment_pat(&rest.arg),
-            Pat::Expr(expr) => expr.visit_with(self),
-            Pat::Invalid(_) => {}
-        }
-    }
-
-    fn visit_assignment_target_pat(&mut self, pat: &AssignTargetPat) {
-        match pat {
-            AssignTargetPat::Array(array) => self.visit_assignment_array(&array.elems),
-            AssignTargetPat::Object(object) => self.visit_assignment_object(&object.props),
-            AssignTargetPat::Invalid(_) => {}
-        }
-    }
-}
-
-impl Visit for AtomRefCollector<'_> {
-    fn visit_binding_ident(&mut self, ident: &BindingIdent) {
-        if let Some(scope) = self.shadowed_atoms.last_mut() {
-            scope.insert(ident.id.sym.clone());
-        }
-    }
-
-    fn visit_function(&mut self, function: &Function) {
-        self.shadowed_atoms.push(HashSet::default());
-        function.visit_children_with(self);
-        self.shadowed_atoms.pop();
-    }
-
-    fn visit_arrow_expr(&mut self, expr: &ArrowExpr) {
-        self.shadowed_atoms.push(HashSet::default());
-        expr.visit_children_with(self);
-        self.shadowed_atoms.pop();
-    }
-
-    fn visit_assign_target(&mut self, target: &AssignTarget) {
-        match target {
-            // SWC represents an identifier assignment target with
-            // `BindingIdent`, but it is a use of an existing binding, not a
-            // declaration that shadows later references in this scope.
-            AssignTarget::Simple(SimpleAssignTarget::Ident(ident)) => {
-                self.visit_ident(&ident.id);
-            }
-            AssignTarget::Simple(target) => target.visit_children_with(self),
-            AssignTarget::Pat(target) => self.visit_assignment_target_pat(target),
-        }
-    }
-
-    fn visit_ident(&mut self, ident: &swc_core::ecma::ast::Ident) {
-        if self.candidate_atoms.contains(&ident.sym)
-            && !self
-                .shadowed_atoms
-                .iter()
-                .any(|scope| scope.contains(&ident.sym))
-        {
-            self.references.insert(ident.sym.clone());
-        }
-    }
-
-    fn visit_member_expr(&mut self, expr: &swc_core::ecma::ast::MemberExpr) {
-        expr.obj.visit_with(self);
-        if let swc_core::ecma::ast::MemberProp::Computed(c) = &expr.prop {
-            c.visit_with(self);
-        }
-    }
-
-    fn visit_member_prop(&mut self, prop: &swc_core::ecma::ast::MemberProp) {
-        if let swc_core::ecma::ast::MemberProp::Computed(c) = prop {
-            c.visit_with(self);
-        }
-    }
-
-    fn visit_prop_name(&mut self, prop: &PropName) {
-        if let PropName::Computed(c) = prop {
-            c.visit_with(self);
-        }
-    }
+    let mut module = Module {
+        span: DUMMY_SP,
+        body: items.to_vec(),
+        shebang: None,
+    };
+    let unresolved_mark = resolve_prepared_module(&mut module);
+    let mut collector = Collector {
+        candidate_atoms,
+        unresolved_mark,
+        references: HashSet::default(),
+    };
+    module.visit_with(&mut collector);
+    collector.references
 }
 
 impl TopLevelRefCollector<'_> {

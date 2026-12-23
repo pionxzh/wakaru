@@ -25,8 +25,8 @@ use super::bindings::{
     add_factory_atom_import, atom_to_filename_binding_map, atom_to_module_binding_map,
     build_item_binding_infos, collect_external_imports, exact_write_bindings_for_item,
     filter_item_excluding_bindings, ident_atoms_in, item_binding_info_for,
-    module_item_import_binding_ids, scope_write_atoms_for_item, AtomRefCollector, ExternalImport,
-    ItemBindingInfo,
+    module_item_import_binding_ids, scope_write_atoms_for_item, unresolved_candidate_references,
+    ExternalImport, ItemBindingInfo,
 };
 use super::lazy_import::LazyModule;
 use super::scope_boundaries::{
@@ -680,12 +680,10 @@ fn partition_scope_modules<'b>(
                 .unwrap_or(&analysis_items[i]);
             let info = filtered_info.as_ref().unwrap_or(&item_infos[i]);
 
-            let mut atom_collector = AtomRefCollector {
-                candidate_atoms: &reference_candidate_atoms,
-                references: HashSet::default(),
-                shadowed_atoms: vec![HashSet::default()],
-            };
-            analysis_item_for_visits.visit_with(&mut atom_collector);
+            let item_referenced_atoms = unresolved_candidate_references(
+                std::slice::from_ref(analysis_item_for_visits),
+                &reference_candidate_atoms,
+            );
             body_indices.push(i);
             declared_bindings.extend(info.declared.iter().cloned());
             local_import_bindings.extend(module_item_import_binding_ids(analysis_item_for_visits));
@@ -695,7 +693,7 @@ fn partition_scope_modules<'b>(
                 top_level_bindings,
                 top_level_atoms,
             ));
-            referenced_atoms.extend(atom_collector.references);
+            referenced_atoms.extend(item_referenced_atoms);
         }
 
         consumed_ns.push((boundary.ns_decl_index, boundary.export_call_index, boundary));
@@ -1168,13 +1166,11 @@ fn adopt_scope_support_decls(
             meta.referenced_bindings
                 .extend(item_infos[decl_index].references.iter().cloned());
 
-            let mut atom_collector = AtomRefCollector {
-                candidate_atoms: reference_candidate_atoms,
-                references: HashSet::default(),
-                shadowed_atoms: vec![HashSet::default()],
-            };
-            analysis_items[decl_index].visit_with(&mut atom_collector);
-            meta.referenced_atoms.extend(atom_collector.references);
+            meta.referenced_atoms
+                .extend(unresolved_candidate_references(
+                    std::slice::from_ref(&analysis_items[decl_index]),
+                    reference_candidate_atoms,
+                ));
         }
     }
 
