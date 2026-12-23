@@ -172,6 +172,9 @@ jobs:
           for pkg in cli-darwin-arm64 cli-linux-arm64 cli-linux-x64 cli-win32-arm64 cli-win32-x64; do
             PKG_DIR="npm/platforms/$pkg"
             cp artifacts/$pkg/* "$PKG_DIR/"
+            # Artifacts lose the executable bit, and npm restores it only for
+            # files a package lists in bin, which platform packages do not.
+            if [ -f "$PKG_DIR/wakaru" ]; then chmod 755 "$PKG_DIR/wakaru"; fi
             cd "$PKG_DIR"
             npm version "$VERSION" --no-git-tag-version --allow-same-version
             npm publish --tag latest --access public

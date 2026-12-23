@@ -68,7 +68,10 @@ test("platform package metadata matches its directory", () => {
     assert.equal(manifest.name, `@wakaru/${directory}`);
     assert.deepEqual(manifest.os, [platform]);
     assert.deepEqual(manifest.cpu, [architecture]);
-    assert.deepEqual(manifest.bin, { wakaru: `./${binary}` });
+    // The launcher resolves the binary by path, so a platform package declares no
+    // bin. npm 10 deletes the `wakaru` bin link of @wakaru/cli when it skips a
+    // platform package for another OS that declares a `wakaru` bin of its own.
+    assert.equal(manifest.bin, undefined, `${directory} must not declare a bin`);
     assert.deepEqual(manifest.files, [binary]);
   }
 });

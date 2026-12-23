@@ -6,9 +6,6 @@
   "license": "Apache-2.0",
   "os": ["darwin"],
   "cpu": ["arm64"],
-  "bin": {
-    "wakaru": "./wakaru"
-  },
   "files": ["wakaru"],
   "repository": {
     "type": "git",
