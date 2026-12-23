@@ -1424,6 +1424,14 @@ pub(crate) fn has_esm_declaration_conflict(module: &Module) -> bool {
     !declaration_conflicts(module, true).is_empty()
 }
 
+/// [`has_esm_declaration_conflict`] below the top level only: repeated
+/// parameter names and function declarations repeated in one block.
+pub(crate) fn has_nested_esm_declaration_conflict(module: &Module) -> bool {
+    declaration_conflicts(module, true)
+        .iter()
+        .any(|conflict| conflict.scope != "module-scope")
+}
+
 struct DeclarationConflict {
     name: Atom,
     span: Span,

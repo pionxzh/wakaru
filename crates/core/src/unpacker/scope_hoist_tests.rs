@@ -537,6 +537,66 @@ fn parenthesized_delete_identifier_is_not_split_into_modules() {
 }
 
 #[test]
+fn repeated_parameter_names_are_not_split_into_modules() {
+    // A sloppy function may repeat a parameter name, which the parser
+    // accepts without an error; in an ES module it is an early error.
+    let sloppy = r#"
+        (function() {
+            function a1() { return 1; }
+            function a2() { return a1() + 1; }
+            function a3() { return a2() * 2; }
+            function a4() { return a3() + 3; }
+            function a5() { return a4() - 1; }
+
+            function b1() { return 10; }
+            function b2() { return b1() + 10; }
+            function b3() { return b2() * 20; }
+            function b4() { return b3() + 30; }
+            function b5() { return b4() - 10; }
+            function pick(x, x) { return x; }
+            console.log(pick(1, 2));
+            console.log(a5(), b5());
+        })();
+    "#;
+    assert!(
+        split(sloppy).is_none(),
+        "repeated parameter names must not authorize scope-hoist extraction"
+    );
+    let strict = sloppy.replace("pick(x, x)", "pick(y, x)");
+    assert!(
+        split(&strict).is_some(),
+        "the same input with distinct parameter names still splits"
+    );
+}
+
+#[test]
+fn repeated_block_function_declarations_are_not_split_into_modules() {
+    // Two function declarations of one name in one block are legal in a
+    // sloppy script (Annex B) and an early error in an ES module.
+    let input = r#"
+        (function() {
+            function a1() { return 1; }
+            function a2() { return a1() + 1; }
+            function a3() { return a2() * 2; }
+            function a4() { return a3() + 3; }
+            function a5() { return a4() - 1; }
+
+            function b1() { return 10; }
+            function b2() { return b1() + 10; }
+            function b3() { return b2() * 20; }
+            function b4() { return b3() + 30; }
+            function b5() { return b4() - 10; }
+            { function twice() { return 1; } function twice() { return 2; } console.log(twice()); }
+            console.log(a5(), b5());
+        })();
+    "#;
+    assert!(
+        split(input).is_none(),
+        "repeated block function declarations must not authorize scope-hoist extraction"
+    );
+}
+
+#[test]
 fn splits_independent_groups() {
     // Two clearly independent groups of functions + an entry using both.
     let input = r#"

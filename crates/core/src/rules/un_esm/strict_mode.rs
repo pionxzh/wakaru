@@ -44,10 +44,23 @@ use crate::utils::paren::strip_parens;
 ///
 /// Legacy octal numbers and escapes are not here: [`normalize_legacy_literals`]
 /// rewrites them.
-pub(super) fn has_strict_only_syntax(module: &Module) -> bool {
+pub(crate) fn has_strict_only_syntax(module: &Module) -> bool {
+    has_strict_only_expression_syntax(module)
+        || crate::output_validate::has_esm_declaration_conflict(module)
+}
+
+/// [`has_strict_only_syntax`] without the top-level declaration conflicts,
+/// for a caller that settles those itself: the scope-hoist split keeps one
+/// declaration of a top-level name a script repeats.
+pub(crate) fn has_nested_strict_only_syntax(module: &Module) -> bool {
+    has_strict_only_expression_syntax(module)
+        || crate::output_validate::has_nested_esm_declaration_conflict(module)
+}
+
+fn has_strict_only_expression_syntax(module: &Module) -> bool {
     let mut finder = StrictOnlySyntax::default();
     module.visit_with(&mut finder);
-    finder.found || crate::output_validate::has_esm_declaration_conflict(module)
+    finder.found
 }
 
 #[derive(Default)]

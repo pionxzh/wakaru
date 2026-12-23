@@ -10,6 +10,7 @@ use swc_core::common::{sync::Lrc, SourceMap, Span, Spanned, DUMMY_SP, GLOBALS};
 use swc_core::ecma::ast::*;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
+use crate::rules::has_nested_strict_only_syntax;
 use crate::rules::rename_utils::collect_module_names;
 
 use super::emit_esm::{
@@ -17,8 +18,8 @@ use super::emit_esm::{
     make_named_import_stmt_with_aliases, try_promote_fn_class_export, FilenameDedupStyle,
 };
 use super::{
-    has_strict_mode_syntax_hazard, module_item_declared_names, spans_byte_ranges, BundleFormat,
-    SourcePositions, UnpackResult, UnpackedModule,
+    module_item_declared_names, spans_byte_ranges, BundleFormat, SourcePositions, UnpackResult,
+    UnpackedModule,
 };
 
 const MIN_DECLARATIONS: usize = 10;
@@ -168,7 +169,7 @@ pub fn trace_scope_hoisted(source: &str) -> Option<ScopeHoistTrace> {
         if !recoverable_parse_errors.is_empty() {
             return None;
         }
-        if has_strict_mode_syntax_hazard(&module) {
+        if has_nested_strict_only_syntax(&module) {
             return None;
         }
         let body = split_scope_body(&module)?;
@@ -311,7 +312,11 @@ fn split_from_module(
     origin: ScopeHoistSource,
     positions: SourcePositions,
 ) -> Option<UnpackResult> {
-    if has_strict_mode_syntax_hazard(module) {
+    // The split emits ES modules, which are strict and parse under the
+    // module goal: a construct only a sloppy script allows would make one
+    // fail to load, so the input stays whole. A top-level name the script
+    // declares more than once is the split's own to settle.
+    if has_nested_strict_only_syntax(module) {
         return None;
     }
 

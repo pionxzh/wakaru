@@ -237,6 +237,7 @@ pub(crate) use un_esm::{
     is_webpack_harmony_module, keeps_whole_value_commonjs, lower_export_getter_helpers,
     lower_webpack_export_definitions, lowers_to_commonjs_namespace, EsbuildImportHelpers,
 };
+pub(crate) use un_esm::{has_nested_strict_only_syntax, has_strict_only_syntax};
 pub use un_esmodule_flag::UnEsmoduleFlag;
 pub use un_export_rename::UnExportRename;
 pub use un_for_of::UnForOf;

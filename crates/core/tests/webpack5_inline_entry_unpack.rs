@@ -1827,6 +1827,26 @@ fn bundle_calling_decode(before: &str, after: &str) -> String {
 }
 
 #[test]
+fn sloppy_only_code_before_the_bootstrap_keeps_the_bundle_whole() {
+    // The prelude would export `decode` and so be an ES module, where the
+    // repeated parameter name is an early error: the input stays one file.
+    // shape: hypothetical (a sloppy banner ahead of a webpack 5 bootstrap).
+    let source = bundle_calling_decode(
+        r#"var strings = ["value", "after"];
+var decode = function (i, i) { return strings[i]; };"#,
+        "globalThis.after = decode(1);",
+    );
+
+    let pairs = expect_unpack(&source, "bundle.js");
+    assert!(
+        !pairs.iter().any(|(name, _)| name == "prelude.js"),
+        "a sloppy-only prelude must not be emitted, got {:?}",
+        pairs.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+#[test]
 fn module_reading_a_declaration_before_the_bootstrap_imports_it_from_the_prelude() {
     // The module calls `decode`, which the code before the bootstrap
     // declares at the top level: a global in the input, module-scoped once

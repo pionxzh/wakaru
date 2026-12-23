@@ -26,6 +26,7 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::module_path::relative_import_specifier;
 use crate::rules::eval_utils::{has_dynamic_scope_construct, node_has_dynamic_scope_construct};
+use crate::rules::has_strict_only_syntax;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
 use crate::rules::un_esbuild_keep_names::is_name_descriptor;
 use crate::unpacker::chunk_prelude::declares_top_level;
@@ -607,7 +608,9 @@ impl PreludeNames {
 /// The prelude file `filename`: `items` in source order, then an export of
 /// `exported` when there is any. With `strict` (the items ran in strict
 /// code whose directive they do not carry), a script prelude starts with
-/// `"use strict"`.
+/// `"use strict"`. `None` when the prelude exports a name and holds a
+/// construct only a sloppy script allows: the exports make it an ES module,
+/// which would fail to load.
 pub(super) fn prelude_module(
     items: &[&ModuleItem],
     exported: Vec<Atom>,
@@ -616,6 +619,7 @@ pub(super) fn prelude_module(
     cm: &Lrc<SourceMap>,
 ) -> Option<UnpackedModule> {
     let mut body: Vec<ModuleItem> = items.iter().map(|item| (*item).clone()).collect();
+    let has_module_decl = !exported.is_empty();
     if strict && !module_runs_strict(&body) {
         body.insert(0, ModuleItem::Stmt(use_strict_directive()));
     }
@@ -645,6 +649,9 @@ pub(super) fn prelude_module(
         body,
         shebang: None,
     };
+    if has_module_decl && has_strict_only_syntax(&prelude) {
+        return None;
+    }
     let (code, generated_source_map) = emit_module_with_source_map(&prelude, cm.clone()).ok()?;
     Some(UnpackedModule {
         id: filename.trim_end_matches(".js").to_string(),
