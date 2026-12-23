@@ -19,11 +19,11 @@ use super::decl_utils::{
     binding_id, collect_decl_binding_ids, collect_pat_names, collect_var_decl_binding_ids,
 };
 use super::eval_utils::{is_direct_eval_call, module_has_with_stmt};
-use super::helper_matcher::{binding_key, ident_matches_binding};
+use super::helper_matcher::binding_key;
 use super::remove_void::finalize_synthesized_undefined;
 use super::rename_utils::{rename_bindings, BindingId, BindingRename};
 use super::state_machine::{
-    invert_condition, stmts_contain_state_opcode_return, CatchBindings, ForwardJumpJoin,
+    invert_condition, stmts_contain_state_opcode_return, CatchBindings, CatchTemp, ForwardJumpJoin,
     IndexLoopContinueMode, OpcodeReturnScan, StateMachineProgram,
 };
 use super::transpiler_helper_utils::{
@@ -1054,34 +1054,20 @@ fn decode_state_machine(
     // Catch-region temps. TSC lowers `catch (error)` to a function-scoped temp
     // assigned from `_a.sent()` (`error_1 = _a.sent(); use(error_1)`). We fold
     // that alias back into the synthesized `error` catch binding.
-    let mut catch_aliases: Vec<BindingKey> = Vec::new();
-    let folded_aliases: HashSet<Atom> = flat
-        .iter()
-        .filter_map(|(_, stmt)| catch_sent_alias(&state_param, stmt))
-        .map(|(name, _)| name)
-        .collect();
-    let mut catch_bindings = CatchBindings::for_cases(&cases, &folded_aliases);
+    let (mut catch_bindings, flat) =
+        CatchBindings::fold_temps(&cases, flat, &trys, &state_param, |stmt| {
+            catch_sent_alias(&state_param, stmt).map(CatchTemp::Local)
+        });
     for (idx, stmt) in flat {
         if is_standalone_sent(&state_param, &stmt) {
             // Standalone _a.sent(); -- the caller discards the yielded value. Drop.
             continue;
         }
-        let catch_binding = catch_bindings.for_label(idx, &trys);
-        if catch_binding.is_none() {
-            catch_aliases.clear();
-        }
-        if let Some(catch_binding) = &catch_binding {
-            // `error_1 = _a.sent()` aliases the caught value. Record it and drop
-            // the assignment; later references resolve to the `error` binding.
-            if let Some(alias) = catch_sent_alias(&state_param, &stmt) {
-                catch_aliases.push(alias);
-                continue;
-            }
-            // Rewrite both `_a.sent()` and any recorded alias to `error`.
-            let mut replacer = CatchValueReplacer {
+        if let Some(catch_binding) = catch_bindings.for_label(idx, &trys) {
+            // At the catch label `_a.sent()` is the caught value.
+            let mut replacer = SentReplacer {
                 state_param: state_param.clone(),
-                aliases: catch_aliases.clone(),
-                replacement: Box::new(Expr::Ident(catch_binding.clone())),
+                replacement: Box::new(Expr::Ident(catch_binding)),
             };
             let mut s = stmt;
             s.visit_mut_with(&mut replacer);
@@ -1647,44 +1633,6 @@ impl VisitMut for SentReplacer {
                     *expr = *self.replacement.clone();
                     return;
                 }
-            }
-        }
-        expr.visit_mut_children_with(self);
-    }
-}
-
-/// Replaces `_a.sent()` and any recorded catch-temp aliases with the catch
-/// binding inside a reconstructed catch body.
-struct CatchValueReplacer {
-    state_param: Ident,
-    aliases: Vec<BindingKey>,
-    replacement: Box<Expr>,
-}
-
-impl VisitMut for CatchValueReplacer {
-    fn visit_mut_function(&mut self, _func: &mut Function) {}
-
-    fn visit_mut_arrow_expr(&mut self, _arrow: &mut ArrowExpr) {}
-
-    fn visit_mut_expr(&mut self, expr: &mut Expr) {
-        if let Expr::Call(call) = expr {
-            if let Some(mem) = call.callee.as_expr().and_then(|e| e.as_member()) {
-                if is_state_param_ref(&mem.obj, &self.state_param)
-                    && is_ident_prop(&mem.prop, "sent")
-                {
-                    *expr = *self.replacement.clone();
-                    return;
-                }
-            }
-        }
-        if let Expr::Ident(id) = expr {
-            if self
-                .aliases
-                .iter()
-                .any(|key| ident_matches_binding(id, key))
-            {
-                *expr = *self.replacement.clone();
-                return;
             }
         }
         expr.visit_mut_children_with(self);

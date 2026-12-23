@@ -6,12 +6,15 @@ use swc_core::common::{Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignOp, AssignTarget, BlockStmt, Bool, BreakStmt, CatchClause,
     CondExpr, ContinueStmt, Expr, ExprOrSpread, ExprStmt, ForStmt, Function, Ident, IfStmt, Lit,
-    Pat, SimpleAssignTarget, Stmt, SwitchCase, TryStmt, UnaryExpr, UnaryOp, WhileStmt,
+    MemberExpr, Pat, SimpleAssignTarget, Stmt, SwitchCase, TryStmt, UnaryExpr, UnaryOp, WhileStmt,
 };
-use swc_core::ecma::visit::{Visit, VisitWith};
+use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::decl_utils::fresh_binding_ident;
-use super::helper_matcher::{binding_key, BindingKey};
+use super::helper_matcher::{
+    binding_key, expr_matches_binding, ident_matches_binding, member_prop_name, BindingKey,
+};
+use super::rename_utils::{rename_bindings, BindingRename};
 
 #[derive(Clone, Copy)]
 pub(crate) enum OpcodeReturnScan {
@@ -86,15 +89,23 @@ pub(crate) struct StateMachineProgram {
 pub(crate) struct CatchBindings {
     name: Atom,
     idents: Vec<Option<Ident>>,
+    /// Names a new catch parameter must not take.
+    used_names: HashSet<Atom>,
 }
 
 impl Default for CatchBindings {
     fn default() -> Self {
-        Self {
-            name: Atom::from("error"),
-            idents: Vec::new(),
-        }
+        Self::avoiding(HashSet::default())
     }
+}
+
+/// Where a lowered machine keeps the value a catch clause caught.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum CatchTemp {
+    /// A hoisted local: `error_1 = _a.sent()`, `_t = _context.v`.
+    Local(BindingKey),
+    /// A slot on the state object: `_context.t0 = _context.catch(0)`.
+    StateSlot(Atom),
 }
 
 impl CatchBindings {
@@ -115,16 +126,130 @@ impl CatchBindings {
         for case in cases {
             case.visit_with(&mut names);
         }
-        let mut name = Atom::from("error");
-        let mut suffix = 1usize;
-        while names.0.contains(&name) && !folded_aliases.contains(&name) {
-            name = Atom::from(format!("error_{suffix}"));
-            suffix += 1;
-        }
+        names.0.retain(|name| !folded_aliases.contains(name));
+        Self::avoiding(names.0)
+    }
+
+    fn avoiding(mut used_names: HashSet<Atom>) -> Self {
+        let name = unused_catch_name(&used_names);
+        used_names.insert(name.clone());
         Self {
             name,
             idents: Vec::new(),
+            used_names,
         }
+    }
+
+    /// Folds the temp each catch region stores its caught value in back into
+    /// the region's binding, and returns that binding set with the statements.
+    ///
+    /// The temp is a function-wide variable, so the catch body can use it in
+    /// any of its labels (a yield or a branch starts a new one), in a closure,
+    /// and as an assignment target. All of those become the catch parameter. A
+    /// local that is also used where no catch parameter of its own is in scope
+    /// keeps its assignment (`error_1 = error`) and every use.
+    ///
+    /// `catch_temp` matches the statement that stores the caught value.
+    pub(crate) fn fold_temps(
+        cases: &[SwitchCase],
+        mut stmts: Vec<(usize, Stmt)>,
+        trys: &[TryRegion],
+        state_param: &Ident,
+        catch_temp: impl Fn(&Stmt) -> Option<CatchTemp>,
+    ) -> (Self, Vec<(usize, Stmt)>) {
+        // (statement index, region, temp)
+        let stores: Vec<(usize, usize, CatchTemp)> = stmts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (label, stmt))| {
+                let region = trys.iter().position(|region| region[1] == Some(*label))?;
+                Some((index, region, catch_temp(stmt)?))
+            })
+            .collect();
+        // Each folded temp with the labels it is used at and the region whose
+        // binding replaces it there.
+        let mut folds: Vec<(CatchTemp, Vec<(usize, usize)>)> = Vec::new();
+        let mut folded_stores: HashSet<usize> = HashSet::default();
+        for (_, _, temp) in &stores {
+            if folds.iter().any(|(folded, _)| folded == temp) {
+                continue;
+            }
+            let own: Vec<_> = stores.iter().filter(|store| store.2 == *temp).collect();
+            let owner_of = |label: usize| {
+                let mut owners = own.iter().map(|store| store.1);
+                owners.find(|&region| catch_label_range(&trys[region]).contains(&label))
+            };
+            // Two catches sharing one variable are told apart by their labels,
+            // which one inside the other would make ambiguous.
+            let nested = own.iter().any(|store| {
+                trys[store.1][1].is_some_and(|label| owner_of(label) != Some(store.1))
+            });
+            let mut uses = Vec::new();
+            let mut escapes = false;
+            for (index, (label, stmt)) in stmts.iter().enumerate() {
+                if own.iter().any(|store| store.0 == index)
+                    || !stmt_uses_catch_temp(stmt, temp, state_param)
+                {
+                    continue;
+                }
+                match owner_of(*label) {
+                    Some(region) => uses.push((*label, region)),
+                    None => escapes = true,
+                }
+            }
+            if nested || (escapes && matches!(temp, CatchTemp::Local(_))) {
+                continue;
+            }
+            folded_stores.extend(own.iter().map(|store| store.0));
+            folds.push((temp.clone(), uses));
+        }
+
+        let folded_names: HashSet<Atom> = folds
+            .iter()
+            .filter_map(|(temp, _)| match temp {
+                CatchTemp::Local((name, _)) => Some(name.clone()),
+                CatchTemp::StateSlot(_) => None,
+            })
+            .collect();
+        let mut bindings = Self::for_cases(cases, &folded_names);
+        // A catch inside another one hides the outer parameter when both print
+        // the same name. Where the inner body uses the outer value, rename it.
+        for &(label, region) in folds.iter().flat_map(|(_, uses)| uses) {
+            for (inner, try_region) in trys.iter().enumerate() {
+                let range = catch_label_range(try_region);
+                if inner != region
+                    && range.contains(&label)
+                    && catch_label_range(&trys[region]).contains(&range.start)
+                {
+                    bindings.give_own_name(inner);
+                }
+            }
+        }
+
+        for (temp, uses) in &folds {
+            for (label, stmt) in &mut stmts {
+                if let Some(&(_, region)) = uses.iter().find(|(used_at, _)| used_at == label) {
+                    replace_catch_temp(stmt, temp, state_param, &bindings.for_region(region));
+                }
+            }
+        }
+        let stmts = stmts
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !folded_stores.contains(index))
+            .map(|(_, stmt)| stmt)
+            .collect();
+        (bindings, stmts)
+    }
+
+    /// Gives `region` a parameter name no other region has.
+    fn give_own_name(&mut self, region: usize) {
+        if self.for_region(region).sym != self.name {
+            return;
+        }
+        let name = unused_catch_name(&self.used_names);
+        self.used_names.insert(name.clone());
+        self.idents[region] = Some(fresh_binding_ident(name, DUMMY_SP));
     }
 
     /// The binding for `label_idx` when that label starts a catch region.
@@ -146,6 +271,121 @@ impl CatchBindings {
         self.idents[region]
             .get_or_insert_with(|| fresh_binding_ident(self.name.clone(), DUMMY_SP))
             .clone()
+    }
+}
+
+fn unused_catch_name(used_names: &HashSet<Atom>) -> Atom {
+    let mut name = Atom::from("error");
+    let mut suffix = 1usize;
+    while used_names.contains(&name) {
+        name = Atom::from(format!("error_{suffix}"));
+        suffix += 1;
+    }
+    name
+}
+
+/// The labels of a region's catch body; empty when it has no catch.
+fn catch_label_range(region: &TryRegion) -> Range<usize> {
+    let [_, catch_start, finally_start, next] = *region;
+    match catch_start {
+        Some(start) => start..finally_start.or(next).unwrap_or(usize::MAX),
+        None => 0..0,
+    }
+}
+
+fn is_state_slot(member: &MemberExpr, slot: &Atom, state_param: &Ident) -> bool {
+    expr_matches_binding(&member.obj, &binding_key(state_param))
+        && member_prop_name(&member.prop, slot)
+}
+
+fn stmt_uses_catch_temp(stmt: &Stmt, temp: &CatchTemp, state_param: &Ident) -> bool {
+    struct Finder<'a> {
+        temp: &'a CatchTemp,
+        state_param: &'a Ident,
+        found: bool,
+    }
+    impl Visit for Finder<'_> {
+        fn visit_ident(&mut self, ident: &Ident) {
+            self.found |=
+                matches!(self.temp, CatchTemp::Local(key) if ident_matches_binding(ident, key));
+        }
+
+        fn visit_member_expr(&mut self, member: &MemberExpr) {
+            self.found |= matches!(
+                self.temp,
+                CatchTemp::StateSlot(slot) if is_state_slot(member, slot, self.state_param)
+            );
+            member.visit_children_with(self);
+        }
+    }
+    let mut finder = Finder {
+        temp,
+        state_param,
+        found: false,
+    };
+    stmt.visit_with(&mut finder);
+    finder.found
+}
+
+fn replace_catch_temp(stmt: &mut Stmt, temp: &CatchTemp, state_param: &Ident, binding: &Ident) {
+    struct SlotReplacer<'a> {
+        slot: &'a Atom,
+        state_param: &'a Ident,
+        binding: &'a Ident,
+    }
+    impl VisitMut for SlotReplacer<'_> {
+        fn visit_mut_expr(&mut self, expr: &mut Expr) {
+            if matches!(expr, Expr::Member(member) if is_state_slot(member, self.slot, self.state_param))
+            {
+                *expr = Expr::Ident(self.binding.clone());
+                return;
+            }
+            expr.visit_mut_children_with(self);
+        }
+
+        fn visit_mut_simple_assign_target(&mut self, target: &mut SimpleAssignTarget) {
+            if matches!(target, SimpleAssignTarget::Member(member) if is_state_slot(member, self.slot, self.state_param))
+            {
+                *target = SimpleAssignTarget::Ident(self.binding.clone().into());
+                return;
+            }
+            target.visit_mut_children_with(self);
+        }
+    }
+
+    /// Moves the renamed identifiers from the temp's context to the catch
+    /// parameter's, so both name one binding.
+    struct Rebinder<'a> {
+        renamed: BindingKey,
+        binding: &'a Ident,
+    }
+    impl VisitMut for Rebinder<'_> {
+        fn visit_mut_ident(&mut self, ident: &mut Ident) {
+            if ident_matches_binding(ident, &self.renamed) {
+                ident.ctxt = self.binding.ctxt;
+            }
+        }
+    }
+
+    match temp {
+        CatchTemp::StateSlot(slot) => stmt.visit_mut_with(&mut SlotReplacer {
+            slot,
+            state_param,
+            binding,
+        }),
+        CatchTemp::Local(key) => {
+            rename_bindings(
+                stmt,
+                &[BindingRename {
+                    old: key.clone(),
+                    new: binding.sym.clone(),
+                }],
+            );
+            stmt.visit_mut_with(&mut Rebinder {
+                renamed: (binding.sym.clone(), key.1),
+                binding,
+            });
+        }
     }
 }
 

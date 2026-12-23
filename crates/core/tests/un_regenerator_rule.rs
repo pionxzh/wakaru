@@ -3924,6 +3924,104 @@ function g(error) {
     );
 }
 
+#[test]
+fn catch_temp_is_folded_past_a_yield() {
+    // Regenerator keeps the caught value in `_context.t0` until the end of the
+    // catch body, which the yield splits into two cases.
+    let input = r#"
+var _marked = regeneratorRuntime.mark(g);
+function g() {
+  return regeneratorRuntime.wrap(function(_context) {
+    while (1) switch (_context.prev = _context.next) {
+      case 0:
+        _context.prev = 0;
+        _context.next = 3;
+        return first();
+      case 3:
+        _context.next = 10;
+        break;
+      case 5:
+        _context.prev = 5;
+        _context.t0 = _context["catch"](0);
+        _context.next = 9;
+        return second(_context.t0);
+      case 9:
+        report(function() { return _context.t0; }, _context.t0.message);
+      case 10:
+      case "end":
+        return _context.stop();
+    }
+  }, _marked, null, [[0, 5]]);
+}
+"#;
+    let expected = r#"
+function* g() {
+  try {
+    yield first();
+  } catch (error) {
+    yield second(error);
+    report(function() {
+      return error;
+    }, error.message);
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn catch_temp_is_folded_past_a_yield_in_new_runtime() {
+    // Babel 7.28 output for
+    // `catch (e) { if (e.retry) { yield second(); return e.value; } throw e; }`.
+    let input = r#"
+var _marked = _regenerator().m(g);
+function g() {
+  var _t;
+  return _regenerator().w(function (_context) {
+    while (1) switch (_context.p = _context.n) {
+      case 0:
+        _context.p = 0;
+        _context.n = 1;
+        return first();
+      case 1:
+        _context.n = 5;
+        break;
+      case 2:
+        _context.p = 2;
+        _t = _context.v;
+        if (!_t.retry) {
+          _context.n = 4;
+          break;
+        }
+        _context.n = 3;
+        return second();
+      case 3:
+        return _context.a(2, _t.value);
+      case 4:
+        throw _t;
+      case 5:
+        return _context.a(2);
+    }
+  }, _marked, null, [[0, 2]]);
+}
+"#;
+    let expected = r#"
+function* g() {
+  var _t;
+  try {
+    yield first();
+  } catch (error) {
+    if (error.retry) {
+      yield second();
+      return error.value;
+    }
+    throw error;
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
 // ── try regions entered through a conditional jump ──────────────────────────
 
 #[test]

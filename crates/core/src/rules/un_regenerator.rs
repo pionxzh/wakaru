@@ -27,7 +27,7 @@ use super::helper_matcher::{
 };
 use super::remove_void::finalize_synthesized_undefined;
 use super::state_machine::{
-    invert_condition, stmts_contain_state_opcode_return, CatchBindings, ForwardJumpJoin,
+    invert_condition, stmts_contain_state_opcode_return, CatchBindings, CatchTemp, ForwardJumpJoin,
     IndexLoopContinueMode, OpcodeReturnScan, StateMachineProgram,
 };
 use super::transpiler_helper_utils::{
@@ -1980,15 +1980,6 @@ fn decode_babel_state_machine(
     mut trys: Vec<[Option<usize>; 4]>,
 ) -> Vec<Stmt> {
     infer_try_region_nexts(&mut trys, &cases);
-    let folded_aliases: HashSet<Atom> = cases
-        .iter()
-        .flat_map(|case| case.cons.iter())
-        .filter_map(|stmt| match extract_catch_value_alias(state_param, stmt)? {
-            CatchValueAlias::LocalIdent((name, _)) => Some(name),
-            CatchValueAlias::StateMember(_) => None,
-        })
-        .collect();
-    let mut catch_bindings = CatchBindings::for_cases(&cases, &folded_aliases);
     // Collect (label_idx, stmt) pairs
     let mut flat: Vec<(usize, Stmt)> = Vec::new();
     let mut skip_delegate_result_assignments: HashSet<(usize, usize)> = HashSet::default();
@@ -2000,8 +1991,6 @@ fn decode_babel_state_machine(
         };
         let next_case_label = next_numeric_case_label(&cases, idx);
 
-        let mut catch_aliases = Vec::new();
-        let catch_binding = catch_bindings.for_label(idx, &trys);
         let stmts = &case.cons;
         // The label the decoded statements belong to. Regenerator numbers
         // every instruction but only emits a `case` for jump targets, so a try
@@ -2060,30 +2049,17 @@ fn decode_babel_state_machine(
                 continue;
             }
 
-            if catch_binding.is_some() {
-                if let Some(alias) = extract_catch_value_alias(state_param, stmt) {
-                    catch_aliases.push(alias);
-                    i += 1;
-                    continue;
-                }
-                // A minifier drops the unused temp of `_t = _ctx.v` and keeps
-                // the bare read. It hands over the caught value and is not
-                // part of the catch body.
-                if is_discarded_catch_value_read(state_param, stmt) {
-                    i += 1;
-                    continue;
-                }
+            // A minifier drops the unused temp of `_t = _ctx.v` and keeps the
+            // bare read. It hands over the caught value and is not part of the
+            // catch body.
+            if trys.iter().any(|region| region[1] == Some(idx))
+                && is_discarded_catch_value_read(state_param, stmt)
+            {
+                i += 1;
+                continue;
             }
 
-            let mut stmt = stmt.clone();
-            if let Some(catch_binding) = &catch_binding {
-                let mut replacer = CatchValueReplacer {
-                    state_param: state_param.clone(),
-                    aliases: catch_aliases.clone(),
-                    replacement: Box::new(Expr::Ident(catch_binding.clone())),
-                };
-                stmt.visit_mut_with(&mut replacer);
-            }
+            let stmt = stmt.clone();
 
             if let Some((decoded, consumed)) = decode_nested_state_jump(state_param, &stmts[i..]) {
                 flat.push((label, decoded));
@@ -2234,6 +2210,11 @@ fn decode_babel_state_machine(
             i += 1;
         }
     }
+
+    let (mut catch_bindings, flat) =
+        CatchBindings::fold_temps(&cases, flat, &trys, state_param, |stmt| {
+            extract_catch_temp(state_param, stmt)
+        });
 
     // Phase 2: merge _ctx.sent with previous yield
     let mut output: Vec<(usize, Stmt)> = Vec::new();
@@ -3295,13 +3276,7 @@ struct SentReplacer {
     replacement: Box<Expr>,
 }
 
-#[derive(Clone)]
-enum CatchValueAlias {
-    StateMember(Atom),
-    LocalIdent(BindingKey),
-}
-
-fn extract_catch_value_alias(state_param: &Ident, stmt: &Stmt) -> Option<CatchValueAlias> {
+fn extract_catch_temp(state_param: &Ident, stmt: &Stmt) -> Option<CatchTemp> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
         return None;
     };
@@ -3317,12 +3292,12 @@ fn extract_catch_value_alias(state_param: &Ident, stmt: &Stmt) -> Option<CatchVa
         if !is_state_param_ref(&left_member.obj, state_param) {
             return None;
         }
-        return member_prop_atom(&left_member.prop).map(CatchValueAlias::StateMember);
+        return member_prop_atom(&left_member.prop).map(CatchTemp::StateSlot);
     }
 
     if is_sent_access(state_param, &assign.right) {
         let ident = assign.left.as_simple()?.as_ident()?;
-        return Some(CatchValueAlias::LocalIdent((ident.sym.clone(), ident.ctxt)));
+        return Some(CatchTemp::Local((ident.sym.clone(), ident.ctxt)));
     }
 
     None
@@ -3346,49 +3321,6 @@ fn is_state_catch_call(state_param: &Ident, expr: &Expr) -> bool {
         return false;
     };
     is_state_param_ref(&member.obj, state_param) && member_prop_name(&member.prop, "catch")
-}
-
-struct CatchValueReplacer {
-    state_param: Ident,
-    aliases: Vec<CatchValueAlias>,
-    replacement: Box<Expr>,
-}
-
-impl VisitMut for CatchValueReplacer {
-    fn visit_mut_function(&mut self, _func: &mut Function) {}
-
-    fn visit_mut_arrow_expr(&mut self, _arrow: &mut ArrowExpr) {}
-
-    fn visit_mut_expr(&mut self, expr: &mut Expr) {
-        if is_sent_access(&self.state_param, expr) {
-            *expr = *self.replacement.clone();
-            return;
-        }
-
-        if let Expr::Ident(id) = expr {
-            if self.aliases.iter().any(|alias| {
-                matches!(alias, CatchValueAlias::LocalIdent((sym, ctxt)) if id.sym == *sym && id.ctxt == *ctxt)
-            }) {
-                *expr = *self.replacement.clone();
-                return;
-            }
-        }
-
-        if let Expr::Member(member) = expr {
-            if is_state_param_ref(&member.obj, &self.state_param) {
-                if let Some(prop) = member_prop_atom(&member.prop) {
-                    if self.aliases.iter().any(|alias| {
-                        matches!(alias, CatchValueAlias::StateMember(alias_prop) if *alias_prop == prop)
-                    }) {
-                        *expr = *self.replacement.clone();
-                        return;
-                    }
-                }
-            }
-        }
-
-        expr.visit_mut_children_with(self);
-    }
 }
 
 impl VisitMut for SentReplacer {

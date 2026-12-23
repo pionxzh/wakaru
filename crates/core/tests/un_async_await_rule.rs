@@ -2960,6 +2960,147 @@ function* fetch_items(source, error) {
     assert_eq_normalized(&apply(input), expected);
 }
 
+#[test]
+fn catch_temp_is_folded_past_an_await() {
+    // Every `await` and every branch in a catch body starts a new case. The
+    // caught value's temp is one variable for the whole function, so its uses
+    // in the later cases are the catch parameter as well.
+    let input = r#"
+function save(doc) {
+  return __awaiter(this, void 0, void 0, function () {
+    var e_1;
+    return __generator(this, function (_a) {
+      switch (_a.label) {
+        case 0:
+          _a.trys.push([0, 2, , 5]);
+          return [4 /*yield*/, write(doc)];
+        case 1:
+          return [2 /*return*/, _a.sent()];
+        case 2:
+          e_1 = _a.sent();
+          if (!e_1.retry) return [3 /*break*/, 4];
+          return [4 /*yield*/, rollback(doc)];
+        case 3:
+          _a.sent();
+          return [2 /*return*/, { e_1 }];
+        case 4:
+          e_1 = wrap(e_1);
+          report(function () { return e_1.message; });
+          throw e_1;
+        case 5:
+          return [2 /*return*/];
+      }
+    });
+  });
+}
+"#;
+    let expected = r#"
+async function save(doc) {
+  try {
+    return await write(doc);
+  } catch (error) {
+    if (error.retry) {
+      await rollback(doc);
+      return { e_1: error };
+    }
+    error = wrap(error);
+    report(function() {
+      return error.message;
+    });
+    throw error;
+  }
+}
+"#;
+    let output = render(&format!("{TS_HELPERS}\n{input}\nexport {{ save }};"));
+    assert_eq_normalized(&output, &format!("{expected}\nexport {{ save }};"));
+}
+
+#[test]
+fn nested_catch_does_not_hide_the_outer_caught_value() {
+    let input = r#"
+function f() {
+  var a_1, b_1;
+  return __generator(this, function (_a) {
+    switch (_a.label) {
+      case 0:
+        _a.trys.push([0, 2, , 7]);
+        return [4 /*yield*/, first()];
+      case 1:
+        _a.sent();
+        return [3 /*break*/, 7];
+      case 2:
+        a_1 = _a.sent();
+        _a.label = 3;
+      case 3:
+        _a.trys.push([3, 5, , 6]);
+        return [4 /*yield*/, second()];
+      case 4:
+        _a.sent();
+        return [3 /*break*/, 6];
+      case 5:
+        b_1 = _a.sent();
+        report(a_1, b_1);
+        return [3 /*break*/, 6];
+      case 6: return [3 /*break*/, 7];
+      case 7: return [2 /*return*/];
+    }
+  });
+}
+"#;
+    let expected = r#"
+function* f() {
+  var a_1, b_1;
+  try {
+    yield first();
+  } catch (error) {
+    try {
+      yield second();
+    } catch (error_1) {
+      report(error, error_1);
+    }
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn catch_temp_read_after_the_try_keeps_its_assignment() {
+    let input = r#"
+function f() {
+  var err;
+  return __generator(this, function (_a) {
+    switch (_a.label) {
+      case 0:
+        _a.trys.push([0, 2, , 3]);
+        return [4 /*yield*/, first()];
+      case 1:
+        _a.sent();
+        return [3 /*break*/, 3];
+      case 2:
+        err = _a.sent();
+        report(err);
+        return [3 /*break*/, 3];
+      case 3: return [2 /*return*/, err];
+    }
+  });
+}
+"#;
+    let expected = r#"
+function* f() {
+  var err;
+  try {
+    yield first();
+  } catch (error) {
+    err = error;
+    report(err);
+  }
+  return err;
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
 // ── try regions entered through a conditional jump ──────────────────────────
 
 #[test]
