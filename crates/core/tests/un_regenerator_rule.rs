@@ -6655,3 +6655,141 @@ function myGen(receiver, flag, arg) {
         "a temp read after the block must keep its write:\n{output}"
     );
 }
+
+// ── nested loops and jumps out of a loop body ───────────────────────────────
+
+/// Babel 7.28 output for a generator whose machine has the given cases.
+fn new_runtime_generator(cases: &str) -> String {
+    format!(
+        r#"
+var _marked = _regenerator().m(run);
+function run() {{
+  var i, j;
+  return _regenerator().w(function (_context) {{
+    while (1) switch (_context.n) {{
+      {cases}
+    }}
+  }}, _marked);
+}}
+"#
+    )
+}
+
+#[test]
+fn nested_index_loops_keep_both_updates() {
+    let input = new_runtime_generator(
+        r#"
+      case 0:
+        i = 0;
+      case 1:
+        if (!(i < 2)) { _context.n = 6; break; }
+        j = 0;
+      case 2:
+        if (!(j < 2)) { _context.n = 4; break; }
+        _context.n = 3;
+        return work(i, j);
+      case 3:
+        j++;
+        _context.n = 2;
+        break;
+      case 4:
+        done(i);
+      case 5:
+        i++;
+        _context.n = 1;
+        break;
+      case 6:
+        return _context.a(2);
+"#,
+    );
+    let expected = r#"
+function* run() {
+  var i, j;
+  i = 0;
+  while (true) {
+    if (!(i < 2)) break;
+    j = 0;
+    for (; j < 2; j++) {
+      yield work(i, j);
+    }
+    done(i);
+    i++;
+  }
+}
+"#;
+    assert_eq_normalized(&apply(&input), expected);
+}
+
+#[test]
+fn jump_over_an_else_if_chain_is_not_the_back_edge() {
+    // `for (; i < 3; i++) { if (i === 0) { yield a(); } else if (i === 1) { yield b(); } c(); }`.
+    // The first jump after the loop guard only leaves the first branch. A loop
+    // that ends there never reaches the update, so the machine stays as it is.
+    let input = new_runtime_generator(
+        r#"
+      case 0:
+        i = 0;
+      case 1:
+        if (!(i < 3)) { _context.n = 6; break; }
+        if (!(i === 0)) { _context.n = 3; break; }
+        _context.n = 2;
+        return a();
+      case 2:
+        _context.n = 4;
+        break;
+      case 3:
+        if (!(i === 1)) { _context.n = 4; break; }
+        _context.n = 4;
+        return b();
+      case 4:
+        c();
+      case 5:
+        i++;
+        _context.n = 1;
+        break;
+      case 6:
+        return _context.a(2);
+"#,
+    );
+    let output = apply(&input);
+    assert!(
+        output.contains("_regenerator().w("),
+        "should leave the machine unrecovered, got:\n{output}"
+    );
+}
+
+#[test]
+fn break_of_an_outer_loop_is_not_a_continue() {
+    // `outer: for (; i < 3; i++) for (j = 0; j < 3; j++) { if (stop(i)) break outer; yield work(i, j); }`
+    // has no form without a label, so the machine stays as it is.
+    let input = new_runtime_generator(
+        r#"
+      case 0:
+        i = 0;
+      case 1:
+        if (!(i < 3)) { _context.n = 6; break; }
+        j = 0;
+      case 2:
+        if (!(j < 3)) { _context.n = 5; break; }
+        if (stop(i)) { _context.n = 6; break; }
+        _context.n = 3;
+        return work(i, j);
+      case 3:
+      case 4:
+        j++;
+        _context.n = 2;
+        break;
+      case 5:
+        i++;
+        _context.n = 1;
+        break;
+      case 6:
+        return _context.a(2);
+"#,
+    );
+    let output = apply(&input);
+    assert!(
+        output.contains("_regenerator().w("),
+        "should leave the machine unrecovered, got:\n{output}"
+    );
+}

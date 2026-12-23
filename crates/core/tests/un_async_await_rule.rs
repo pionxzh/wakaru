@@ -3440,6 +3440,103 @@ async function r(r) {
     assert_eq_normalized(&render(input), expected);
 }
 
+// ── nested loops and continue targets ───────────────────────────────────────
+
+#[test]
+fn continue_of_an_outer_loop_leaves_the_inner_loop() {
+    // `outer: for (; i < 3; i++) for (j = 0; j < 3; j++) { if (skip(j)) continue outer; await work(i, j); }`:
+    // the first jump after the outer guard is the inner guard's or the inner
+    // back-edge, neither of which ends the outer loop.
+    let input = r#"
+function run() {
+  var i, j;
+  return __generator(this, function (_a) {
+    switch (_a.label) {
+      case 0:
+        i = 0;
+        _a.label = 1;
+      case 1:
+        if (!(i < 3)) return [3 /*break*/, 6];
+        j = 0;
+        _a.label = 2;
+      case 2:
+        if (!(j < 3)) return [3 /*break*/, 5];
+        if (skip(j)) return [3 /*break*/, 5];
+        return [4 /*yield*/, work(i, j)];
+      case 3:
+        _a.sent();
+        _a.label = 4;
+      case 4:
+        j++;
+        return [3 /*break*/, 2];
+      case 5:
+        i++;
+        return [3 /*break*/, 1];
+      case 6: return [2 /*return*/];
+    }
+  });
+}
+"#;
+    let expected = r#"
+function* run() {
+  var i, j;
+  i = 0;
+  while (true) {
+    if (!(i < 3)) break;
+    j = 0;
+    for (; j < 3; j++) {
+      if (skip(j)) break;
+      yield work(i, j);
+    }
+    i++;
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn continue_in_a_loop_without_a_test_runs_the_update() {
+    // `for (;; i++) { v = yield read(i); if (v === 1) continue; use(v); }`:
+    // the jump to the update is not the loop's break.
+    let input = r#"
+function run() {
+  var i, v;
+  return __generator(this, function (_a) {
+    switch (_a.label) {
+      case 0:
+        i = 0;
+        _a.label = 1;
+      case 1: return [4 /*yield*/, read(i)];
+      case 2:
+        v = _a.sent();
+        if (v === 1) return [3 /*break*/, 3];
+        if (v === 3) return [2 /*return*/, v];
+        use(v);
+        _a.label = 3;
+      case 3:
+        i++;
+        return [3 /*break*/, 1];
+      case 4: return [2 /*return*/];
+    }
+  });
+}
+"#;
+    let expected = r#"
+function* run() {
+  var i, v;
+  i = 0;
+  for (;; i++) {
+    v = yield read(i);
+    if (v === 1) continue;
+    if (v === 3) return v;
+    use(v);
+  }
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
 // ── early return inside a loop body ─────────────────────────────────────────
 
 #[test]

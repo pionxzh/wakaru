@@ -986,8 +986,9 @@ fn recover_index_loops_labeled(
 /// A bare back-edge `goto HEAD` with no exit guard ahead of it is a
 /// `for (;;)` loop: the statements at or after `HEAD` that were already
 /// emitted are its body. A jump inside the body to the label right after the
-/// back-edge is a `break`; a jump back to `HEAD` is a `continue`; any other
-/// jump keeps the loop unrecovered.
+/// back-edge is a `break`; a jump back to `HEAD` is a `continue`, and so is a
+/// jump to a final statement that is the loop's update. Any other jump keeps
+/// the loop unrecovered.
 fn try_recover_unconditional_loop(
     result: &mut Vec<(usize, Stmt)>,
     back_edge: &(usize, Stmt),
@@ -1009,10 +1010,22 @@ fn try_recover_unconditional_loop(
         .iter()
         .map(|(_, stmt)| stmt.clone())
         .collect();
-    convert_jump_returns(&mut body, label + 1, head)?;
+    let break_target = label + 1;
+    let mut continue_target = head;
+    let mut update = None;
+    if let Some(target) = single_continue_target(&body, break_target).filter(|t| *t > head) {
+        // `continue` in `for (;; update)`: it runs what follows its target.
+        let update_start = result.iter().position(|(label, _)| *label >= target)?;
+        if update_start + 1 != result.len() {
+            return None;
+        }
+        update = Some(expr_stmt_expr(&body.pop()?)?);
+        continue_target = target;
+    }
+    convert_jump_returns(&mut body, break_target, continue_target)?;
     let loop_label = result[body_start].0;
     result.truncate(body_start);
-    Some((loop_label, recovered_loop_stmt(None, None, body)))
+    Some((loop_label, recovered_loop_stmt(None, update, body)))
 }
 
 /// Build a recovered loop in its final form. The state-machine rules run
@@ -1090,12 +1103,23 @@ fn try_recover_index_loop(
     }
 
     let head = return_jump_target(&stmts[final_return_idx]);
+    // The first jump after the guard may belong to something else: a forward
+    // jump over an `else` branch, or the back-edge of a loop inside this one.
+    // Its own back-edge returns to the guard or before it, and the guard leaves
+    // the loop only when it jumps past that back-edge.
+    if head.is_some_and(|head| head > labels[0] || break_target <= labels[final_return_idx]) {
+        return None;
+    }
     let continue_target = continue_target_for_loop(
         &stmts[1..final_return_idx],
         &stmts[final_return_idx],
         break_target,
         continue_mode,
     )?;
+    // A jump past the back-edge leaves an enclosing loop (`break outer`).
+    if head.is_some() && continue_target > labels[final_return_idx] {
+        return None;
+    }
     let update_idx = match head {
         Some(head) => loop_update_start(
             stmts,
