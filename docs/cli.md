@@ -370,6 +370,14 @@ positions its extractor recorded in the bundle. Code the unpacker or the rules
 synthesized (imports, exports, runtime glue) has no such position and keeps
 its name.
 
+With `--unpack=inspect`, the map also splits a module that concatenates
+several original files (webpack's module concatenation) into one module per
+file, at the path the map names (`webpack://app/./src/api.ts` becomes
+`src/api.js`). The module keeps its filename and imports the others in their
+original order. Code a minifier moved between files stays where it ended up,
+and the split modules may not run in the bundle's order, like the rest of
+`--unpack=inspect` output.
+
 `--emit-source-map` writes a `.map` file alongside each decompiled JavaScript
 output file, mapping the output back to the input. Vue SFC sidecars from
 `--vue-sfc` do not get source maps. Unlike input `--source-map`, this option is

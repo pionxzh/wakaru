@@ -760,6 +760,7 @@ fn unpack_prepared_inputs_impl(
                         options.emit_source_map || has_input_map,
                         scope_hoist_policy.render_mode(),
                         options.level,
+                        origins.last().and_then(Option::as_deref),
                     )?
                 };
                 let (result, prepared, module_failures, module_notes) = detected.into_parts();
@@ -1216,6 +1217,7 @@ fn maybe_split_detected_bundle(
     materialize: bool,
     render_mode: scope_hoist::ScopeHoistRenderMode,
     level: RewriteLevel,
+    origin: Option<&source_index::InputOrigin>,
 ) -> Result<DetectedBundle> {
     if !split_nested_scope && !materialize {
         return Ok(result);
@@ -1234,6 +1236,7 @@ fn maybe_split_detected_bundle(
             &excluded,
             SourcePositions::from_output_source_maps(materialize),
             level,
+            origin,
         );
         detected.prepared = std::iter::repeat_with(|| None)
             .take(detected.result.modules.len())

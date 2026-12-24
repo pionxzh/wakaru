@@ -12,6 +12,7 @@ use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::VisitMutWith;
 
 use super::super::io::parse_js;
+use super::source_index::InputOrigin;
 use super::{recover_late_esm_from_factory_iifes, LateEsmRecoveryOptions};
 use crate::rules::{apply_rules, PipelineMode, RewriteLevel, RulePipelineOptions};
 use crate::unpacker::{
@@ -33,6 +34,7 @@ pub(super) fn maybe_split_scope_hoisted_modules(
         &HashSet::default(),
         positions,
         level,
+        None,
     )
 }
 
@@ -43,10 +45,16 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
     excluded_filenames: &HashSet<String>,
     positions: SourcePositions,
     level: RewriteLevel,
+    by_source: Option<&InputOrigin>,
 ) -> UnpackResult {
     if !enabled {
         return result;
     }
+    // Splitting along an input map's files links the modules without cycle
+    // merging, so only the inspection policy uses it.
+    let by_source = by_source.filter(|origin| {
+        render_mode == scope_hoist::ScopeHoistRenderMode::Inspect && origin.input_map().is_some()
+    });
 
     let mut modules = Vec::new();
     let mut did_split = false;
@@ -55,11 +63,40 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
         .iter()
         .map(|module| module.filename.clone())
         .collect();
+    let mut taken = original_filenames.clone();
 
     for module in result.modules {
         if excluded_filenames.contains(&module.filename) {
             modules.push(module);
             continue;
+        }
+        if let Some(origin) = by_source {
+            if let Some(split) =
+                split_nested_module_by_source(&module, origin, &taken, positions, level)
+            {
+                let split_modules = adopt_source_split(&module, split.modules);
+                let mut available_filenames = taken.clone();
+                available_filenames
+                    .extend(split_modules.iter().map(|module| module.filename.clone()));
+                // A specifier the unsplit module could not resolve either
+                // (an id outside the input) may stay unresolved.
+                available_filenames.extend(
+                    extract_static_relative_imports(&module.code)
+                        .into_iter()
+                        .filter_map(|spec| {
+                            resolve_relative_module_filename(&module.filename, &spec)
+                        })
+                        .filter(|filename| !taken.contains(filename)),
+                );
+                if scope_split_imports_resolve(&split_modules, &available_filenames)
+                    && scope_split_modules_parse(&split_modules)
+                {
+                    did_split = true;
+                    taken.extend(split_modules.iter().map(|module| module.filename.clone()));
+                    modules.extend(split_modules);
+                    continue;
+                }
+            }
         }
         match split_nested_scope_hoisted_module(&module, render_mode, positions, level) {
             Some(split) => {
@@ -123,6 +160,198 @@ fn split_nested_scope_hoisted_module(
     .filter(is_usable_nested_split)
 }
 
+/// Split `module` along the original files its input's source map names,
+/// after ESM recovery and after the map's names replace the minified ones.
+/// The input map makes positions recorded in every run, so the recovered
+/// module's provenance is always known.
+fn split_nested_module_by_source(
+    module: &UnpackedModule,
+    origin: &InputOrigin,
+    taken: &HashSet<String>,
+    positions: SourcePositions,
+    level: RewriteLevel,
+) -> Option<UnpackResult> {
+    let input_map = origin.input_map()?;
+    let offsets = InputOffsets::of(module)?;
+    let source_at = |offset: u32| -> Option<u32> {
+        let (line, col) = origin.position(offsets.input_offset(offset)?)?;
+        let token = input_map.lookup_token(line, col)?;
+        token.has_source().then(|| token.get_src_id())
+    };
+    let filename = |source: u32| source_output_filename(input_map.get_source(source).unwrap_or(""));
+    let partition = scope_hoist::SourcePartition {
+        source_at: &source_at,
+        filename: &filename,
+        entry_filename: &module.filename,
+        taken,
+    };
+    with_recovered_module(
+        &module.code,
+        &module.filename,
+        level,
+        |recovered, cm, unresolved_mark| {
+            if references_commonjs_beyond_esmodule_marker(recovered, unresolved_mark) {
+                return None;
+            }
+            // Names first: the split links its modules by the names their
+            // bindings have, so recovered names become the imported ones.
+            let file = cm.files().first().cloned()?;
+            let position = |pos: swc_core::common::BytePos| {
+                if pos < file.start_pos || pos >= file.end_pos {
+                    return None;
+                }
+                origin.position(offsets.input_offset(pos.0 - file.start_pos.0)?)
+            };
+            let mut renamed = recovered.clone();
+            crate::sourcemap_rename::apply_sourcemap_renames_at(
+                &mut renamed,
+                input_map,
+                unresolved_mark,
+                &position,
+            );
+            // The rules drop parentheses the printer needs back.
+            renamed.visit_mut_with(&mut swc_core::ecma::transforms::base::fixer::fixer(None));
+            scope_hoist::split_module_by_source(&renamed, cm, &partition, positions)
+        },
+    )
+    .filter(is_usable_nested_split)
+}
+
+/// [`references_commonjs_wrapper`] outside top-level ES module markers
+/// ([`scope_hoist::is_esmodule_marker`]). The source split keeps those in the entry, which keeps the
+/// parent's identity, so the entry reads as the unsplit module did.
+fn references_commonjs_beyond_esmodule_marker(
+    module: &swc_core::ecma::ast::Module,
+    unresolved_mark: Mark,
+) -> bool {
+    let rest = swc_core::ecma::ast::Module {
+        span: module.span,
+        body: module
+            .body
+            .iter()
+            .filter(|item| !scope_hoist::is_esmodule_marker(item))
+            .cloned()
+            .collect(),
+        shebang: None,
+    };
+    references_commonjs_wrapper(&rest, unresolved_mark)
+}
+
+/// The output path for an original file a source map names: the path below
+/// any scheme and project prefix (`webpack://app/./src/a.ts` gives
+/// `src/a.js`), with `.` and `..` segments dropped and a script extension
+/// replaced by `.js`.
+fn source_output_filename(source: &str) -> String {
+    let path = source.split(['?', '#']).next().unwrap_or("");
+    let path = path.split_once("://").map_or(path, |(_, rest)| rest);
+    let path = path.split_once("/./").map_or(path, |(_, rest)| rest);
+    let segments: Vec<String> = path
+        .replace('\\', "/")
+        .split('/')
+        .filter(|segment| !matches!(*segment, "" | "." | ".."))
+        .map(|segment| {
+            segment
+                .chars()
+                .map(|ch| match ch {
+                    ':' | '*' | '"' | '<' | '>' | '|' => '_',
+                    ch if ch.is_control() => '_',
+                    ch => ch,
+                })
+                .collect()
+        })
+        .collect();
+    let Some((last, dirs)) = segments.split_last() else {
+        return "module.js".to_string();
+    };
+    let stem = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .find_map(|extension| last.strip_suffix(extension))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(last);
+    let mut filename = dirs.join("/");
+    if !filename.is_empty() {
+        filename.push('/');
+    }
+    filename.push_str(stem);
+    filename.push_str(".js");
+    filename
+}
+
+/// Carry a source split's modules over to the parent's identity and input
+/// positions, and move each child's relative specifiers, written from the
+/// parent's directory, to the child's own.
+fn adopt_source_split(
+    parent: &UnpackedModule,
+    split_modules: Vec<UnpackedModule>,
+) -> Vec<UnpackedModule> {
+    split_modules
+        .into_iter()
+        .map(|mut module| {
+            module.source_ranges = if parent.mapped_in_every_mode {
+                map_generated_ranges_to_source(&parent.generated_source_map, &module.source_ranges)
+                    .unwrap_or_default()
+            } else {
+                parent.source_ranges.clone()
+            };
+            module.inspection_context_ranges = Vec::new();
+            module.source_input = parent.source_input.clone();
+            module.generated_source_map = InputOffsets::of(parent)
+                .map(|offsets| offsets.compose(&module.generated_source_map))
+                .unwrap_or_default();
+            module.verbatim_source_offset = None;
+            if module.is_entry {
+                module.id = parent.id.clone();
+                module.is_entry = parent.is_entry;
+            } else {
+                module.id = format!("{}/{}", parent.id, module.id);
+                let edits =
+                    rebase_relative_imports(&module.code, &parent.filename, &module.filename);
+                apply_text_edits(&mut module, edits);
+            }
+            module
+        })
+        .collect()
+}
+
+/// Edits that rewrite each relative specifier of `code`, written for a module
+/// at `from_filename`, for a module at `to_filename` instead.
+fn rebase_relative_imports(
+    code: &str,
+    from_filename: &str,
+    to_filename: &str,
+) -> Vec<(usize, usize, String)> {
+    let from_dir: Vec<&str> = from_filename
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.split('/').filter(|part| !part.is_empty()).collect())
+        .unwrap_or_default();
+    scan_static_relative_imports(code)
+        .into_iter()
+        .filter_map(|import| {
+            // The target relative to the output root; `..` segments that
+            // climb above it stay in front.
+            let mut climbs = 0usize;
+            let mut parts: Vec<&str> = from_dir.clone();
+            for part in import.specifier.split('/') {
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        if parts.pop().is_none() {
+                            climbs += 1;
+                        }
+                    }
+                    part => parts.push(part),
+                }
+            }
+            let target = std::iter::repeat_n("..", climbs)
+                .chain(parts)
+                .collect::<Vec<_>>()
+                .join("/");
+            let rebased = scope_hoist::relative_import_specifier(to_filename, &target);
+            (rebased != import.specifier).then_some((import.start, import.end, rebased))
+        })
+        .collect()
+}
+
 fn is_usable_nested_split(split: &UnpackResult) -> bool {
     split.modules.len() > 1 && has_nontrivial_scope_split_entry(split)
 }
@@ -132,7 +361,9 @@ fn has_nontrivial_scope_split_entry(split: &UnpackResult) -> bool {
         .modules
         .iter()
         .find(|module| module.is_entry)
-        .is_some_and(|module| module.code.contains("from \"./"))
+        .is_some_and(|module| {
+            module.code.contains("from \"./") || module.code.contains("import \"./")
+        })
 }
 
 fn split_esm_recovered_scope_hoisted_module(
@@ -664,7 +895,10 @@ fn resolve_relative_module_filename(current_filename: &str, specifier: &str) -> 
     }
 
     let mut resolved = parts.join("/");
-    if !resolved.ends_with(".js") {
+    let has_script_extension = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .any(|extension| resolved.ends_with(extension));
+    if !has_script_extension {
         resolved.push_str(".js");
     }
     Some(resolved)
@@ -674,6 +908,53 @@ fn resolve_relative_module_filename(current_filename: &str, specifier: &str) -> 
 mod tests {
     use super::*;
     use crate::unpacker::BundleFormat;
+
+    #[test]
+    fn source_paths_become_output_paths_below_scheme_and_project() {
+        assert_eq!(
+            source_output_filename("webpack://app/./src/api/request.ts"),
+            "src/api/request.js"
+        );
+        assert_eq!(
+            source_output_filename("webpack:///./src/view.jsx?abcd"),
+            "src/view.js"
+        );
+        assert_eq!(
+            source_output_filename("../../src/styles.less"),
+            "src/styles.less.js"
+        );
+        assert_eq!(source_output_filename("webpack:///"), "module.js");
+        assert_eq!(source_output_filename("a:b/c*d.js"), "a_b/c_d.js");
+    }
+
+    #[test]
+    fn relative_specifiers_move_with_the_module_that_holds_them() {
+        let edits = rebase_relative_imports(
+            r#"import a from "./lib/a.js"; require("../vendor/b.js"); import "./c.js";"#,
+            "src/entry.js",
+            "src/feature/deep/child.js",
+        );
+        let rebased: Vec<&str> = edits.iter().map(|(_, _, new)| new.as_str()).collect();
+        assert_eq!(
+            rebased,
+            ["../../lib/a.js", "../../../vendor/b.js", "../../c.js"]
+        );
+        // A specifier that climbs above the output root keeps climbing.
+        let edits = rebase_relative_imports(r#"import x from "../x.js";"#, "entry.js", "a/b.js");
+        assert_eq!(edits[0].2, "../../x.js");
+    }
+
+    #[test]
+    fn script_extensions_resolve_as_written() {
+        assert_eq!(
+            resolve_relative_module_filename("src/app/view.js", "../Shell.jsx").as_deref(),
+            Some("src/Shell.jsx")
+        );
+        assert_eq!(
+            resolve_relative_module_filename("src/app/view.js", "./data.json").as_deref(),
+            Some("src/app/data.json.js")
+        );
+    }
 
     #[test]
     fn child_filenames_never_climb_out_of_a_dot_stem_parent() {

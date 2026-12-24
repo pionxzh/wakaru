@@ -1473,6 +1473,30 @@ Renaming keeps names unique per scope and drops any rename that changes
 resolution (see `sourcemap_rename.rs`). An input re-prepared by the
 lazy-helper link keeps its origin, map included.
 
+Under `--unpack=inspect`, an input map also splits a concatenated module
+along the original files the map names (`split_nested_module_by_source` in
+`scope_split.rs`, `split_module_by_source` in `scope_hoist.rs`). The
+module goes through the same ESM recovery as the heuristic nested split, then
+source-map renaming, so the names that link the files are the recovered ones.
+A multi-declarator declaration is split per declarator, since a minifier joins
+declarations from different files. Each top-level item goes to the file most
+of its identifiers map to, an item with no mapped identifier stays with the
+item before it, and a name declared more than once stays with its first
+declaration's file. A minifier that inlined one file's code into another
+leaves that code with the file it now sits in.
+
+Each file becomes a module at its original path below the map's scheme and
+project prefix (`webpack://app/./src/a.ts` → `src/a.js`); a path another
+module already holds gets a numbered name. The entry keeps the extracted
+module's filename, its module declarations, webpack's ES module marker, and
+the items of the file it is named after, and imports every other file in the
+order its first item ran. Relative specifiers move with the item that holds
+them. The split merges no cycle, so like the rest of Inspect output its ES
+module evaluation order can differ from the order the concatenation ran in.
+A module whose map names fewer than two files, or whose split does not parse
+or resolve, goes to the heuristic split instead. A direct scope-hoisted asset
+(no detector) uses the heuristic split only.
+
 ## Running the output
 
 Unpack output targets Node's rules for ESM and CommonJS. Most modules come

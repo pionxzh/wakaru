@@ -11,3 +11,6 @@ wakaru-core.workspace = true
 anyhow.workspace = true
 ruzstd.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+sourcemap.workspace = true

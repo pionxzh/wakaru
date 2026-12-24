@@ -560,6 +560,7 @@ fn render_scope_hoist_plan(
         inspection_context_by_item.as_deref(),
         cm,
         positions,
+        None,
     )?;
     Some(UnpackResult::without_cycle_warnings(
         modules,
@@ -2640,6 +2641,7 @@ fn emit_clusters(
     inspection_context_by_item: Option<&[usize]>,
     cm: Lrc<SourceMap>,
     positions: SourcePositions,
+    final_filenames: Option<Vec<String>>,
 ) -> Option<Vec<UnpackedModule>> {
     let dynamic_require_helpers = collect_dynamic_require_helpers(body);
     let esbuild_to_esm_helpers = collect_esbuild_to_esm_helpers(body);
@@ -2753,23 +2755,46 @@ fn emit_clusters(
     // Assign final filenames first so synthesized imports point at the same
     // paths the caller will write. Chunk names are derived from minified
     // bindings, so collisions are common in scope-concatenated packages.
-    let mut seen_filenames = HashSet::default();
-    let filenames: Vec<String> = clusters
-        .iter()
-        .map(|c| {
-            if c.is_entry {
-                dedup_cluster_filename("entry.js", &mut seen_filenames)
-            } else {
-                let name = derive_chunk_name(items, c);
-                dedup_cluster_filename(&format!("{name}.js"), &mut seen_filenames)
-            }
-        })
-        .collect();
+    let has_final_filenames = final_filenames.is_some();
+    // With final filenames, every module writes its imports as the entry
+    // would, like the imports it inherits from the unsplit module; the
+    // caller moves them to each module's own directory.
+    let import_base = has_final_filenames
+        .then(|| clusters.iter().position(|cluster| cluster.is_entry))
+        .flatten();
+    let filenames: Vec<String> = final_filenames.unwrap_or_else(|| {
+        let mut seen_filenames = HashSet::default();
+        clusters
+            .iter()
+            .map(|c| {
+                if c.is_entry {
+                    dedup_cluster_filename("entry.js", &mut seen_filenames)
+                } else {
+                    let name = derive_chunk_name(items, c);
+                    dedup_cluster_filename(&format!("{name}.js"), &mut seen_filenames)
+                }
+            })
+            .collect()
+    });
 
     let mut modules = Vec::new();
 
     for (ci, cluster) in clusters.iter().enumerate() {
         let mut module_items: Vec<ModuleItem> = Vec::new();
+
+        // A source split's entry loads every other module in body order.
+        if cluster.is_entry && has_final_filenames {
+            let mut others: Vec<usize> = (0..clusters.len())
+                .filter(|&other| other != ci && !clusters[other].item_indices.is_empty())
+                .collect();
+            others.sort_by_key(|&other| clusters[other].item_indices[0]);
+            module_items.extend(others.into_iter().map(|other| {
+                make_named_import_stmt_with_aliases(
+                    &[],
+                    &relative_import_specifier(&filenames[ci], &filenames[other]),
+                )
+            }));
+        }
 
         if !cluster.is_entry {
             module_items.extend(imports_for_references(
@@ -2787,7 +2812,10 @@ fn emit_clusters(
                 .collect();
             module_items.push(make_named_import_stmt_with_aliases(
                 &names,
-                &filenames[*producer_index],
+                &relative_import_specifier(
+                    &filenames[import_base.unwrap_or(ci)],
+                    &filenames[*producer_index],
+                ),
             ));
         }
 
@@ -2892,6 +2920,11 @@ fn emit_clusters(
 
         let id = if cluster.is_entry {
             "entry".to_string()
+        } else if has_final_filenames {
+            filenames[ci]
+                .strip_suffix(".js")
+                .unwrap_or(&filenames[ci])
+                .to_string()
         } else {
             derive_chunk_name(items, cluster)
         };
@@ -3151,6 +3184,29 @@ fn derive_chunk_name(items: &[TopLevelItem], cluster: &Cluster) -> String {
     format!("chunk_{}", cluster.item_indices[0])
 }
 
+/// The specifier that imports `to` from `from`, both paths relative to one
+/// output root. `to` may start with `..` segments that climb above it.
+pub(crate) fn relative_import_specifier(from: &str, to: &str) -> String {
+    let from_dir: Vec<&str> = from
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.split('/').collect())
+        .unwrap_or_default();
+    let to_parts: Vec<&str> = to.split('/').collect();
+    let common = from_dir
+        .iter()
+        .zip(&to_parts[..to_parts.len() - 1])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let ups = from_dir.len() - common;
+    let mut specifier = if ups == 0 {
+        "./".to_string()
+    } else {
+        "../".repeat(ups)
+    };
+    specifier.push_str(&to_parts[common..].join("/"));
+    specifier
+}
+
 fn dedup_cluster_filename(filename: &str, seen: &mut HashSet<String>) -> String {
     dedup_filename(
         filename,
@@ -3168,3 +3224,299 @@ fn dedup_cluster_filename(filename: &str, seen: &mut HashSet<String>) -> String 
 #[cfg(test)]
 #[path = "scope_hoist_tests.rs"]
 mod tests;
+
+// ---------------------------------------------------------------------------
+// Partition by original source file
+// ---------------------------------------------------------------------------
+
+/// What an input source map says about a scope-hoisted module: the original
+/// file each position of its text comes from, and the output filename of
+/// each original file.
+pub(crate) struct SourcePartition<'a> {
+    /// The original file index for a byte offset into the module's text.
+    pub(crate) source_at: &'a dyn Fn(u32) -> Option<u32>,
+    /// The output filename (relative to the output root) for an original
+    /// file index.
+    pub(crate) filename: &'a dyn Fn(u32) -> String,
+    /// The filename the entry keeps.
+    pub(crate) entry_filename: &'a str,
+    /// Filenames other modules already hold.
+    pub(crate) taken: &'a HashSet<String>,
+}
+
+/// Split `module`, parsed into `cm`, into one module per original file named by `partition`.
+///
+/// Each top-level item goes to the file most of its identifiers map to; a
+/// multi-declarator declaration is split per declarator first, since a
+/// minifier joins declarations from different files. An item with no mapped
+/// identifier stays with the item before it. The entry keeps the module
+/// declarations, and the items of the file it is named after, and imports
+/// every other module for its effects, in the order their first items ran.
+///
+/// Every module's relative specifiers are written from the entry's
+/// directory, as the unsplit module wrote them; the caller rebases them.
+///
+/// The modules are linked by `import` with no cycle merging, so the output
+/// is for reading: ES module evaluation order can differ from the order the
+/// concatenation ran in.
+pub(crate) fn split_module_by_source(
+    module: &Module,
+    cm: Lrc<SourceMap>,
+    partition: &SourcePartition<'_>,
+    positions: SourcePositions,
+) -> Option<UnpackResult> {
+    if has_nested_strict_only_syntax(module) {
+        return None;
+    }
+    let body = split_scope_body(module)?;
+    let body = split_declarators(&body);
+    let labels: Vec<Option<u32>> = body
+        .iter()
+        .map(|item| majority_source(item, &cm, partition.source_at))
+        .collect();
+    let items = collect_top_level_items(&body);
+    let (mut clusters, cluster_sources) = source_clusters(&body, &items, &labels)?;
+
+    // The module is often named after the file at the concatenation's root:
+    // that file's items stay in the entry instead of a renamed sibling.
+    let stem = |filename: &str| -> String {
+        filename
+            .rsplit_once('.')
+            .filter(|(_, extension)| !extension.contains('/'))
+            .map_or(filename, |(stem, _)| stem)
+            .to_string()
+    };
+    let entry_stem = stem(partition.entry_filename);
+    let entry_index = clusters.iter().position(|cluster| cluster.is_entry)?;
+    let mut named = Vec::with_capacity(clusters.len());
+    let mut kept = Vec::with_capacity(clusters.len());
+    for (index, (cluster, source)) in clusters.drain(..).zip(cluster_sources).enumerate() {
+        let filename = source.map(|source| (partition.filename)(source));
+        if index != entry_index && filename.as_deref().map(stem) == Some(entry_stem.clone()) {
+            named.push((index, None, cluster, true));
+        } else {
+            named.push((index, filename, cluster, false));
+        }
+    }
+    let mut root_items = Vec::new();
+    for (_, _, cluster, into_entry) in &mut named {
+        if *into_entry {
+            root_items.append(&mut cluster.item_indices);
+        }
+    }
+    let mut seen = partition.taken.clone();
+    seen.insert(partition.entry_filename.to_string());
+    let mut filenames = Vec::with_capacity(named.len());
+    for (index, filename, mut cluster, into_entry) in named {
+        if into_entry {
+            continue;
+        }
+        if index == entry_index {
+            cluster.item_indices.append(&mut root_items);
+            cluster.item_indices.sort_unstable();
+            filenames.push(partition.entry_filename.to_string());
+        } else {
+            let filename = filename.unwrap_or_else(|| "module.js".to_string());
+            filenames.push(dedup_cluster_filename(&filename, &mut seen));
+        }
+        kept.push(cluster);
+    }
+    let clusters = kept;
+    if clusters.len() < 2 {
+        return None;
+    }
+    let modules = emit_clusters(
+        &body,
+        &items,
+        clusters,
+        None,
+        cm,
+        positions,
+        Some(filenames),
+    )?;
+    (modules.len() >= 2)
+        .then(|| UnpackResult::without_cycle_warnings(modules, BundleFormat::ScopeHoisted))
+}
+
+/// The original file most identifiers of `item` map to; ties go to the
+/// lower index.
+fn majority_source(
+    item: &ModuleItem,
+    cm: &SourceMap,
+    source_at: &dyn Fn(u32) -> Option<u32>,
+) -> Option<u32> {
+    struct Votes<'a> {
+        cm: &'a SourceMap,
+        source_at: &'a dyn Fn(u32) -> Option<u32>,
+        counts: HashMap<u32, usize>,
+    }
+    impl Visit for Votes<'_> {
+        fn visit_ident(&mut self, ident: &Ident) {
+            if ident.span.is_dummy() {
+                return;
+            }
+            let offset = self.cm.lookup_byte_offset(ident.span.lo).pos.0;
+            if let Some(source) = (self.source_at)(offset) {
+                *self.counts.entry(source).or_default() += 1;
+            }
+        }
+    }
+    let mut votes = Votes {
+        cm,
+        source_at,
+        counts: HashMap::default(),
+    };
+    item.visit_with(&mut votes);
+    votes
+        .counts
+        .into_iter()
+        .max_by_key(|&(source, count)| (count, Reverse(source)))
+        .map(|(source, _)| source)
+}
+
+/// Group items by original file. Returns the clusters in body order, the
+/// entry included, and each cluster's original file (`None` for the entry).
+/// `None` when fewer than two original files hold items.
+fn source_clusters(
+    body: &[ModuleItem],
+    items: &[TopLevelItem],
+    labels: &[Option<u32>],
+) -> Option<(Vec<Cluster>, Vec<Option<u32>>)> {
+    // Module declarations and the ES module marker belong to the
+    // entry; every other item takes its own file, or the file of the item
+    // before it.
+    let entry_bound =
+        |item: &ModuleItem| matches!(item, ModuleItem::ModuleDecl(_)) || is_esmodule_marker(item);
+    let mut assigned: Vec<Option<u32>> = Vec::with_capacity(body.len());
+    let mut previous = None;
+    for (item, label) in body.iter().zip(labels) {
+        if entry_bound(item) {
+            assigned.push(None);
+            continue;
+        }
+        if label.is_some() {
+            previous = *label;
+        }
+        assigned.push(previous);
+    }
+    // Items before the first mapped one join it.
+    let first = assigned.iter().flatten().next().copied();
+    for (index, item) in body.iter().enumerate() {
+        if assigned[index].is_none() && !entry_bound(item) {
+            assigned[index] = first;
+        }
+    }
+    // A name declared more than once stays in one module: the file of its
+    // first declaration.
+    let mut owner: HashMap<&Atom, Option<u32>> = HashMap::default();
+    for (index, item) in items.iter().enumerate() {
+        if assigned[index].is_none() {
+            continue;
+        }
+        let mut moved_to = None;
+        for name in &item.declared_names {
+            match owner.get(name) {
+                Some(&earlier) if earlier != assigned[index] => moved_to = Some(earlier),
+                Some(_) => {}
+                None => {
+                    owner.insert(name, assigned[index]);
+                }
+            }
+        }
+        if let Some(earlier) = moved_to {
+            assigned[index] = earlier;
+        }
+    }
+
+    // The entry comes first, so it exists even when it holds no item.
+    let mut order: Vec<Option<u32>> = vec![None];
+    let mut members: HashMap<Option<u32>, Vec<usize>> = HashMap::default();
+    members.insert(None, Vec::new());
+    for (index, source) in assigned.iter().enumerate() {
+        let key = *source;
+        let group = members.entry(key).or_insert_with(|| {
+            order.push(key);
+            Vec::new()
+        });
+        group.push(index);
+    }
+    if order.iter().filter(|source| source.is_some()).count() < 2 {
+        return None;
+    }
+    let mut clusters = Vec::with_capacity(order.len());
+    let mut sources = Vec::with_capacity(order.len());
+    for key in order {
+        clusters.push(Cluster {
+            item_indices: members.remove(&key).unwrap_or_default(),
+            is_entry: key.is_none(),
+        });
+        sources.push(key);
+    }
+    Some((clusters, sources))
+}
+
+/// Each multi-declarator `var`/`let`/`const` statement becomes one statement
+/// per declarator, carrying that declarator's span.
+fn split_declarators(body: &[ModuleItem]) -> Vec<ModuleItem> {
+    let mut out = Vec::with_capacity(body.len());
+    for item in body {
+        match item {
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) if var.decls.len() > 1 => {
+                for declarator in &var.decls {
+                    out.push(ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(VarDecl {
+                        span: declarator.span,
+                        ctxt: var.ctxt,
+                        kind: var.kind,
+                        declare: var.declare,
+                        decls: vec![declarator.clone()],
+                    })))));
+                }
+            }
+            _ => out.push(item.clone()),
+        }
+    }
+    out
+}
+
+/// Whether `item` only marks `exports` as an ES module, by shape: webpack's
+/// `require.r(exports);`, or the `Object.defineProperty(exports,
+/// "__esModule", { value: true });` it is lowered to.
+pub(crate) fn is_esmodule_marker(item: &ModuleItem) -> bool {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return false;
+    };
+    let Expr::Call(call) = &*statement.expr else {
+        return false;
+    };
+    let Callee::Expr(callee) = &call.callee else {
+        return false;
+    };
+    let Expr::Member(member) = &**callee else {
+        return false;
+    };
+    let Expr::Ident(object) = &*member.obj else {
+        return false;
+    };
+    let Some(prop) = member.prop.as_ident() else {
+        return false;
+    };
+    let is_exports = |arg: &ExprOrSpread| {
+        arg.spread.is_none()
+            && matches!(&*arg.expr, Expr::Ident(exports) if exports.sym == "exports")
+    };
+    match (object.sym.as_ref(), prop.sym.as_ref(), call.args.as_slice()) {
+        ("require", "r", [target]) => is_exports(target),
+        ("Object", "defineProperty", [target, key, descriptor]) => {
+            is_exports(target)
+                && key.spread.is_none()
+                && matches!(&*key.expr, Expr::Lit(Lit::Str(key)) if key.value == *"__esModule")
+                && descriptor.spread.is_none()
+                && matches!(&*descriptor.expr, Expr::Object(object)
+                    if matches!(object.props.as_slice(), [PropOrSpread::Prop(prop)]
+                        if matches!(&**prop, Prop::KeyValue(kv)
+                            if matches!(&kv.key, PropName::Ident(key) if key.sym == "value")
+                                && matches!(&*kv.value, Expr::Lit(Lit::Bool(Bool { value: true, .. }))))))
+        }
+        _ => false,
+    }
+}

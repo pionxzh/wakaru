@@ -47,6 +47,19 @@ When two original files used the same name in what became one scope, the
 later one gets a suffix: `client` and `client_2`. Wakaru skips a name that
 would make code refer to a different variable.
 
+## Split a concatenated module by file
+
+```bash
+npx wakaru bundle.js --unpack=inspect --source-map bundle.js.map -o out/
+```
+
+A production webpack build often merges many source files into one module.
+With `--unpack=inspect` and a map, Wakaru splits that module back into one
+file per source the map names, at its original path, such as
+`src/api/request.js`. Code the minifier moved from one file into another
+stays where it ended up. Like all `--unpack=inspect` output, the files are
+for reading: they may not run in the order the bundle did.
+
 ## Emit a map for the output
 
 ```bash
