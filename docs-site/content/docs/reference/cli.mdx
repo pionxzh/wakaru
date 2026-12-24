@@ -154,12 +154,14 @@ See [Rewrite levels](/guides/rewrite-levels).
 
 ```bash
 wakaru input.js --source-map input.js.map -o output.js
+wakaru bundle.js --unpack --source-map bundle.js.map -o out/
 wakaru input.js --emit-source-map -o output.js
 wakaru extract input.js.map -o src/
 ```
 
 - `--source-map` uses an input map for identifier recovery and import
-  deduplication (single-file mode only).
+  deduplication. With `--unpack`, pass the one bundle file the map
+  describes; each split module gets the names from its part of the map.
 - `--emit-source-map` writes a `.map` alongside each output file, mapping
   output back to input. Works with `--unpack`, where each module's map
   points into the bundle and does not embed the bundle's text. With

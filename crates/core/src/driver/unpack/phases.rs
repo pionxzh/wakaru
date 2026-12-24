@@ -88,7 +88,7 @@ use crate::rules::{
     VarDeclToLetConst,
 };
 use crate::rules::{is_webpack_harmony_module, keeps_whole_value_commonjs};
-use crate::sourcemap_rename::{apply_sourcemap_renames, parse_sourcemap};
+use crate::sourcemap_rename::apply_sourcemap_renames_at;
 use crate::synthetic_import_cleanup::downgrade_unused_synthetic_imports;
 use crate::unpacker::{
     arrow_iife_call, module_stmts_have_function_level_special_bindings,
@@ -767,6 +767,31 @@ pub(super) fn unpack_multi_module(
     unpack_multi_module_with_plan(modules, NumericRewritePlan::default(), options, &[], None)
 }
 
+/// Recover a Phase 2 module's names from its input's own source map. The
+/// module was parsed from its extracted text, the first file in `cm`; a
+/// span there becomes an input position through `offsets`, and positions
+/// the extractor did not record cast no vote.
+fn apply_input_map_renames(
+    module: &mut Module,
+    input_map: &sourcemap::SourceMap,
+    cm: &Lrc<SourceMap>,
+    unresolved_mark: Mark,
+    offsets: Option<InputOffsets<'_>>,
+    origin: &InputOrigin,
+) {
+    let (Some(offsets), Some(file)) = (offsets, cm.files().first().cloned()) else {
+        return;
+    };
+    let position = |pos: swc_core::common::BytePos| {
+        if pos < file.start_pos || pos >= file.end_pos {
+            return None;
+        }
+        let input_offset = offsets.input_offset(pos.0 - file.start_pos.0)?;
+        origin.position(input_offset)
+    };
+    apply_sourcemap_renames_at(module, input_map, unresolved_mark, &position);
+}
+
 pub(super) fn unpack_multi_module_with_plan(
     mut modules: Vec<PreparedUnpackModule>,
     numeric_rewrite_plan: NumericRewritePlan,
@@ -775,8 +800,10 @@ pub(super) fn unpack_multi_module_with_plan(
     interop: Option<&super::InteropSink>,
 ) -> Result<PreparedUnpackOutput> {
     if options.sourcemap.is_some() {
+        // A module's names come from the map of the input it was extracted
+        // from, so the map belongs to that input, not to the whole run.
         bail!(
-            "input source maps are not supported with unpacking because extracted module coordinates differ from bundle coordinates; use --emit-source-map for output maps"
+            "an unpack source map belongs to its input: prepare the input with prepare_unpack_input_with_source_map"
         );
     }
     let span = tracing::info_span!("unpack_multi_module", count = modules.len());
@@ -822,13 +849,11 @@ pub(super) fn unpack_multi_module_with_plan(
         })
         .collect();
 
-    // Parse the sourcemap once before the loop.
-    let parsed_sourcemap = options
-        .sourcemap
-        .as_deref()
-        .map(parse_sourcemap)
-        .transpose()?;
-    let can_reuse_phase1_ast = parsed_sourcemap.is_none() && !options.emit_source_map;
+    let has_input_map = origins
+        .iter()
+        .flatten()
+        .any(|origin| origin.input_map().is_some());
+    let can_reuse_phase1_ast = !has_input_map && !options.emit_source_map;
     // Filename recovery from provenance markers is a readability rewrite, gated
     // to standard+ like other speculative recovery.
     let recover_filenames = !matches!(options.level, RewriteLevel::Minimal);
@@ -843,8 +868,8 @@ pub(super) fn unpack_multi_module_with_plan(
     // `UnEsm` and extracts the import/export facts. Every module finishes
     // Phase 1a before any runs `UnEsm` (barrier 0). For normal unpacking,
     // keep the normalized AST so Phase 2 can resume after the facts barrier.
-    // Source-map mode still reparses in Phase 2 because sourcemap renaming
-    // depends on the original parser SourceMap.
+    // Source-map modes still reparse in Phase 2: output maps and names from
+    // an input map both read positions in the reparsed module text.
     let prepare_module = |unpacked: &mut PreparedUnpackModule| -> Phase1a {
         if let Some(failure) = unpacked.detector_failure {
             // The factory loader's later lifetime is unproven. Running any
@@ -1376,7 +1401,6 @@ pub(super) fn unpack_multi_module_with_plan(
     let facts_ref = &module_facts;
     let call_required_plan_ref = &call_required_plan;
     let plan_ref = &interface_plan;
-    let sm_ref = &parsed_sourcemap;
     let rename_ref = &rename_map;
     let phase2_inputs: Vec<_> = modules
         .into_iter()
@@ -1591,10 +1615,23 @@ pub(super) fn unpack_multi_module_with_plan(
             // Unpack counterpart of the pipeline's UnConditionals2 cleanup pass.
             module.visit_mut_with(&mut UnConditionals::with_nested_actions(unresolved_mark));
 
-            // Source-map-enhanced passes
-            if let Some(sm) = sm_ref {
+            // Source-map-enhanced passes: names from the map of the input
+            // this module was extracted from.
+            let origin = unpacked
+                .input
+                .and_then(|input| origins.get(input.index())?.as_deref());
+            if let Some((origin, input_map)) =
+                origin.and_then(|origin| Some((origin, origin.input_map()?)))
+            {
                 module.visit_mut_with(&mut ImportDedup);
-                apply_sourcemap_renames(&mut module, sm, &cm, unresolved_mark);
+                apply_input_map_renames(
+                    &mut module,
+                    input_map,
+                    &cm,
+                    unresolved_mark,
+                    InputOffsets::of(&unpacked.module),
+                    origin,
+                );
                 module.visit_mut_with(&mut UnImportRename::new(unresolved_mark));
             }
 
@@ -4541,7 +4578,7 @@ export { helper };
     }
 
     #[test]
-    fn unpack_rejects_bundle_level_input_source_map() {
+    fn unpack_rejects_a_source_map_not_tied_to_an_input() {
         let modules = vec![UnpackedModule {
             id: "entry".to_string(),
             is_entry: true,
@@ -4557,9 +4594,9 @@ export { helper };
                 ..Default::default()
             },
         )
-        .expect_err("bundle-level input maps must be rejected before module renaming");
-        assert!(error.to_string().contains(
-            "input source maps are not supported with unpacking because extracted module coordinates differ from bundle coordinates"
-        ));
+        .expect_err("a map in the options names no input, so no module can read it");
+        assert!(error
+            .to_string()
+            .contains("an unpack source map belongs to its input"));
     }
 }

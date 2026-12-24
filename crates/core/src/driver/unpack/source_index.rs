@@ -13,21 +13,35 @@ use super::super::line_index::LineIndex;
 use crate::unpacker::InputOffsets;
 
 /// The input a module was extracted from, kept only when output source maps
-/// are requested: its name for `sources` and its line index.
+/// are requested or the input has a source map of its own: its name for
+/// `sources`, its line index, and that map.
 pub(crate) struct InputOrigin {
     pub(crate) name: String,
     lines: LineIndex,
+    input_map: Option<sourcemap::SourceMap>,
 }
 
 impl InputOrigin {
-    pub(crate) fn new(name: String, source: &str) -> Self {
+    pub(crate) fn new(name: String, source: &str, input_map: Option<sourcemap::SourceMap>) -> Self {
         // SWC drops a leading byte order mark before assigning positions, and
         // so does a browser decoding the script, so offsets start after it.
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         Self {
             name,
             lines: LineIndex::new(source),
+            input_map,
         }
+    }
+
+    /// The input's own source map, which maps the input to its original
+    /// sources.
+    pub(crate) fn input_map(&self) -> Option<&sourcemap::SourceMap> {
+        self.input_map.as_ref()
+    }
+
+    /// The line and UTF-16 column of a byte offset into the input.
+    pub(crate) fn position(&self, input_offset: u32) -> Option<(u32, u32)> {
+        self.lines.position(input_offset)
     }
 }
 
@@ -52,7 +66,7 @@ pub(crate) fn build_composed_output_sourcemap(
         let extracted_offset = cm.lookup_byte_offset(byte_pos).pos.0;
         let (line, col) = offsets
             .input_offset(extracted_offset)
-            .and_then(|input_offset| origin.lines.position(input_offset))?;
+            .and_then(|input_offset| origin.position(input_offset))?;
         Some((out_loc, line, col, src_id))
     });
     add_innermost_mappings(&mut builder, resolved);

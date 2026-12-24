@@ -31,14 +31,21 @@ whenever a map is available.
 
 ```bash
 npx wakaru input.js --source-map input.js.map -o output.js
+npx wakaru bundle.js --unpack --source-map bundle.js.map -o out/
 ```
 
 Use an input map when you want to keep decompiling the code and improve its
 names. Wakaru can recover identifiers from names recorded in the map or
 from embedded source files.
 
-This works in single-file mode only. `--unpack` rejects input maps because
-the split modules no longer line up with the bundle's coordinates.
+With `--unpack`, pass the one bundle file the map describes. Each split
+module gets names from its own part of the map. Code Wakaru adds, such as
+recovered `import` and `export` statements, has no place in the map and
+keeps the names Wakaru gave it.
+
+When two original files used the same name in what became one scope, the
+later one gets a suffix: `client` and `client_2`. Wakaru skips a name that
+would make code refer to a different variable.
 
 ## Emit a map for the output
 

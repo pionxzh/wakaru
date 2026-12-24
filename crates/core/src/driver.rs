@@ -31,9 +31,10 @@ pub use types::{
 };
 pub use unpack::{
     explain_interop, link_imported_lazy_helpers, prepare_unpack_input,
-    prepare_unpack_input_with_policy, unpack_prepared_inputs, unpack_prepared_inputs_with_policy,
-    EdgeReport, InputHelperExports, InteropReport, ModuleInterop, PreparedInputDetection,
-    PreparedUnpackInput, ProviderReport, ScopeHoistPolicy, SplitRefusal, SplitRefusalReason,
+    prepare_unpack_input_with_policy, prepare_unpack_input_with_source_map, unpack_prepared_inputs,
+    unpack_prepared_inputs_with_policy, EdgeReport, InputHelperExports, InteropReport,
+    ModuleInterop, PreparedInputDetection, PreparedUnpackInput, ProviderReport, ScopeHoistPolicy,
+    SplitRefusal, SplitRefusalReason,
 };
 
 /// Legacy adapters retained for `wakaru-core`'s integration tests.

@@ -104,7 +104,8 @@ pub struct PreparedUnpackInput {
     scope_hoisted: Option<UnpackResult>,
     plain_prepared: Option<PreparedModuleAst>,
     public_path_candidate: bool,
-    /// Present only when output source maps were requested.
+    /// Present only when output source maps were requested or the input has
+    /// a source map of its own.
     origin: Option<Arc<source_index::InputOrigin>>,
     /// Set on a plain input when a detector matched its format and then
     /// refused to split it.
@@ -189,13 +190,43 @@ pub fn prepare_unpack_input_with_policy(
     scope_hoist_policy: ScopeHoistPolicy,
     output_source_maps: bool,
 ) -> DriverResult<PreparedUnpackInput> {
+    prepare_unpack_input_with_source_map(
+        filename,
+        source,
+        prepare_plain_ast,
+        scope_hoist_policy,
+        output_source_maps,
+        None,
+    )
+}
+
+/// [`prepare_unpack_input_with_policy`] for an input with a source map of
+/// its own (`input_source_map`, the map's bytes). Every module extracted
+/// from the input then recovers identifier names from that map, by the same
+/// rules as single-file decompilation with a source map.
+pub fn prepare_unpack_input_with_source_map(
+    filename: String,
+    source: String,
+    prepare_plain_ast: bool,
+    scope_hoist_policy: ScopeHoistPolicy,
+    output_source_maps: bool,
+    input_source_map: Option<&[u8]>,
+) -> DriverResult<PreparedUnpackInput> {
+    let input_map = input_source_map
+        .map(crate::sourcemap_rename::parse_sourcemap)
+        .transpose()
+        .map_err(|error| DriverError::new(DriverErrorKind::SourceMap, error))?;
+    // Name recovery reads each module's positions in the input, which are
+    // recorded for output source maps.
+    let record_positions = output_source_maps || input_map.is_some();
     let mut link = None;
     let mut input = prepare_detected_input(
         filename,
         source,
         prepare_plain_ast,
         scope_hoist_policy,
-        output_source_maps,
+        record_positions,
+        input_map,
         &mut link,
     )?;
     if let Some((facts, link_source)) = link {
@@ -206,7 +237,7 @@ pub fn prepare_unpack_input_with_policy(
             helper_link::PrepareSettings {
                 prepare_plain_ast,
                 scope_hoist_policy,
-                output_source_maps,
+                record_positions,
             },
         );
     }
@@ -221,12 +252,18 @@ fn prepare_detected_input(
     source: String,
     prepare_plain_ast: bool,
     scope_hoist_policy: ScopeHoistPolicy,
-    output_source_maps: bool,
+    record_positions: bool,
+    input_map: Option<sourcemap::SourceMap>,
     link: &mut Option<(LazyHelperLinkFacts, Option<String>)>,
 ) -> DriverResult<PreparedUnpackInput> {
-    let positions = SourcePositions::from_output_source_maps(output_source_maps);
-    let origin = output_source_maps
-        .then(|| Arc::new(source_index::InputOrigin::new(filename.clone(), &source)));
+    let positions = SourcePositions::from_output_source_maps(record_positions);
+    let origin = record_positions.then(|| {
+        Arc::new(source_index::InputOrigin::new(
+            filename.clone(),
+            &source,
+            input_map,
+        ))
+    });
     let prepared = match try_prepare_source(&source, &filename, prepare_plain_ast, positions) {
         Ok((prepared, facts)) => {
             let link_source = (!facts.factory_imports.is_empty()).then(|| source.clone());
@@ -588,6 +625,9 @@ fn unpack_prepared_inputs_impl(
             helper_link: _,
             webpack_runtime,
         } = input;
+        let has_input_map = origin
+            .as_ref()
+            .is_some_and(|origin| origin.input_map().is_some());
         origins.push(origin);
         if let Some(runtime) = webpack_runtime {
             undetected_runtimes.push(*runtime);
@@ -717,7 +757,7 @@ fn unpack_prepared_inputs_impl(
                     maybe_split_detected_bundle(
                         detected,
                         scope_hoist_policy.recursive(),
-                        options.emit_source_map,
+                        options.emit_source_map || has_input_map,
                         scope_hoist_policy.render_mode(),
                         options.level,
                     )?
@@ -927,10 +967,15 @@ fn unpack_legacy_inputs(
     if single_input {
         options.filename = input_names[0].clone();
     }
+    // The options carry one map, which can only belong to a single input.
+    let input_map = options.sourcemap.take();
+    if input_map.is_some() && (!single_input || raw) {
+        bail!("an input source map needs exactly one input and the readability pipeline");
+    }
     let mut prepared = inputs
         .into_iter()
         .map(|input| {
-            prepare_unpack_input_with_policy(
+            prepare_unpack_input_with_source_map(
                 input.filename,
                 input.source,
                 !raw,
@@ -940,6 +985,7 @@ fn unpack_legacy_inputs(
                     ScopeHoistPolicy::Disabled
                 },
                 options.emit_source_map && !raw,
+                input_map.as_deref(),
             )
             .map_err(DriverError::into_inner)
         })

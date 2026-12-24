@@ -606,6 +606,78 @@ fn rejects_vue_sfc_with_raw_unpack() {
 }
 
 #[test]
+fn unpack_source_map_needs_one_input_file() {
+    for args in [
+        &[
+            "wakaru",
+            "first.js",
+            "second.js",
+            "--unpack",
+            "-m",
+            "first.js.map",
+            "-o",
+            "out",
+        ][..],
+        &[
+            "wakaru",
+            "bundle.js",
+            "--unpack",
+            "--raw",
+            "-m",
+            "bundle.js.map",
+            "-o",
+            "out",
+        ][..],
+    ] {
+        let cli = Cli::try_parse_from(args).expect("args parse before runtime validation");
+        let err = run_default(cli).expect_err("the map cannot apply");
+        let message = err.to_string();
+        assert!(
+            message.contains("exactly one input file") || message.contains("--raw"),
+            "unexpected error for {args:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn unpack_source_map_names_the_written_modules() {
+    let dir = temp_test_dir("unpack-input-source-map");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let input_path = dir.join("plain.js");
+    let map_path = dir.join("plain.js.map");
+    let out_dir = dir.join("out");
+    fs::write(&input_path, "var a = 1;\nuse(a);\n").expect("write input");
+    // `a` at column 4 maps to the original name `count`.
+    fs::write(
+        &map_path,
+        r#"{"version":3,"sources":["orig.js"],"names":["count"],"mappings":"IAAAA"}"#,
+    )
+    .expect("write map");
+
+    let cli = Cli::try_parse_from([
+        "wakaru",
+        input_path.to_str().expect("utf8 path"),
+        "--unpack",
+        "--source-map",
+        map_path.to_str().expect("utf8 path"),
+        "-o",
+        out_dir.to_str().expect("utf8 path"),
+    ])
+    .expect("unpack with an input map parses");
+    run_default(cli).expect("unpack with an input map succeeds");
+
+    let written = fs::read_dir(&out_dir)
+        .expect("output dir")
+        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+        .collect::<Vec<_>>();
+    assert!(
+        written.iter().any(|code| code.contains("use(count)")),
+        "{written:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn vue_sfc_writes_recovered_single_file_component() {
     let dir = temp_test_dir("vue-sfc-output");
     fs::create_dir_all(&dir).expect("create temp dir");
@@ -2047,27 +2119,6 @@ fn parses_source_map_aliases() {
     let cli = Cli::try_parse_from(["wakaru", "input.js", "--sourcemap", "input.js.map"])
         .expect("--sourcemap alias should parse");
     assert_eq!(cli.sourcemap, Some(PathBuf::from("input.js.map")));
-}
-
-#[test]
-fn unpack_rejects_input_source_map() {
-    let cli = Cli::try_parse_from([
-        "wakaru",
-        "bundle.js",
-        "--unpack",
-        "--source-map",
-        "bundle.js.map",
-        "-o",
-        "out",
-    ])
-    .expect("arguments should parse");
-    let error = run_default(cli).expect_err("unpack input source maps must be rejected");
-    assert!(
-        error
-            .to_string()
-            .contains("--source-map is not supported with --unpack"),
-        "unexpected error: {error}"
-    );
 }
 
 #[test]

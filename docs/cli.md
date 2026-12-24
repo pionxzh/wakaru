@@ -354,13 +354,21 @@ written unformatted with its original map, and Wakaru prints a warning.
 
 ```bash
 wakaru input.js --source-map input.js.map -o output.js
+wakaru bundle.js --unpack --source-map bundle.js.map -o out/
 wakaru input.js --emit-source-map -o output.js    # emit output .map alongside decompiled file
 ```
 
-Input source maps enable identifier recovery and import deduplication for
-single-file decompilation. They are rejected with `--unpack`: extracted modules
-have new generated coordinates, so applying the bundle-level map could assign
-incorrect or duplicate binding names.
+Input source maps enable identifier recovery and import deduplication. Each
+binding takes the original name most of its identifiers map to, kept unique
+among the bindings of its scope with a `_2`, `_3` suffix. A name that would
+change which binding any identifier refers to is not applied.
+
+With `--unpack`, the input must be one JavaScript file, the one the map
+describes; a directory, stdin, several inputs, a container such as a Bun
+executable, and `--raw` are rejected. Each module reads the map through the
+positions its extractor recorded in the bundle. Code the unpacker or the rules
+synthesized (imports, exports, runtime glue) has no such position and keeps
+its name.
 
 `--emit-source-map` writes a `.map` file alongside each decompiled JavaScript
 output file, mapping the output back to the input. Vue SFC sidecars from

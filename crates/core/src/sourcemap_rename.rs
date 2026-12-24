@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use sourcemap::SourceMap;
 use swc_core::atoms::Atom;
-use swc_core::common::{sync::Lrc, Mark, SourceMap as SwcSourceMap, SyntaxContext};
+use swc_core::common::{sync::Lrc, BytePos, Mark, SourceMap as SwcSourceMap, SyntaxContext};
 use swc_core::ecma::ast::{Ident, MemberProp, Module, PropName};
 use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
@@ -86,21 +86,44 @@ pub fn resolve_source_path(out_dir: &Path, source: &str) -> PathBuf {
 ///    declaration capturing an outer reference or a global, or a minified
 ///    name that collides with an original one) is dropped, and the remaining
 ///    renames are planned again.
+///
+/// `module` must have been parsed from the file `sm` maps: identifier spans
+/// are read as positions in that file.
 pub fn apply_sourcemap_renames(
     module: &mut Module,
     sm: &SourceMap,
     cm: &Lrc<SwcSourceMap>,
     unresolved_mark: Mark,
 ) {
-    let renames = collect_sourcemap_renames(module, sm, cm, unresolved_mark);
+    // Index the generated source once so a BytePos becomes a source map
+    // (line, UTF-16 column) with binary searches, not the O(col) scan that
+    // cm.lookup_char_pos() performs on a long minified line.
+    let src_file = cm.lookup_source_file(module.span.lo);
+    let start_pos = src_file.start_pos.0;
+    let generated_lines = LineIndex::new(&src_file.src);
+    let position = |pos: BytePos| generated_lines.position(pos.0.checked_sub(start_pos)?);
+    apply_sourcemap_renames_at(module, sm, unresolved_mark, &position);
+}
+
+/// [`apply_sourcemap_renames`] for a module whose spans are not positions
+/// in the file `sm` maps. `position` turns an identifier's start into the
+/// (line, UTF-16 column) of the same token in that file, or `None` when the
+/// token has no proven position there; such an identifier casts no vote.
+pub(crate) fn apply_sourcemap_renames_at(
+    module: &mut Module,
+    sm: &SourceMap,
+    unresolved_mark: Mark,
+    position: &dyn Fn(BytePos) -> Option<(u32, u32)>,
+) {
+    let renames = collect_sourcemap_renames(module, sm, unresolved_mark, position);
     rename_bindings_in_module(module, &renames);
 }
 
 fn collect_sourcemap_renames(
     module: &Module,
     sm: &SourceMap,
-    cm: &Lrc<SwcSourceMap>,
     unresolved_mark: Mark,
+    position: &dyn Fn(BytePos) -> Option<(u32, u32)>,
 ) -> Vec<BindingRename> {
     // Index every original source once. A minified vendor file can be one
     // long line that many identifiers map into, so turning a (line, UTF-16
@@ -113,18 +136,10 @@ fn collect_sourcemap_renames(
         })
         .collect();
 
-    // Index the generated source once so a BytePos becomes a source map
-    // (line, UTF-16 column) with binary searches, not the O(col) scan that
-    // cm.lookup_char_pos() performs on a long minified line.
-    let src_file = cm.lookup_source_file(module.span.lo);
-    let start_pos = src_file.start_pos.0;
-    let generated_lines = LineIndex::new(&src_file.src);
-
     // Phase 1: scan every identifier and vote on its original name.
     let mut voter = NameVoter {
         sm,
-        generated_lines: &generated_lines,
-        start_pos,
+        position,
         original_sources: &original_sources,
         unresolved_mark,
         votes: HashMap::default(),
@@ -369,10 +384,8 @@ fn plurality_winner(votes: &HashMap<Atom, usize>) -> Option<Atom> {
 
 struct NameVoter<'a> {
     sm: &'a SourceMap,
-    /// Line and UTF-16 column lookup for the generated file.
-    generated_lines: &'a LineIndex,
-    /// `BytePos.0` of the first byte of the generated source file.
-    start_pos: u32,
+    /// An identifier's line and UTF-16 column in the generated file.
+    position: &'a dyn Fn(BytePos) -> Option<(u32, u32)>,
     /// Content and line index of each original source, by source id.
     original_sources: &'a [Option<(&'a str, LineIndex)>],
     /// Identifiers with this mark as their outermost SyntaxContext are global/unresolved
@@ -394,8 +407,7 @@ impl Visit for NameVoter<'_> {
         }
 
         // Source map columns count UTF-16 code units, not bytes.
-        let relative = ident.span.lo.0.saturating_sub(self.start_pos);
-        let Some((sm_line, sm_col)) = self.generated_lines.position(relative) else {
+        let Some((sm_line, sm_col)) = (self.position)(ident.span.lo) else {
             return;
         };
 

@@ -4,13 +4,18 @@
 /// into SWC's source storage instead of copying a borrowed `&str`; callers
 /// that need to retain the source can clone it explicitly.
 ///
-/// Input source maps are valid for [`decompile`](crate::decompile): rule
-/// pipeline output is renamed using positions recovered from the map. They are
-/// always invalid for [`unpack`](crate::unpack), because extracted modules no
-/// longer use the bundle's generated coordinates —
-/// [`UnpackJob::push`](crate::UnpackJob::push) rejects such an input with
-/// [`ErrorKind::InvalidOptions`](crate::ErrorKind::InvalidOptions). Output
-/// source-map generation is independently configurable on the options types.
+/// An input source map recovers identifier names: rule pipeline output is
+/// renamed using the original names the map gives each position. With
+/// [`decompile`](crate::decompile) the positions are the input's own. With
+/// [`unpack`](crate::unpack) each module reads the map of the input it was
+/// extracted from, through the positions the extractor recorded in that
+/// input; code with no recorded position (synthesized imports, exports, and
+/// runtime glue) casts no vote. Raw unpack mode runs no rules, so
+/// [`UnpackJob::push`](crate::UnpackJob::push) rejects an input with a map
+/// there with [`ErrorKind::InvalidOptions`](crate::ErrorKind::InvalidOptions).
+/// A map that does not parse is [`ErrorKind::SourceMap`](crate::ErrorKind::SourceMap).
+/// Output source-map generation is independently configurable on the options
+/// types.
 #[derive(Debug, Clone)]
 pub struct Source {
     filename: String,

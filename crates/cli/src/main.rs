@@ -119,8 +119,8 @@ struct Cli {
     #[arg(long, requires = "unpack")]
     provenance: bool,
 
-    /// Source map file (.map) for single-file identifier recovery and import deduplication.
-    /// Not supported with --unpack.
+    /// Source map file (.map) for identifier recovery and import deduplication.
+    /// With --unpack, the input must be one JavaScript file the map describes.
     #[arg(
         short = 'm',
         long = "source-map",
@@ -523,9 +523,12 @@ fn run_default(cli: Cli) -> Result<()> {
         bail!("--vue-sfc cannot be combined with --raw");
     }
     if cli.unpack.is_some() && cli.sourcemap.is_some() {
-        bail!(
-            "--source-map is not supported with --unpack because extracted module coordinates differ from bundle coordinates; --emit-source-map remains available for output maps"
-        );
+        if cli.raw {
+            bail!("--source-map cannot be combined with --raw: raw output runs no renaming");
+        }
+        if cli.inputs.len() != 1 || cli.inputs[0].is_dir() || cli.inputs[0] == Path::new("-") {
+            bail!("--source-map with --unpack needs exactly one input file, the one the map describes");
+        }
     }
     if cli.unpack.is_some() {
         run_unpack(cli)
@@ -548,7 +551,7 @@ fn run_unpack(cli: Cli) -> Result<()> {
     let mut out_dir = OutputDir::open(&cli.output.expect("checked above"), cli.force)?;
 
     let start = Instant::now();
-    let execution = run_public_unpack(
+    let execution = run_public_unpack_with_input_map(
         &cli.inputs,
         cli.raw,
         unpack_mode,
@@ -556,6 +559,7 @@ fn run_unpack(cli: Cli) -> Result<()> {
         cli.level.into(),
         cli.diagnostics,
         cli.emit_source_map,
+        read_sourcemap(cli.sourcemap.as_ref())?,
     )?;
     let scan_stats = execution.scan_stats;
     let bun_embedded_sources = execution.bun_embedded_sources;
@@ -1806,6 +1810,7 @@ fn adapt_public_decompile_output(output: wakaru::DecompileOutput) -> CliDecompil
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn run_public_unpack(
     paths: &[PathBuf],
@@ -1815,6 +1820,30 @@ fn run_public_unpack(
     level: RewriteLevel,
     diagnostics: bool,
     emit_source_map: bool,
+) -> Result<PublicUnpackExecution> {
+    run_public_unpack_with_input_map(
+        paths,
+        raw,
+        unpack_mode,
+        dce_mode,
+        level,
+        diagnostics,
+        emit_source_map,
+        None,
+    )
+}
+
+/// [`run_public_unpack`] with the source map of its single input file.
+#[allow(clippy::too_many_arguments)]
+fn run_public_unpack_with_input_map(
+    paths: &[PathBuf],
+    raw: bool,
+    unpack_mode: UnpackMode,
+    dce_mode: DceMode,
+    level: RewriteLevel,
+    diagnostics: bool,
+    emit_source_map: bool,
+    mut input_map: Option<Vec<u8>>,
 ) -> Result<PublicUnpackExecution> {
     let saw_directory = paths.iter().any(|path| path.is_dir());
     let rewrite = wakaru::RewriteOptions::default()
@@ -1871,9 +1900,23 @@ fn run_public_unpack(
                         pushed_inputs += 1;
                         continue;
                     }
-                    let input = read_explicit_unpack_sources(path)?;
+                    let mut input = read_explicit_unpack_sources(path)?;
                     if input.bun_embedded_sources > 0 {
                         bun_embedded_sources.push((path.clone(), input.bun_embedded_sources));
+                    }
+                    if let Some(map) = input_map.take() {
+                        let [source] = input.sources.as_mut_slice() else {
+                            bail!(
+                                "--source-map describes one JavaScript file, but {} holds {} inputs",
+                                path.display(),
+                                input.sources.len()
+                            );
+                        };
+                        let taken = std::mem::replace(
+                            source,
+                            wakaru::Source::new(String::new(), String::new()),
+                        );
+                        *source = taken.with_source_map(map);
                     }
                     for source in input.sources {
                         job_inputs += usize::from(push_explicit_source(

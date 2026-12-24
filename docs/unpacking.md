@@ -1459,6 +1459,20 @@ span (see [fact-system.md](fact-system.md)). A detector that builds a module
 AST therefore gives each call it translates the span of the input call it
 replaces, so both modes key the same edges.
 
+## Input source maps
+
+An input with a source map of its own (`prepare_unpack_input_with_source_map`,
+or `Source::with_source_map` in the facade) records positions as for output
+maps, and its `InputOrigin` keeps the parsed map. Phase 2 then reparses every
+module, as the output-map path does, and after the late recovery passes runs
+`ImportDedup`, source-map renaming, and `UnImportRename`. Renaming reads an
+identifier's position through the same chain: Phase 2 span → extracted offset →
+`InputOffsets` → input offset → line and UTF-16 column, then looks the name up
+in the input's map. An identifier without an exact point casts no vote.
+Renaming keeps names unique per scope and drops any rename that changes
+resolution (see `sourcemap_rename.rs`). An input re-prepared by the
+lazy-helper link keeps its origin, map included.
+
 ## Running the output
 
 Unpack output targets Node's rules for ESM and CommonJS. Most modules come

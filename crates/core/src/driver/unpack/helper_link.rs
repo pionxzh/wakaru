@@ -39,7 +39,9 @@ pub struct InputHelperExports {
 pub(super) struct PrepareSettings {
     pub(super) prepare_plain_ast: bool,
     pub(super) scope_hoist_policy: ScopeHoistPolicy,
-    pub(super) output_source_maps: bool,
+    /// Whether module positions in the input are recorded (for output source
+    /// maps, or for names from the input's own source map).
+    pub(super) record_positions: bool,
 }
 
 pub(super) struct PendingHelperLink {
@@ -162,11 +164,14 @@ pub fn link_imported_lazy_helpers(
             link.source,
             settings.prepare_plain_ast,
             settings.scope_hoist_policy,
-            settings.output_source_maps,
+            settings.record_positions,
         )
     })?;
     if linked.detection == PreparedInputDetection::Bundle(BundleFormat::Esbuild) {
         linked.helper_link = None;
+        // Same filename and source, so the origin holds; it also carries the
+        // input's own source map, which the preparation above did not get.
+        linked.origin = input.origin.clone();
         *input = linked;
     }
     Ok(warnings)

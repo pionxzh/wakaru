@@ -347,3 +347,35 @@ where
         failed.join(", ")
     );
 }
+
+/// Builds a map whose only names are `(marker, name)` pairs: the identifier
+/// at the start of each marker's first occurrence maps to `name`, and a
+/// nameless token right after it stops later identifiers from reaching it.
+#[allow(dead_code)]
+pub fn map_naming(source: &str, names: &[(&str, &str)]) -> String {
+    let mut builder = sourcemap::SourceMapBuilder::new(None);
+    let mut tokens: Vec<(u32, u32, Option<&str>)> = Vec::new();
+    for (marker, name) in names {
+        let offset = source.find(marker).expect("marker is in the source");
+        let ident_len = marker
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(marker.len());
+        for (at, name) in [(offset, Some(*name)), (offset + ident_len, None)] {
+            let before = &source[..at];
+            let line = before.matches('\n').count() as u32;
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            let col = source[line_start..at].encode_utf16().count() as u32;
+            tokens.push((line, col, name));
+        }
+    }
+    tokens.sort();
+    for (line, col, name) in tokens {
+        builder.add(line, col, 0, 0, Some("orig.js"), name, false);
+    }
+    let mut json = Vec::new();
+    builder
+        .into_sourcemap()
+        .to_writer(&mut json)
+        .expect("map serializes");
+    String::from_utf8(json).expect("map is utf-8")
+}

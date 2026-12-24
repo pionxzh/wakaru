@@ -298,7 +298,10 @@ and [the AST IR proposal](proposals/vue-recovery-ast-ir.md).
 
 ### Source map pipeline (`crates/core/src/sourcemap_rename.rs`)
 
-Optional enhancement when `--sourcemap` is provided. Runs **after** the rules pipeline for two reasons:
+Optional enhancement when `--sourcemap` is provided. In unpack mode it runs per
+module in Phase 2, reading positions through the extractor's recorded offsets
+(see [unpacking.md](unpacking.md#input-source-maps)). Runs **after** the rules
+pipeline for two reasons:
 
 1. Rules detect patterns by minified names (`require`, `__generator`, `__esModule`). Renaming first would break pattern detection.
 2. `ImportDedup` needs `UnEsm` to run first (converting `require()` → `import`), and must merge duplicates before rename so we rename one binding instead of five.

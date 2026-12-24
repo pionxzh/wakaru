@@ -132,43 +132,12 @@ fn source_paths_drop_traversal_written_with_either_separator() {
     }
 }
 
-/// Builds a map whose only names are `(marker, name)` pairs: the identifier
-/// at the start of each marker's first occurrence maps to `name`, and a
-/// nameless token right after it stops later identifiers from reaching it.
-fn map_naming(source: &str, names: &[(&str, &str)]) -> String {
-    let mut builder = sourcemap::SourceMapBuilder::new(None);
-    let mut tokens: Vec<(u32, u32, Option<&str>)> = Vec::new();
-    for (marker, name) in names {
-        let offset = source.find(marker).expect("marker is in the source");
-        let ident_len = marker
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-            .unwrap_or(marker.len());
-        for (at, name) in [(offset, Some(*name)), (offset + ident_len, None)] {
-            let before = &source[..at];
-            let line = before.matches('\n').count() as u32;
-            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-            let col = source[line_start..at].encode_utf16().count() as u32;
-            tokens.push((line, col, name));
-        }
-    }
-    tokens.sort();
-    for (line, col, name) in tokens {
-        builder.add(line, col, 0, 0, Some("orig.js"), name, false);
-    }
-    let mut json = Vec::new();
-    builder
-        .into_sourcemap()
-        .to_writer(&mut json)
-        .expect("map serializes");
-    String::from_utf8(json).expect("map is utf-8")
-}
-
 #[test]
 fn sibling_bindings_of_one_function_scope_get_distinct_names() {
     // A concatenated module keeps the bindings of every original file in the
     // one function that wraps it, so two files' `client` meet in one scope.
     let source = "(function () {\n    const a = make(1), b = make(2);\n    use(a, b);\n})();\n";
-    let map = map_naming(source, &[("a = make", "client"), ("b = make", "client")]);
+    let map = common::map_naming(source, &[("a = make", "client"), ("b = make", "client")]);
     let output = rename_with_map(source, &map);
     assert!(
         output.contains("const client = make(1), client_2 = make(2);"),
@@ -183,7 +152,7 @@ fn a_rename_that_would_capture_a_global_is_dropped() {
     // another file, reads the global `Map`.
     let source =
         "(function () {\n    var m = 1;\n    function g() {\n        return new Map();\n    }\n    use(m, g);\n})();\n";
-    let map = map_naming(source, &[("m = 1", "Map"), ("g() {", "makeMap")]);
+    let map = common::map_naming(source, &[("m = 1", "Map"), ("g() {", "makeMap")]);
     let output = rename_with_map(source, &map);
     assert!(output.contains("var m = 1;"), "{output}");
     assert!(output.contains("function makeMap()"), "{output}");
@@ -196,7 +165,7 @@ fn a_rename_that_would_capture_an_outer_minified_name_is_dropped() {
     // parameter's minified spelling.
     let source =
         "function f(a) {\n    return function(b) {\n        return a + b;\n    };\n}\nuse(f);\n";
-    let map = map_naming(source, &[("b) {", "a")]);
+    let map = common::map_naming(source, &[("b) {", "a")]);
     let output = rename_with_map(source, &map);
     assert!(output.contains("return a + b;"), "{output}");
 }

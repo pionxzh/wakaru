@@ -138,23 +138,24 @@ impl UnpackJob {
         input: Source,
         unmatched: UnmatchedInput,
     ) -> Result<InputReceipt> {
-        if input.source_map().is_some() {
+        if input.source_map().is_some() && matches!(self.options.modules(), ModuleMode::Raw) {
             return Err(Error::new(
                 ErrorKind::InvalidOptions,
                 Some(input.filename().to_string()),
-                anyhow!("input source maps are not supported by unpack"),
+                anyhow!("raw unpack mode does not apply input source maps"),
             ));
         }
 
         let parts = input.into_parts();
         let input_filename = parts.filename.clone();
-        let prepared = wakaru_core::driver::prepare_unpack_input_with_policy(
+        let prepared = wakaru_core::driver::prepare_unpack_input_with_source_map(
             parts.filename,
             parts.code,
             matches!(self.options.modules(), ModuleMode::Decompile(_))
                 && unmatched == UnmatchedInput::Process,
             core_scope_hoist_policy(&self.options),
             self.options.output_source_maps(),
+            parts.source_map.as_deref(),
         )
         .map_err(|error| {
             let kind = from_core_driver_error(error.kind());
@@ -1167,6 +1168,43 @@ function greeting(){return "hello"}"#;
         assert_eq!(output.modules[0].code, source);
         assert_eq!(output.modules[0].status, ModuleStatus::Preserved);
         assert_eq!(output.inputs[0].module_indices, vec![0]);
+    }
+
+    // `a` at column 4 maps to the original name `count`.
+    const COUNT_MAP: &[u8] =
+        br#"{"version":3,"sources":["orig.js"],"names":["count"],"mappings":"IAAAA"}"#;
+
+    #[test]
+    fn an_input_source_map_names_the_modules_of_its_input() {
+        let output = unpack(
+            vec![Source::new("plain.js", "var a = 1;\nuse(a);\n").with_source_map(COUNT_MAP)],
+            UnpackOptions::default()
+                .with_mode(UnpackMode::Strict)
+                .with_unmatched(UnmatchedInput::Process),
+        )
+        .expect("an input source map is accepted");
+        let code = &output.modules[0].code;
+        assert!(code.contains("use(count)"), "{code}");
+    }
+
+    #[test]
+    fn an_input_source_map_that_does_not_parse_is_a_source_map_error() {
+        let error = unpack(
+            vec![Source::new("plain.js", "var a = 1;").with_source_map(b"not a map".to_vec())],
+            UnpackOptions::default(),
+        )
+        .expect_err("a broken map fails");
+        assert_eq!(error.kind(), ErrorKind::SourceMap);
+    }
+
+    #[test]
+    fn raw_mode_rejects_an_input_source_map() {
+        let mut job = UnpackJob::new(UnpackOptions::default().with_modules(ModuleMode::Raw))
+            .expect("raw job");
+        let error = job
+            .push(Source::new("plain.js", "var a = 1;").with_source_map(COUNT_MAP))
+            .expect_err("raw output runs no renaming");
+        assert_eq!(error.kind(), ErrorKind::InvalidOptions);
     }
 
     #[test]
