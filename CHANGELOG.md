@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.19.0](https://github.com/pionxzh/wakaru/compare/v1.18.0...v1.19.0) (2026-12-24)
+
+### Features
+
+* **esbuild:** hoist a CommonJS import past calls of bundle functions ([574fa1d0](https://github.com/pionxzh/wakaru/commit/574fa1d0cb4fa6a2a7685fd4cd6f211c9a5163f8))
+* **esbuild:** import a CommonJS module the unpacker emits itself ([efcbe05b](https://github.com/pionxzh/wakaru/commit/efcbe05b538d6bf22f987c7283192fe32c4ce826))
+* **esbuild:** emit a closure of CommonJS factories as CommonJS modules ([dc5ffcf9](https://github.com/pionxzh/wakaru/commit/dc5ffcf90b90ad620a9ba746ad003bc673997013))
+
+### Bug Fixes
+
+* **esbuild:** resolve import-repair reads by scope, not by name ([43e0f656](https://github.com/pionxzh/wakaru/commit/43e0f656f6289b997d2dd4db2a47701630ba7d21))
+* **npm:** stop platform packages from declaring a wakaru bin ([0d0cf551](https://github.com/pionxzh/wakaru/commit/0d0cf5514ce838f98504d6399b860de6e96d0722))
+* **unpack:** keep sloppy-only syntax out of split ES modules ([3c151877](https://github.com/pionxzh/wakaru/commit/3c151877d0856de261aac42625a7ae2dcd13362e))
+* **sourcemap:** keep recovered names unique per scope and resolution-safe ([5d39e1ed](https://github.com/pionxzh/wakaru/commit/5d39e1edee224d348164ba7d1815035e476a96f1))
+* **webpack5:** keep a strict chunk's prelude strict ([56b6b4aa](https://github.com/pionxzh/wakaru/commit/56b6b4aad4a908864518d0f3d36fe2db817635b6))
+* **esbuild:** import a scope module by a path relative to the importer ([752f91cc](https://github.com/pionxzh/wakaru/commit/752f91cc5911d92437662c51c8017eba219ff24f))
+* **esbuild:** keep a namespace an initializer re-exports into in its file ([e0ff6877](https://github.com/pionxzh/wakaru/commit/e0ff68776f5db62f852a59fbaec188fa702ed32b))
+* **webpack5:** unwrap a library entry's strict-mode wrapper and drop commonjs hand-offs ([7c32cc07](https://github.com/pionxzh/wakaru/commit/7c32cc0767b266c6f9770112c3bdc3aa04c47a8e))
+* **webpack5:** keep a CommonJS provider whose namespace object is used whole ([e094f996](https://github.com/pionxzh/wakaru/commit/e094f996d83bdba303121046e87febe1a4140902))
+* **webpack5:** keep a copy of the cw runtime for wrappers left in entry.js ([33708db5](https://github.com/pionxzh/wakaru/commit/33708db5adfc432243bcedba3a4a78cbad6ac120))
+* **webpack5:** split cw wrappers merged with a table module load ([01b1e4fe](https://github.com/pionxzh/wakaru/commit/01b1e4fe777889a0840ebe0ed4c5f1f8a361f2ce))
+* **unpack:** keep modules named .cjs or .cts CommonJS ([111b100a](https://github.com/pionxzh/wakaru/commit/111b100aea9664c8ff7e5522cf80b4bf23d171e9))
+* **webpack5:** keep the outer call when a cw accessor's result is called ([c4e0dcd4](https://github.com/pionxzh/wakaru/commit/c4e0dcd401cda9ff1b019de62740d44172cffc50))
+* **esbuild:** keep a helper a lazily loaded module shares out of it ([cc55d382](https://github.com/pionxzh/wakaru/commit/cc55d382509791e4590d475a338ba2fd00e4c856))
+* **arrow-function:** keep a function that names yield or await ([110435c3](https://github.com/pionxzh/wakaru/commit/110435c3112ded3a6ec9ac1ec7f6da97ddb8f23f))
+* **parse:** retry a file that fails as a module as a script ([d0057b44](https://github.com/pionxzh/wakaru/commit/d0057b44887369498a55b0d1b2cb4543d2c61bf9))
+* **un-esm:** keep a module with syntax only sloppy code allows CommonJS ([4c9bac18](https://github.com/pionxzh/wakaru/commit/4c9bac18b3298566851e5456f7a2d42b5e4f5d1a))
+* **esbuild:** read a provider that stays CommonJS through its default import ([98f54d90](https://github.com/pionxzh/wakaru/commit/98f54d9032c33712dacbbc23383fe92a2b0811a6))
+* **webpack5:** keep a factory strict when its bootstrap or file was strict ([72db3add](https://github.com/pionxzh/wakaru/commit/72db3addc128199eb45cfc96d5b50689c43c5938))
+* **un-esm:** read an interop default of a named-exports provider as its namespace ([d473692f](https://github.com/pionxzh/wakaru/commit/d473692f4b2e973227d783cb21ff5a3ec2702c88))
+* **esbuild:** emit a CommonJS factory that tests its module object as a module ([4cda95fe](https://github.com/pionxzh/wakaru/commit/4cda95fe442d905dd38f712526727f393c83a6b0))
+* **esbuild:** plan an eager CommonJS module from a merged declaration ([3ae004d4](https://github.com/pionxzh/wakaru/commit/3ae004d42e0fc01b76741328348edd158813e4d9))
+* **esbuild:** emit a CommonJS factory that requires a package as a module ([8810fd94](https://github.com/pionxzh/wakaru/commit/8810fd942399a429faeaa7db51d71f2240333652))
+* **esbuild:** plan an eager CommonJS module after harmless statements ([09f5e31e](https://github.com/pionxzh/wakaru/commit/09f5e31ee7538f1d06ac2d95e2aa463cc1bf76f6))
+* **esbuild:** restore the dynamic-require helper to require calls ([c2944055](https://github.com/pionxzh/wakaru/commit/c294405550073a11899c0f0260d4cd503787bcb0))
+* **esbuild:** emit a CommonJS module imported by an ES module as a module ([b313099c](https://github.com/pionxzh/wakaru/commit/b313099c4ca9775948d2c2000d51c3827b8c640b))
+
 ## [1.18.0](https://github.com/pionxzh/wakaru/compare/v1.17.0...v1.18.0) (2026-12-04)
 
 ### Features
