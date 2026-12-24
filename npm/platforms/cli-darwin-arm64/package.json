@@ -9,7 +9,7 @@
   "files": ["wakaru"],
   "repository": {
     "type": "git",
-    "url": "https://github.com/pionxzh/wakaru.git"
+    "url": "git+https://github.com/pionxzh/wakaru.git"
   },
   "publishConfig": {
     "access": "public"

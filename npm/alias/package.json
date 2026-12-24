@@ -13,7 +13,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/pionxzh/wakaru.git",
+    "url": "git+https://github.com/pionxzh/wakaru.git",
     "directory": "npm/alias"
   },
   "homepage": "https://wakarujs.com",
