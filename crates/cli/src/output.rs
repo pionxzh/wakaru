@@ -10,8 +10,8 @@
 //! module allows them.
 //!
 //! Safety model: a name may contain `..`, a root, a drive or UNC prefix, or a
-//! directory component that resolves through a symlink pointing outside the
-//! output directory. Each of those must be rejected. Planning and writing are
+//! component that is a symlink pointing outside the output directory or at
+//! nothing. Each of those must be rejected. Planning and writing are
 //! separate steps:
 //!
 //! 1. [`OutputDir::plan`], [`OutputDir::plan_sidecar`] and
@@ -22,11 +22,12 @@
 //!    leaves the directory as it was.
 //! 2. [`OutputDir::materialize`] walks the parent directories, creating or
 //!    canonicalizing each one and confirming the canonical result still starts
-//!    with the output directory. This catches symlink escapes that a lexical
-//!    check cannot.
+//!    with the output directory. An entry already at the file's own path gets
+//!    the same check. This catches symlink escapes that a lexical check cannot.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -202,7 +203,9 @@ impl OutputDir {
     /// This is what catches symlink escapes: a directory component that is a
     /// symlink pointing outside the root resolves to a path that no longer
     /// starts with it, and is rejected. So is an existing file at the target
-    /// that is a symlink to somewhere outside.
+    /// that is a symlink to somewhere outside. A symlink whose target does not
+    /// exist is rejected wherever it points, because writing to it would create
+    /// the target.
     pub fn materialize(&self, planned: &PlannedPath) -> Result<OutputFile> {
         let requested = planned.requested.as_str();
         let relative = Path::new(&planned.name);
@@ -217,8 +220,7 @@ impl OutputDir {
                 bail!("unsafe module filename {requested:?}: path escapes output directory");
             };
             current.push(part);
-            if current.exists() {
-                let canonical = canonicalize_dir(&current)?;
+            if let Some(canonical) = resolve_existing(&current)? {
                 self.ensure_inside(&canonical, requested)?;
                 if !canonical.is_dir() {
                     bail!(
@@ -239,13 +241,7 @@ impl OutputDir {
         }
 
         let candidate = current.join(file_name);
-        let path = if candidate.exists() {
-            candidate.canonicalize().with_context(|| {
-                format!("failed to canonicalize output file {}", candidate.display())
-            })?
-        } else {
-            candidate
-        };
+        let path = resolve_existing(&candidate)?.unwrap_or(candidate);
         self.ensure_inside(&path, requested)?;
         Ok(OutputFile { path })
     }
@@ -293,6 +289,32 @@ fn output_name(raw: &str) -> Result<String> {
         );
     }
     Ok(name)
+}
+
+/// Resolve the entry at `path`, or return `None` when there is none.
+///
+/// `Path::exists` follows symlinks, so it reports a dangling one as free. This
+/// looks at the entry itself and refuses a symlink that leads nowhere.
+fn resolve_existing(path: &Path) -> Result<Option<PathBuf>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to inspect output path {}", path.display()))
+        }
+    };
+    match path.canonicalize() {
+        Ok(canonical) => Ok(Some(canonical)),
+        Err(error) if metadata.is_symlink() && error.kind() == ErrorKind::NotFound => {
+            bail!(
+                "output path {} is a symlink whose target does not exist",
+                path.display()
+            )
+        }
+        Err(error) => Err(error)
+            .with_context(|| format!("failed to canonicalize output path {}", path.display())),
+    }
 }
 
 fn canonicalize_dir(path: &Path) -> Result<PathBuf> {
@@ -404,6 +426,16 @@ mod tests {
 
     #[cfg(unix)]
     fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn create_file_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+
+    #[cfg(unix)]
+    fn create_file_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
         std::os::unix::fs::symlink(target, link)
     }
 
@@ -620,6 +652,62 @@ mod tests {
         let mut out = OutputDir::open(&out_dir, true).expect("open output dir");
 
         assert_escapes(out.claim("link/pwn.js"));
+        fs::remove_dir_all(&dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn output_path_rejects_dangling_symlinks() {
+        let dir = temp_test_dir("symlink-dangling");
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).expect("create output dir");
+        let outside = dir.join("outside.js");
+        if create_file_symlink(&outside, &out_dir.join("file.js")).is_err() {
+            fs::remove_dir_all(&dir).expect("remove temp dir");
+            return;
+        }
+        create_file_symlink(&out_dir.join("absent.js"), &out_dir.join("inside.js"))
+            .expect("link to a missing file inside");
+        create_dir_symlink(&dir.join("outside"), &out_dir.join("parent"))
+            .expect("link to a missing directory");
+        let mut out = OutputDir::open(&out_dir, true).expect("open output dir");
+
+        for name in ["file.js", "inside.js", "parent/pwn.js"] {
+            let err = out
+                .claim(name)
+                .expect_err("dangling symlink should be rejected");
+            assert!(
+                err.to_string()
+                    .contains("is a symlink whose target does not exist"),
+                "unexpected error for {name}: {err}"
+            );
+        }
+        assert!(!outside.exists());
+        assert!(!dir.join("outside").exists());
+        fs::remove_dir_all(&dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn output_path_checks_where_an_existing_file_symlink_points() {
+        let dir = temp_test_dir("symlink-file");
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).expect("create output dir");
+        fs::write(dir.join("outside.js"), "original").expect("write outside file");
+        fs::write(out_dir.join("target.js"), "old").expect("write inside file");
+        if create_file_symlink(&dir.join("outside.js"), &out_dir.join("escape.js")).is_err() {
+            fs::remove_dir_all(&dir).expect("remove temp dir");
+            return;
+        }
+        create_file_symlink(&out_dir.join("target.js"), &out_dir.join("alias.js"))
+            .expect("link to a file inside");
+        let mut out = OutputDir::open(&out_dir, true).expect("open output dir");
+
+        assert_escapes(out.claim("escape.js"));
+        let alias = out.claim("alias.js").expect("link stays inside");
+        out.write(&alias, b"new").expect("write through link");
+        assert_eq!(
+            fs::read_to_string(out_dir.join("target.js")).expect("read target"),
+            "new"
+        );
         fs::remove_dir_all(&dir).expect("remove temp dir");
     }
 
