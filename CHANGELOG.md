@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.20.0](https://github.com/pionxzh/wakaru/compare/v1.19.0...v1.20.0) (2026-12-25)
+
+### Features
+
+* **unpack:** split a concatenated module by its input map's files ([520cd1fc](https://github.com/pionxzh/wakaru/commit/520cd1fc0761c56621037bcfc4647e6ed081cb6b))
+* **unpack:** recover names from an input's own source map ([4c9f9c5b](https://github.com/pionxzh/wakaru/commit/4c9f9c5b3a02612a361d985f46ffa759f8c690e1))
+
+### Bug Fixes
+
+* **output:** refuse to write through a dangling symlink ([ee7daa87](https://github.com/pionxzh/wakaru/commit/ee7daa87eeb90021b72b30aa9b00b0fe9d3f1d7d))
+* **state-machine:** find the back-edge that belongs to each loop ([ac08d62c](https://github.com/pionxzh/wakaru/commit/ac08d62cb94325b918f8dbf7cc00116c3819ac73))
+* **state-machine:** keep the caught value past an await in a catch body ([ead25165](https://github.com/pionxzh/wakaru/commit/ead25165d50dc08e04c59cc618503c1511581749))
+
 ## [1.19.0](https://github.com/pionxzh/wakaru/compare/v1.18.0...v1.19.0) (2026-12-24)
 
 ### Features

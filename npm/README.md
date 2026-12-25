@@ -108,10 +108,14 @@ default.
 
 ```bash
 wakaru input.js --source-map input.js.map -o output.js
+wakaru bundle.js --unpack --source-map bundle.js.map -o out/
 wakaru input.js --emit-source-map -o output.js
 ```
 
-`--source-map` improves name recovery from the original source map.
+`--source-map` improves name recovery from the original source map. With
+`--unpack`, the input must be the one JavaScript file the map describes. With
+`--unpack=inspect`, the map also splits a module that webpack concatenated from
+several files back into those files.
 `--emit-source-map` writes a `.map` file that maps the decompiled output back to
 the input.
 
