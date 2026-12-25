@@ -3016,6 +3016,61 @@ async function save(doc) {
 }
 
 #[test]
+fn retry_loop_keeps_the_caught_value_past_an_await() {
+    // The usual retry shape: the catch body waits, uses the caught value again
+    // and then goes on with the loop instead of leaving the function.
+    let input = r#"
+function load(url) {
+  return __awaiter(this, void 0, void 0, function () {
+    var i, e_1;
+    return __generator(this, function (_a) {
+      switch (_a.label) {
+        case 0:
+          i = 0;
+          _a.label = 1;
+        case 1:
+          if (!(i < 3)) return [3 /*break*/, 7];
+          _a.label = 2;
+        case 2:
+          _a.trys.push([2, 4, , 6]);
+          return [4 /*yield*/, get(url)];
+        case 3:
+          return [2 /*return*/, _a.sent()];
+        case 4:
+          e_1 = _a.sent();
+          return [4 /*yield*/, wait(i)];
+        case 5:
+          _a.sent();
+          log(e_1.message);
+          return [3 /*break*/, 6];
+        case 6:
+          i++;
+          return [3 /*break*/, 1];
+        case 7:
+          return [2 /*return*/];
+      }
+    });
+  });
+}
+"#;
+    let expected = r#"
+async function load(url) {
+  let i = 0;
+  for (; i < 3; i++) {
+    try {
+      return await get(url);
+    } catch (error) {
+      await wait(i);
+      log(error.message);
+    }
+  }
+}
+"#;
+    let output = render(&format!("{TS_HELPERS}\n{input}\nexport {{ load }};"));
+    assert_eq_normalized(&output, &format!("{expected}\nexport {{ load }};"));
+}
+
+#[test]
 fn nested_catch_does_not_hide_the_outer_caught_value() {
     let input = r#"
 function f() {
