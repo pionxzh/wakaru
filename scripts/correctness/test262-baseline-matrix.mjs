@@ -48,6 +48,33 @@ export const baselineSlices = [
   "modules",
 ];
 
+// Split only between complete baselines. Classes dominate the script cases,
+// and module graphs pay for a separate Node process per graph.
+export function buildCiMatrix() {
+  const groups = new Map();
+  for (const { producer, slice } of buildBaselineMatrixJobs()) {
+    const group = ciGroup(slice);
+    const key = `${producer}/${group}`;
+    if (!groups.has(key)) groups.set(key, { producer, group, slices: [] });
+    groups.get(key).slices.push(slice);
+  }
+  return { include: [...groups.values()] };
+}
+
+function ciGroup(slice) {
+  switch (slice) {
+    case "classes":
+    case "module-graph":
+      return slice;
+    case "modules":
+    case "async-generators":
+    case "default":
+      return "modules-and-async";
+    default:
+      return "other";
+  }
+}
+
 export function parseMatrixArgs(argv) {
   const options = {
     dryRun: false,

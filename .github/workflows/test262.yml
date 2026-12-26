@@ -41,6 +41,9 @@ jobs:
   harness:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      cli: ${{ steps.cli.outputs.artifact-id }}
+      matrix: ${{ steps.partition.outputs.matrix }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -65,15 +68,31 @@ jobs:
         run: node scripts/correctness/test262-corpus.mjs setup
       - name: Audit all Test262 metadata
         run: node scripts/correctness/test262-metadata-audit.mjs
+      - name: Partition complete baselines across runners
+        id: partition
+        run: |
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { buildCiMatrix } from "./scripts/correctness/test262-baseline-matrix.mjs";
+          console.log("matrix=" + JSON.stringify(buildCiMatrix()));
+          NODE
+      - name: Share the tested CLI with the baseline jobs
+        id: cli
+        uses: actions/upload-artifact@v7
+        with:
+          name: test262-cli-${{ github.run_attempt }}
+          path: target/debug/wakaru
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
 
   baselines:
+    name: baselines (${{ matrix.producer }}, ${{ matrix.group }})
     needs: harness
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        producer: [terser-light, swc-minify, esbuild-minify, none, babel-env-terser]
+      matrix: ${{ fromJSON(needs.harness.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -81,8 +100,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.harness.outputs.cli }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/wakaru-cli
       - name: Cache pinned Test262 corpus
         uses: actions/cache@v6
         with:
@@ -90,27 +112,26 @@ jobs:
           key: test262-${{ runner.os }}-${{ hashFiles('scripts/correctness/test262-upstreams.json') }}
       - name: Set up pinned Test262 corpus
         run: node scripts/correctness/test262-corpus.mjs setup
-      - name: Build wakaru CLI
-        run: cargo build -p wakaru-cli
-      - name: Compare ${{ matrix.producer }} baselines
-        run: >-
-          node scripts/correctness/test262-baseline-matrix.mjs
-          --producer ${{ matrix.producer }}
-          --skip-build
+      - name: Compare baselines and verify cached totals
         env:
-          WAKARU: ${{ github.workspace }}/target/debug/wakaru
+          WAKARU: ${{ runner.temp }}/wakaru-cli/wakaru
+          PRODUCER: ${{ matrix.producer }}
+          SLICES: ${{ join(matrix.slices, ' ') }}
+        run: |
+          chmod +x "$WAKARU"
+          read -ra slices <<< "$SLICES"
+          args=(--producer "$PRODUCER")
+          for slice in "${slices[@]}"; do args+=(--slice "$slice"); done
+          node scripts/correctness/test262-baseline-matrix.mjs "${args[@]}" --skip-build
+          if [[ "$SLICES" != module-graph ]]; then
+            node scripts/correctness/test262-collect-stats.mjs "${args[@]}" --check
+          fi
       - name: Preserve baseline comparison evidence
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test262-${{ matrix.producer }}-comparison
+          name: test262-${{ matrix.producer }}-${{ matrix.group }}-comparison
           path: |
             docs/test262-baselines/**/*.json.new
             docs/test262-baselines/**/*.md
           if-no-files-found: ignore
-      - name: Verify cached baseline totals
-        if: matrix.producer != 'none' && matrix.producer != 'babel-env-terser'
-        run: >-
-          node scripts/correctness/test262-collect-stats.mjs
-          --producer ${{ matrix.producer }}
-          --check

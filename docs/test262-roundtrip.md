@@ -281,9 +281,11 @@ is already set, and passes that binary to every job through `WAKARU`.
 Run directly, the lower-level roundtrip runner also refreshes this checkout's
 debug CLI with Cargo before using it, unless `WAKARU` names a binary.
 
-The `Test262 Correctness` workflow runs the tooling tests and corpus-wide
-metadata audit first, then compares all canonical baselines in one isolated CI
-job per producer on Node 24, matching the tracked baseline identity. It is
+The `Test262 Correctness` workflow builds the CLI once, runs the tooling tests
+and audits the corpus metadata. Each baseline job downloads that run's tested
+CLI into the runner's temporary directory and sets `WAKARU`. The job matrix
+groups complete slices by producer and runs the groups on separate Node 24
+runners. Each baseline has a single writer. The workflow is
 path-gated for correctness-related changes, can be run manually, and also runs
 weekly to catch runtime or infrastructure drift.
 
