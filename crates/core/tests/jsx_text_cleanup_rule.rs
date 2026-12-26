@@ -1,4 +1,4 @@
-use crate::common::render_rule;
+use crate::common::{render, render_rule};
 use wakaru_core::rules::UnJsx;
 
 fn apply(input: &str) -> String {
@@ -103,5 +103,93 @@ fn switch_to_prefix_renders_inline() {
         output.contains("Switch to {mode}"),
         "Expected 'Switch to' as inline text, got: {}",
         output
+    );
+}
+
+#[test]
+fn string_child_with_entity_stays_expr() {
+    // JSX text decodes entities, so `&lt;` as text would become `<`.
+    for text in ["&lt;br&gt;", "a &amp; b", "&nbsp;", "&#60;", "&#x3C;"] {
+        let output = apply(&format!(r#"React.createElement("p", null, "{text}")"#));
+        assert!(
+            output.contains(&format!(r#"<p>{{"{text}"}}</p>"#)),
+            "Expected JSXExprContainer for {text:?}, got: {output}"
+        );
+    }
+}
+
+#[test]
+fn string_child_with_plain_ampersand_becomes_text() {
+    for text in ["a & b", "Q&A", "a && b;", "x &; y", "&a b;"] {
+        let output = apply(&format!(r#"React.createElement("p", null, "{text}")"#));
+        assert!(
+            output.contains(&format!("<p>{text}</p>")),
+            "Expected JSXText for {text:?}, got: {output}"
+        );
+    }
+}
+
+#[test]
+fn string_child_with_whitespace_jsx_text_rewrites_stays_expr() {
+    // U+2028 and U+2029 end a line of JSX text; a formatter may collapse tabs
+    // and runs of spaces.
+    for text in [
+        r"a\u2028b",
+        r"a\u2029b",
+        r"a\tb",
+        r"\t",
+        "a  b",
+        "  a",
+        "a  ",
+    ] {
+        let output = apply(&format!(r#"React.createElement("p", null, "{text}")"#));
+        assert!(
+            output.contains(&format!(r#"<p>{{"{text}"}}</p>"#)),
+            "Expected JSXExprContainer for {text:?}, got: {output}"
+        );
+    }
+}
+
+#[test]
+fn string_attribute_with_entity_stays_expr() {
+    for text in ["a &amp; b", "/x?a=1&lt;", "&#60;", "&#x3C;"] {
+        let output = apply(&format!(
+            r#"React.createElement("p", {{ title: "{text}" }})"#
+        ));
+        assert!(
+            output.contains(&format!(r#"title={{"{text}"}}"#)),
+            "Expected JSXExprContainer for {text:?}, got: {output}"
+        );
+    }
+}
+
+#[test]
+fn string_attribute_with_plain_ampersand_stays_literal() {
+    for text in ["a & b", "/x?a=1&copy=2"] {
+        let output = apply(&format!(
+            r#"React.createElement("p", {{ title: "{text}" }})"#
+        ));
+        assert!(
+            output.contains(&format!(r#"title="{text}""#)),
+            "Expected a plain attribute for {text:?}, got: {output}"
+        );
+    }
+}
+
+#[test]
+fn entity_strings_keep_their_value_through_the_pipeline() {
+    let input = r#"
+import { jsx } from "react/jsx-runtime";
+export const a = jsx("p", { title: "a &amp; b", children: "&lt;br&gt;" });
+export const b = jsx("p", { title: "a & b", children: "a\u2028c" });
+"#;
+    let output = render(input);
+    assert!(
+        output.contains(r#"<p title={"a &amp; b"}>{"&lt;br&gt;"}</p>"#),
+        "got: {output}"
+    );
+    assert!(
+        output.contains(r#"<p title="a & b">{"a\u2028c"}</p>"#),
+        "got: {output}"
     );
 }

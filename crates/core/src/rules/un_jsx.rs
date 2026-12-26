@@ -1753,7 +1753,27 @@ fn can_string_be_attr_literal(value: &Str) -> bool {
         && value
             .value
             .as_str()
-            .is_some_and(|value| !value.contains('"'))
+            .is_some_and(|value| !value.contains('"') && !contains_jsx_entity(value))
+}
+
+/// Whether JSX would decode part of `text` as a character reference:
+/// `&name;`, `&#60;` or `&#x3C;`. Names are not checked against the entity
+/// table; an unknown one only costs an extra expression container.
+fn contains_jsx_entity(text: &str) -> bool {
+    text.split('&').skip(1).any(|rest| {
+        rest.split_once(';').is_some_and(|(name, _)| {
+            let name = name.strip_prefix('#').unwrap_or(name);
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    })
+}
+
+/// Whether `text` has whitespace that does not survive as JSX text. Compilers
+/// treat U+2028 and U+2029 as line breaks and fold them into a space, and
+/// formatters collapse tabs and runs of spaces. A single space is kept, also
+/// at either end.
+fn has_unstable_jsx_whitespace(text: &str) -> bool {
+    text.contains(['\r', '\n', '\t', '\u{2028}', '\u{2029}']) || text.contains("  ")
 }
 
 fn string_child(value: &Str) -> Option<JSXElementChild> {
@@ -1771,10 +1791,10 @@ fn string_child(value: &Str) -> Option<JSXElementChild> {
             expr: JSXExpr::Expr(Box::new(Expr::Lit(Lit::Str(value.clone())))),
         }));
     }
-    // Only characters that are syntactically invalid inside JSXText need wrapping.
-    // Leading/trailing whitespace is preserved by JSXText on a single line.
-    let needs_expr =
-        text.contains(['{', '}', '<', '>']) || text.contains('\r') || text.contains('\n');
+    // Wrap text that is invalid as JSXText or that JSX would read differently.
+    let needs_expr = text.contains(['{', '}', '<', '>'])
+        || contains_jsx_entity(&text)
+        || has_unstable_jsx_whitespace(&text);
     if needs_expr {
         return Some(JSXElementChild::JSXExprContainer(JSXExprContainer {
             span: DUMMY_SP,
