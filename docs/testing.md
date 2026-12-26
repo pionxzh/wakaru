@@ -42,8 +42,9 @@ startup time on machines where each launch is expensive. Use
 
 Install nextest once with `cargo install cargo-nextest --locked` (or the
 prebuilt binary from <https://get.nexte.st>). CI runs `cargo nextest run
---workspace --profile ci` (see `.config/nextest.toml`). CI also runs Clippy and
-`cargo test --workspace --doc` on the same platforms.
+--workspace --profile ci` (see `.config/nextest.toml`). It reports slow tests
+and failures during the run, then prints the totals. A parallel job runs
+Clippy and `cargo test --workspace --doc` on the same platforms.
 
 Snapshot drift fails the test and writes a `.snap.new` (via `INSTA_UPDATE=new`
 in `.cargo/config.toml`); accept intentional changes with `cargo insta accept`,
