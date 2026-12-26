@@ -1,5 +1,4 @@
-mod common;
-use common::{
+use crate::common::{
     assert_eq_normalized, changed_rules, render, render_pipeline_between, render_pipeline_until,
     trace_pipeline,
 };

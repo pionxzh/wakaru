@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_pipeline, render_rule};
+use crate::common::{self, assert_eq_normalized, render_pipeline, render_rule};
 use wakaru_core::{
     decompile, rules::SmartInline, validate_output_modules, DecompileOptions, RewriteLevel,
 };

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_rule, render_with_level};
+use crate::common::{assert_eq_normalized, render_rule, render_with_level};
 use wakaru_core::rules::UnBuiltinPrototype;
 use wakaru_core::RewriteLevel;
 

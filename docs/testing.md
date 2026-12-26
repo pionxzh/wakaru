@@ -14,25 +14,36 @@ on Windows) provides this. The allocator dependency belongs only to the CLI;
 Rust library and WASM builds do not need it.
 
 ```bash
-# Run the full suite — prefer nextest, the runner CI uses
-cargo nextest run -p wakaru-core      # core suite
-cargo nextest run --workspace         # everything
-
-# cargo test still works for everything, and for single-file / single-test focus
-cargo test --test my_rule_rule
-cargo test --test smart_inline_rule -- inline_single_use
+cargo test-rule smart_inline_rule::       # one rule module
+cargo test-rule -- smart_inline_rule:: un_double_negation_rule::  # both modules
+cargo test-rule un_double_negation_rule::strips_double_bang_in_if -- --exact
+cargo test-unpack webpack4_unpack::       # one unpack module
+cargo test -p wakaru-core --lib analysis::binding_uses::  # tests inside src/
+cargo test-core                           # all core unit and integration tests
+cargo nextest run --workspace --profile ci  # all packages, one process per test
 ```
+
+The workspace aliases in [Cargo config](../.cargo/config.toml) use Cargo's
+built-in test runner. `cargo test-rule` selects `-p wakaru-core --test rules`
+and `cargo test-unpack` selects `-p wakaru-core --test unpack`. Include the
+trailing `::` to select a module. Pass several substring filters after `--`
+to run their union in one process. Use `-- --list` to inspect matches.
+Cargo exits successfully for zero matches, so check that each intended
+module ran before treating a focused run as evidence.
+
+When working through type errors, `cargo check -p wakaru-core --tests`
+checks the library and the test code without linking the test binaries.
+Go straight to the focused test when you need to check behavior.
+
+`cargo test-core` runs `cargo test -q -p wakaru-core --tests --no-fail-fast`.
+It runs all the core tests in one process per binary, which saves process
+startup time on machines where each launch is expensive. Use
+`cargo nextest run -p wakaru-core` to isolate each test in its own process.
 
 Install nextest once with `cargo install cargo-nextest --locked` (or the
 prebuilt binary from <https://get.nexte.st>). CI runs `cargo nextest run
---workspace --profile ci` (see `.config/nextest.toml`). nextest does not run
-doctests; there are none today, but CI keeps a `cargo test --doc` guard.
-
-nextest starts one process per test. On machines where security software
-(antivirus, endpoint protection) inspects every process launch, that startup
-cost dominates: the run is slow while CPU use stays low. There,
-`cargo test -p wakaru-core --tests --no-fail-fast` runs the same tests in far
-fewer processes and can finish sooner.
+--workspace --profile ci` (see `.config/nextest.toml`). CI also runs Clippy and
+`cargo test --workspace --doc` on the same platforms.
 
 Snapshot drift fails the test and writes a `.snap.new` (via `INSTA_UPDATE=new`
 in `.cargo/config.toml`); accept intentional changes with `cargo insta accept`,
@@ -83,7 +94,7 @@ with this change.
 1. Focused regression test for the rule or behavior you touched:
 
    ```bash
-   cargo test -p wakaru-core --test my_rule_rule
+   cargo test-rule my_rule_rule::
    ```
 
 2. The full core suite — it covers the pipeline and unpack snapshot tests for
@@ -93,7 +104,7 @@ with this change.
    multi-file), which is broader than any hand-picked subset:
 
    ```bash
-   cargo nextest run -p wakaru-core
+   cargo test-core   # or cargo nextest run -p wakaru-core for process isolation
    ```
 
 3. Recovery-rate baseline, when you changed a rule that a reproduction matrix
@@ -241,7 +252,7 @@ directory. (On Windows, use Git Bash so the same commands work.)
 
 ```bash
 cd ../wakaru-my-worktree
-cargo nextest run -p wakaru-core
+cargo test-core
 cargo clippy -p wakaru-core --all-targets -- -D warnings
 ```
 
@@ -279,7 +290,11 @@ the fixtures repo.
 
 ## Test Organization
 
-All test files live under `crates/core/tests/`.
+Core integration tests live under `crates/core/tests/`. Cargo links two
+integration targets, [rules.rs](../crates/core/tests/rules.rs) and
+[unpack.rs](../crates/core/tests/unpack.rs). Each target shares one copy of
+`common`. Register a new test file with `mod file_stem;` in exactly one of
+these entry points. The suite checks for missing and duplicate registrations.
 
 **Default: add your test to the existing test file for the rule you're changing.** Do not create a new file unless you're adding a new rule. Each rule has a corresponding test file.
 
@@ -371,8 +386,7 @@ covers those.
 **Full-pipeline test** — use `render(input)`:
 
 ```rust
-mod common;
-use common::{assert_eq_normalized, render};
+use crate::common::{assert_eq_normalized, render};
 
 #[test]
 fn my_feature_test() {
@@ -385,8 +399,7 @@ fn my_feature_test() {
 **Isolated rule test** — use `render_rule(input, builder)`:
 
 ```rust
-mod common;
-use common::{assert_eq_normalized, render_rule};
+use crate::common::{assert_eq_normalized, render_rule};
 use wakaru_core::rules::UnDoubleNegation;
 
 fn apply(input: &str) -> String {
@@ -428,7 +441,10 @@ fn apply(input: &str) -> String {
 ## Snapshot Testing Workflow
 
 Tests use [insta](https://insta.rs/) for snapshot testing. Snapshots are
-committed as `.snap` files under `crates/core/tests/snapshots/`.
+committed as `.snap` files under `crates/core/tests/snapshots/`. File names
+start with the test target and module, such as `rules__smart_inline_rule__`.
+Cargo sets `INSTA_WORKSPACE_ROOT` relative to the checkout so each process
+can find snapshots without running `cargo metadata`.
 
 `.cargo/config.toml` sets `INSTA_UPDATE=new`, so a changed snapshot **fails** the
 test and writes a `.snap.new` (it is not silently accepted). This keeps a
@@ -440,7 +456,7 @@ To review and accept intentional changes, read each `.snap.new` against its
 ```bash
 cargo insta accept            # accept all pending .snap.new (needs cargo-insta)
 mv path/x.snap.new path/x.snap  # accept one file; no tool needed
-INSTA_UPDATE=always cargo test -p wakaru-core --test my_rule_rule  # rewrite during a run
+INSTA_UPDATE=always cargo test-rule my_rule_rule::  # rewrite during a run
 ```
 
 `cargo-insta` is optional (`cargo install cargo-insta --locked`). Without it,
@@ -517,6 +533,10 @@ node scripts/repro/collect-stats.mjs --check
 
 # Run a single matrix with details
 node scripts/repro/array-spread-rest-matrix/matrix.mjs --details
+
+# While iterating, select snippets by name substring in the shared runner.
+# Still run collect-stats.mjs --check for the final baseline comparison.
+node scripts/repro/parameters-matrix/matrix.mjs --snippet nested-default --json
 
 # Force a clean reinstall of matrix npm tools when investigating registry drift
 WAKARU_REPRO_REFRESH_TOOLS=1 node scripts/repro/array-spread-rest-matrix/matrix.mjs --json

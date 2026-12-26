@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_pipeline_until, render_rule};
+use crate::common::{assert_eq_normalized, render_pipeline_until, render_rule};
 use wakaru_core::rules::RemoveVoid;
 
 fn apply(input: &str) -> String {

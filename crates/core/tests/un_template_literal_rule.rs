@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, inspect_rule_output, render, render_rule};
+use crate::common::{assert_eq_normalized, inspect_rule_output, render, render_rule};
 use swc_core::ecma::ast::TplElement;
 use swc_core::ecma::visit::{Visit, VisitWith};
 use wakaru_core::facts::{HelperExportFact, HelperKind, ModuleFacts, ModuleFactsMap};

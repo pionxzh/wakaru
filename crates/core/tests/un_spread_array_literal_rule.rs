@@ -1,5 +1,4 @@
-mod common;
-use common::{assert_eq_normalized, render};
+use crate::common::{assert_eq_normalized, render};
 
 #[test]
 fn inlines_spread_array_literal_in_call() {

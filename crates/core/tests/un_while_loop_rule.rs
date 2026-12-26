@@ -1,7 +1,4 @@
-mod common;
-
-use common::render_rule;
-use common::{assert_eq_normalized, render_pipeline};
+use crate::common::{assert_eq_normalized, render_pipeline, render_rule};
 use wakaru_core::rules::UnWhileLoop;
 
 fn apply(input: &str) -> String {

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{
+use crate::common::{
     assert_eq_normalized, render, render_pipeline_between, render_rule, render_with_level,
 };
 use wakaru_core::rules::UnEs6Class;

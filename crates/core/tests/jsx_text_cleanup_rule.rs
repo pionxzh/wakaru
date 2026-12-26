@@ -1,6 +1,4 @@
-mod common;
-
-use common::render_rule;
+use crate::common::render_rule;
 use wakaru_core::rules::UnJsx;
 
 fn apply(input: &str) -> String {

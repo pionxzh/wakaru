@@ -28,10 +28,11 @@ lists the useful details.
 For example, this runs one existing rule's tests:
 
 ```bash
-cargo test -p wakaru-core --test un_double_negation_rule
+cargo test-rule un_double_negation_rule::
 ```
 
-For full suites, install nextest once:
+Run the full core suite with `cargo test-core`. For CI's process isolation,
+install nextest once:
 
 ```bash
 cargo install cargo-nextest --locked
@@ -70,16 +71,15 @@ choosing the pipeline position.
 
 When the expected input and output are known, write the failing regression
 before implementation. Extend the existing rule test file for a fix; create
-`crates/core/tests/my_rule_rule.rs` for a new rule. Write the input with
+`crates/core/tests/my_rule_rule.rs` for a new rule and add `mod my_rule_rule;`
+to [the rule suite](crates/core/tests/rules.rs). Write the input with
 synthetic names rather than code copied from a real bundle (see
 [writing tests](docs/testing.md#writing-tests)).
 
 Here is a complete test example for the existing `UnDoubleNegation` rule:
 
 ```rust
-mod common;
-
-use common::{assert_eq_normalized, render_rule};
+use crate::common::{assert_eq_normalized, render_rule};
 use wakaru_core::rules::UnDoubleNegation;
 
 fn apply(input: &str) -> String {

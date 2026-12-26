@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render};
+use crate::common::{self, assert_eq_normalized, render};
 
 #[test]
 fn basic_init_to_inline() {

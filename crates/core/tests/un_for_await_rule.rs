@@ -6,9 +6,7 @@
 //! `UnVariableMerging` and `UnConditionals` reshape the loop head and guards
 //! exactly as they do for real bundles.
 
-mod common;
-
-use common::{assert_eq_normalized, render};
+use crate::common::{assert_eq_normalized, render};
 
 const BABEL_ASYNC_ITERATOR: &str = r#"
 function _asyncIterator(r) { var n, t, o, e = 2; for ("undefined" != typeof Symbol && (t = Symbol.asyncIterator, o = Symbol.iterator); e--;) { if (t && null != (n = r[t])) return n.call(r); if (o && null != (n = r[o])) return new AsyncFromSyncIterator(n.call(r)); t = "@@asyncIterator", o = "@@iterator"; } throw new TypeError("Object is not async iterable"); }

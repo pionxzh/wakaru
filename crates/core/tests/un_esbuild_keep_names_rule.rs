@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render, render_rule};
+use crate::common::{assert_eq_normalized, render, render_rule};
 use wakaru_core::driver::test_support::unpack;
 use wakaru_core::rules::UnEsbuildKeepNames;
 use wakaru_core::{decompile, DecompileOptions};

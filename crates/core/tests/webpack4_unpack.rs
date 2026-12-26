@@ -1,20 +1,20 @@
-mod common;
+use std::{fs, sync::LazyLock};
 
-use std::fs;
-
+use crate::common;
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
 use wakaru_core::{validate_output_modules, DecompileOptions};
 
-#[test]
-fn webpack4_unpack_extracts_modules() {
-    let source_path = "../../testcases/webpack4/dist/index.js";
-    let source = fs::read_to_string(source_path)
-        .expect("failed to read webpack4 testcase — make sure the testcases are present");
+const FIXTURE_PATH: &str = "../../testcases/webpack4/dist/index.js";
+static SOURCE: LazyLock<String> =
+    LazyLock::new(|| fs::read_to_string(FIXTURE_PATH).expect("failed to read webpack4 testcase"));
 
+// Share only the normal output for this fixed input and option set. The raw
+// extraction below still runs independently.
+static DECOMPILED: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let output = unpack(
-        &source,
+        &SOURCE,
         DecompileOptions {
-            filename: source_path.to_string(),
+            filename: FIXTURE_PATH.to_string(),
             ..Default::default()
         },
     )
@@ -24,8 +24,14 @@ fn webpack4_unpack_extracts_modules() {
         "unexpected warnings: {:?}",
         output.warnings
     );
-    let pairs = output.modules;
+    let mut modules = output.modules;
+    modules.sort_by(|a, b| a.0.cmp(&b.0));
+    modules
+});
 
+#[test]
+fn webpack4_unpack_extracts_modules() {
+    let pairs = DECOMPILED.as_slice();
     // Must extract at least 50 modules
     assert!(
         pairs.len() >= 50,
@@ -34,7 +40,7 @@ fn webpack4_unpack_extracts_modules() {
     );
 
     // Each module must have non-empty code
-    for (filename, code) in &pairs {
+    for (filename, code) in pairs {
         assert!(!code.trim().is_empty(), "module {filename} has empty code");
     }
 
@@ -49,12 +55,8 @@ fn webpack4_unpack_extracts_modules() {
 
 #[test]
 fn webpack4_raw_unpack_extracts_modules_without_pipeline() {
-    let source_path = "../../testcases/webpack4/dist/index.js";
-    let source = fs::read_to_string(source_path)
-        .expect("failed to read webpack4 testcase — make sure the testcases are present");
-
     let output =
-        unpack_raw(&source, &DecompileOptions::default()).expect("raw unpack should succeed");
+        unpack_raw(&SOURCE, &DecompileOptions::default()).expect("raw unpack should succeed");
     assert!(
         !output.has_errors(),
         "unexpected warnings: {:?}",
@@ -77,25 +79,10 @@ fn webpack4_raw_unpack_extracts_modules_without_pipeline() {
         "raw unpack should not produce empty modules"
     );
 
-    let decompiled_output = unpack(
-        &source,
-        DecompileOptions {
-            filename: source_path.to_string(),
-            ..Default::default()
-        },
-    )
-    .expect("decompiled unpack should succeed");
-    assert!(
-        !decompiled_output.has_errors(),
-        "unexpected warnings: {:?}",
-        decompiled_output.warnings
-    );
-    let decompiled_pairs = decompiled_output.modules;
-
     assert!(
         pairs
             .iter()
-            .any(|(filename, raw_code)| decompiled_pairs.iter().any(
+            .any(|(filename, raw_code)| DECOMPILED.iter().any(
                 |(decompiled_filename, decompiled_code)| filename == decompiled_filename
                     && raw_code != decompiled_code
             )),
@@ -180,31 +167,9 @@ fn webpack4_empty_factory_recovers_runtime_default_object_only_in_normal_output(
 /// Snapshot test: every extracted module's decompiled output is pinned.
 #[test]
 fn webpack4_unpack_snapshots() {
-    let source_path = "../../testcases/webpack4/dist/index.js";
-    let source = fs::read_to_string(source_path)
-        .expect("failed to read webpack4 testcase — make sure the testcases are present");
-
-    let output = unpack(
-        &source,
-        DecompileOptions {
-            filename: source_path.to_string(),
-            ..Default::default()
-        },
-    )
-    .expect("unpack should succeed");
-    assert!(
-        !output.has_errors(),
-        "unexpected warnings: {:?}",
-        output.warnings
-    );
-    let mut pairs = output.modules;
-
-    // Sort for stable snapshot order
-    pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
-
     // Use the filename (without extension) as the snapshot name
     common::assert_each_snapshot(
-        pairs
+        DECOMPILED
             .iter()
             .map(|(filename, code)| (filename.trim_end_matches(".js"), code)),
         |name, code| insta::assert_snapshot!(name, code),

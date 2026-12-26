@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_pipeline};
+use crate::common::{assert_eq_normalized, render_pipeline};
 
 fn apply(input: &str) -> String {
     render_pipeline(input)

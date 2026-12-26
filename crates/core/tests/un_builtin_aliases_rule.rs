@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render, render_pipeline_between, render_rule};
+use crate::common::{assert_eq_normalized, render, render_pipeline_between, render_rule};
 use wakaru_core::rules::UnBuiltinAliases;
 
 fn apply(input: &str) -> String {

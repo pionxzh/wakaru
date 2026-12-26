@@ -1,5 +1,3 @@
-mod common;
-
 use swc_core::common::{sync::Lrc, FileName, Mark, SourceMap, GLOBALS};
 use swc_core::ecma::parser::{lexer::Lexer, EsSyntax, Parser, StringInput, Syntax};
 use swc_core::ecma::transforms::base::resolver;

@@ -3,8 +3,7 @@ use std::fs;
 use wakaru_core::driver::test_support::unpack;
 use wakaru_core::DecompileOptions;
 
-mod common;
-use common::render;
+use crate::common::render;
 
 #[test]
 fn export_named_renames_class() {

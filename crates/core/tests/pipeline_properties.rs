@@ -13,9 +13,7 @@
 //! - a decompiled module pair forms a valid graph (no dangling refs, no
 //!   missing imported names, no writes to imports or consts).
 
-mod common;
-
-use common::render;
+use crate::common::{self, render};
 use wakaru_core::{decompile, validate_output_modules, DecompileOptions, UnpackWarningKind};
 
 /// Decompile each module independently (as real single-file jobs do), then

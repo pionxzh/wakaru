@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use std::fs;
 use wakaru_core::unpack_webpack4_raw;

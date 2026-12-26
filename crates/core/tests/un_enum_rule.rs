@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_pipeline, render_pipeline_until};
+use crate::common::{assert_eq_normalized, render_pipeline, render_pipeline_until};
 use swc_core::common::{sync::Lrc, FileName, Mark, SourceMap, SyntaxContext, GLOBALS};
 use swc_core::ecma::ast::{BindingIdent, Decl, EsVersion, ModuleItem, Pat, Stmt};
 use swc_core::ecma::parser::{lexer::Lexer, EsSyntax, Parser, StringInput, Syntax};

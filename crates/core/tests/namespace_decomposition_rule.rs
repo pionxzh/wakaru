@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, inspect_rule_output, normalize};
+use crate::common::{assert_eq_normalized, inspect_rule_output, normalize};
 use swc_core::common::{sync::Lrc, FileName, Mark, SourceMap, GLOBALS};
 use swc_core::ecma::ast::{Expr, Ident, JSXElementName, Module};
 use swc_core::ecma::codegen::{text_writer::JsWriter, Config, Emitter};

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render, render_pipeline_until_with_level, render_rule};
+use crate::common::{assert_eq_normalized, render, render_pipeline_until_with_level, render_rule};
 use wakaru_core::rules::{RewriteLevel, UnDefineProperty};
 
 // Body of the _defineProperty helper:

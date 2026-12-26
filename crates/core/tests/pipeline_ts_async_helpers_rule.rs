@@ -1,6 +1,4 @@
-mod common;
-
-use common::render;
+use crate::common::render;
 
 #[test]
 fn recovers_async_awaiter_alias_and_removes_decl() {

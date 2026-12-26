@@ -1,4 +1,13 @@
+[alias]
+test-rule = "test -q -p wakaru-core --test rules"
+test-unpack = "test -q -p wakaru-core --test unpack"
+test-core = "test -q -p wakaru-core --tests --no-fail-fast"
+
 [env]
+# Use this checkout as the snapshot root. Otherwise each test process
+# using insta launches Cargo again to discover the same workspace.
+INSTA_WORKSPACE_ROOT = { value = ".", relative = true }
+
 # Snapshot drift FAILS the test and writes a .snap.new instead of being silently
 # accepted. Review the diff and accept intentional changes with `cargo insta
 # accept` (or `INSTA_UPDATE=always cargo test` for a one-off bulk accept).

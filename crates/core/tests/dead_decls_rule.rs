@@ -1,6 +1,4 @@
-mod common;
-
-use common::assert_eq_normalized;
+use crate::common::assert_eq_normalized;
 use wakaru_core::{decompile, DecompileOptions};
 
 fn render_with_dce(source: &str) -> String {
