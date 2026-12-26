@@ -19,6 +19,11 @@ on:
 permissions:
   contents: read
 
+# A superseded PR revision no longer needs runners. Keep every main push.
+concurrency:
+  group: rust-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   INSTA_UPDATE: "no"
@@ -119,7 +124,7 @@ jobs:
 
   check:
     runs-on: ${{ matrix.os }}
-    strategy:
+    strategy: &platforms
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
@@ -131,13 +136,24 @@ jobs:
         run: rustc --version
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
+      - name: Test
+        run: cargo nextest run --workspace --profile ci
+
+  # The doctest build selects the library targets and can compile the core
+  # again. Run it alongside nextest, keeping the same platform coverage.
+  lint-and-docs:
+    runs-on: ${{ matrix.os }}
+    strategy: *platforms
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustc --version
+      - uses: Swatinem/rust-cache@v2
       - name: Clippy
         # --all-targets matches the local Definition of Done gate: it also
         # lints tests, which plain `cargo clippy` skips.
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo nextest run --workspace --profile ci
       - name: Doctests
-        # nextest does not run doctests; keep them covered (none today, but
-        # this guards against a future doctest being silently skipped).
         run: cargo test --workspace --doc

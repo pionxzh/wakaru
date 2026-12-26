@@ -3,6 +3,8 @@
 # Local runs use the default profile. CI uses `--profile ci`.
 
 [profile.ci]
+# Keep slow tests, retries and failures visible without a line per passing test.
+status-level = "slow"
 # Run the whole suite and report every failure, instead of stopping at the first.
 fail-fast = false
 # Guard against a hung test wedging CI: SIGTERM after 60s, force-kill after 3 tries.
