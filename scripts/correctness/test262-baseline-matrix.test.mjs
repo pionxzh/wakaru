@@ -9,12 +9,49 @@ import {
   acceptBaselineMatrixCandidates,
   baselineSlices,
   buildBaselineMatrixJobs,
+  buildCiMatrix,
   jobEnv,
   moduleGraphBaselineProducers,
   normalBaselineProducers,
   parseMatrixArgs,
   runBaselineMatrix,
 } from "./test262-baseline-matrix.mjs";
+
+test("CI covers each complete baseline exactly once with distinct artifact names", () => {
+  const { include } = buildCiMatrix();
+  const names = new Set();
+  const jobs = include.flatMap(({ producer, group, slices }) => {
+    const name = `${producer}-${group}`;
+    assert.ok(!names.has(name), name);
+    names.add(name);
+    assert.ok(slices.length > 0);
+    // Module graphs have no entry in the cached per-slice totals.
+    if (slices.includes("module-graph")) {
+      assert.deepEqual(slices, ["module-graph"]);
+    }
+    const options = parseMatrixArgs([
+      "--producer",
+      producer,
+      ...slices.flatMap((slice) => ["--slice", slice]),
+      "--skip-build",
+    ]);
+    const selected = buildBaselineMatrixJobs(options);
+    assert.deepEqual(selected.map((job) => job.slice), slices);
+    return selected;
+  });
+
+  const byBaseline = (a, b) => a.baseline.localeCompare(b.baseline);
+  const unpartitioned = buildBaselineMatrixJobs(parseMatrixArgs(["--skip-build"])).sort(byBaseline);
+  assert.equal(jobs.length, unpartitioned.length);
+  for (const [index, job] of jobs.sort(byBaseline).entries()) {
+    assert.deepEqual(job, unpartitioned[index]);
+  }
+  for (const producer of normalBaselineProducers) {
+    const groups = include.filter((entry) => entry.producer === producer);
+    assert.ok(groups.some(({ slices }) => slices.length === 1 && slices[0] === "classes"));
+    assert.ok(groups.length > 1);
+  }
+});
 
 test("baseline matrix runs every slice for every producer", () => {
   const jobs = buildBaselineMatrixJobs();
