@@ -1,5 +1,6 @@
-mod common;
-use common::{assert_eq_normalized, render, render_pipeline_until, render_rule, render_with_level};
+use crate::common::{
+    self, assert_eq_normalized, render, render_pipeline_until, render_rule, render_with_level,
+};
 use wakaru_core::RewriteLevel;
 
 // The registered rule only unwraps helper runtime requires; `UnEsm` runs

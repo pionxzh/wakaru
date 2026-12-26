@@ -1,5 +1,4 @@
-mod common;
-use common::{assert_eq_normalized, render, render_pipeline};
+use crate::common::{assert_eq_normalized, render, render_pipeline};
 
 #[test]
 fn simplifies_assert_this_initialized_call() {

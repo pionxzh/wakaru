@@ -1,6 +1,6 @@
-mod common;
-
-use common::{assert_eq_normalized, normalize, render, render_pipeline_between, render_rule};
+use crate::common::{
+    assert_eq_normalized, normalize, render, render_pipeline_between, render_rule,
+};
 use wakaru_core::rules::{SmartRename, SmartRenameSecondPass};
 
 fn apply(input: &str) -> String {

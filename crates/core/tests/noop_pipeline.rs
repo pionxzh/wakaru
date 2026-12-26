@@ -1,9 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-mod common;
-
-use common::{assert_eq_normalized, render, render_with_level};
+use crate::common::{self, assert_eq_normalized, render, render_with_level};
 use swc_core::common::{sync::Lrc, SourceMap};
 use wakaru_core::{decompile, DecompileOptions, RewriteLevel};
 

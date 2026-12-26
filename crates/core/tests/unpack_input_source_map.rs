@@ -1,6 +1,6 @@
 //! Unpacked modules recover names from the input's own source map.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

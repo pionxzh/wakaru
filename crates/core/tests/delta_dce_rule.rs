@@ -1,4 +1,3 @@
-mod common;
 use wakaru_core::{decompile, DceMode, DecompileOptions};
 
 fn decompile_with_dce(source: &str, dce_mode: DceMode) -> String {

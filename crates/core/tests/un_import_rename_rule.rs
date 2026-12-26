@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_rule};
+use crate::common::{assert_eq_normalized, render_rule};
 use wakaru_core::{rules::UnImportRename, validate_output_modules};
 
 fn apply(input: &str) -> String {

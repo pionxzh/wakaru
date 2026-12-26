@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render};
+use crate::common::{assert_eq_normalized, render};
 
 #[test]
 fn inline_esmodule_interop_unwrapped() {

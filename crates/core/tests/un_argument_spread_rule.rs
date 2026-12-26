@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_rule};
+use crate::common::{self, assert_eq_normalized, render_rule};
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{CallExpr, Callee, Expr, MemberProp, Module};
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};

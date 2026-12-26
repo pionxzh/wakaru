@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use swc_core::common::{sync::Lrc, Mark, SourceMap, GLOBALS};
 use swc_core::ecma::transforms::base::fixer::fixer;

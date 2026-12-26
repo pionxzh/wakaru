@@ -1,6 +1,4 @@
-mod common;
-
-use common::normalize;
+use crate::common::normalize;
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
 use wakaru_core::{unpack_webpack4, unpack_webpack4_raw, DecompileOptions};
 

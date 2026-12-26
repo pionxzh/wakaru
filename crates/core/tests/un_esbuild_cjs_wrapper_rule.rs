@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render_pipeline};
+use crate::common::{assert_eq_normalized, render_pipeline};
 use wakaru_core::{decompile, DecompileOptions, RewriteLevel};
 
 fn apply(input: &str) -> String {

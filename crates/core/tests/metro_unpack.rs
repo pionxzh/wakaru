@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
 use wakaru_core::unpacker::{metro, try_unpack_bundle, BundleFormat};

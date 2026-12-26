@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_eq_normalized, render, render_rule, render_with_level};
+use crate::common::{assert_eq_normalized, render, render_rule, render_with_level};
 use wakaru_core::driver::test_support::{unpack, unpack_files, UnpackInput};
 use wakaru_core::rules::ImportSourceRename;
 use wakaru_core::{DecompileOptions, RewriteLevel};

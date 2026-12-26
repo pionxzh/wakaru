@@ -1,5 +1,4 @@
-mod common;
-use common::render;
+use crate::common::render;
 
 #[test]
 fn keeps_negated_class_call_check_iife_on_function() {

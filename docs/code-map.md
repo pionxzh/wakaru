@@ -129,6 +129,8 @@ crates/
       utils/
         paren.rs, swc_safety.rs     — paren stripping and the parse-time unwrap of function arguments, SWC panic guards
     tests/
+      rules.rs                      — integration test target for rules and pipeline behavior
+      unpack.rs                     — integration test target for unpacking and cross-module behavior
       common/mod.rs                 — test helpers (see docs/testing.md)
       *_rule.rs                     — per-rule unit tests
       *_unpack.rs                   — per-bundler unpack/pipeline snapshot tests

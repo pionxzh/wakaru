@@ -1,6 +1,4 @@
-mod common;
-
-use common::{render, render_pipeline_between_with_facts, render_with_level};
+use crate::common::{render, render_pipeline_between_with_facts, render_with_level};
 use wakaru_core::facts::ModuleFactsMap;
 use wakaru_core::RewriteLevel;
 

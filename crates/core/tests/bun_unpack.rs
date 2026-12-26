@@ -1,6 +1,4 @@
-mod common;
-
-use common::render;
+use crate::common::render;
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
 use wakaru_core::DecompileOptions;
 

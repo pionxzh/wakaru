@@ -8,9 +8,17 @@ description = "Wakaru core — JavaScript decompiler and bundle splitter"
 # Publish only the library sources: tests/ carries ~100MB of bundle fixtures
 # and generator node_modules that must never enter the .crate archive.
 include = ["/src"]
+# Link each suite once. The files beside its entry point are Rust modules.
+autotests = false
 
 [lib]
 name = "wakaru_core"
+
+[[test]]
+name = "rules"
+
+[[test]]
+name = "unpack"
 
 [features]
 default = []

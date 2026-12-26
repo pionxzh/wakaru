@@ -1,5 +1,4 @@
-mod common;
-use common::{assert_eq_normalized, render, render_pipeline_until};
+use crate::common::{self, assert_eq_normalized, render, render_pipeline_until};
 use wakaru_core::facts::{
     HelperExportFact, HelperKind, ModuleFacts, ModuleFactsMap, TypeScriptHelperExportFact,
     TypeScriptHelperKind,

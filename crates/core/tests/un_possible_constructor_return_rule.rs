@@ -1,5 +1,4 @@
-mod common;
-use common::{assert_eq_normalized, render};
+use crate::common::{assert_eq_normalized, render};
 
 #[test]
 fn simplifies_possible_constructor_return_call() {

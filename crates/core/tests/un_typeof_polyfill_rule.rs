@@ -1,5 +1,4 @@
-mod common;
-use common::{assert_eq_normalized, render};
+use crate::common::{assert_eq_normalized, render};
 
 #[test]
 fn replaces_typeof_polyfill_call_with_typeof() {

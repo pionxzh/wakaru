@@ -1,0 +1,36 @@
+//! Bundle extraction and cross-module integration tests.
+
+mod amd_unpack;
+mod bun_unpack;
+mod bundle_unpack;
+mod chunk_enumeration;
+mod closure_module_manager_unpack;
+mod cocos_creator_unpack;
+mod common;
+mod cross_file_call_required;
+mod cross_module_constructed_member;
+mod cross_module_receiver_call;
+mod dead_module_elimination;
+mod esbuild_fixtures;
+mod esbuild_unpack;
+mod filename_recovery;
+mod metro_unpack;
+mod multi_file_unpack;
+mod rollup_unpack;
+mod systemjs_unpack;
+mod turbopack_unpack;
+mod unpack_input_source_map;
+mod unpack_provenance;
+mod unpack_source_maps;
+mod webpack4_unpack;
+mod webpack4_unpack_raw;
+mod webpack4_unpack_rule_guards;
+mod webpack5_array_modules_unpack;
+mod webpack5_chunk_unpack;
+mod webpack5_concat_cw_unpack;
+mod webpack5_default_getter_unpack;
+mod webpack5_inline_entry_unpack;
+mod webpack5_no_iife_unpack;
+mod webpack_css_runtime;
+mod webpack_fixtures;
+mod webpack_lazy_import_unpack;

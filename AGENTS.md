@@ -90,24 +90,24 @@ that leaves the machine usable (for example, half of physical RAM).
 ## Testing
 
 ```bash
-cargo nextest run -p wakaru-core               # full core suite
-cargo nextest run --workspace                  # everything
-cargo test -p wakaru-core --test my_rule_rule  # one test file
-cargo test -p wakaru-core --test smart_inline_rule -- inline_single_use  # one test
+cargo test-rule smart_inline_rule::             # one rule file
+cargo test-rule -- smart_inline_rule:: un_double_negation_rule::  # both in one run
+cargo test-rule un_double_negation_rule::strips_double_bang_in_if -- --exact
+cargo test-unpack webpack4_unpack::             # one unpack file
+cargo test-core                                # full core suite
+cargo nextest run --workspace --profile ci     # CI isolation and reporting
 cargo fmt --check                              # verify Rust formatting
 cargo clippy -p wakaru-core --all-targets -- -D warnings  # lint core changes
 ```
 
-The full suite runs under [nextest](https://nexte.st), the same runner CI uses.
-Install once with `cargo install cargo-nextest --locked` (or `curl -LsSf https://get.nexte.st/latest/<os> | tar zxf - -C $HOME/.cargo/bin`).
-`cargo test` still works for everything; nextest does not run doctests (there
-are none today — use `cargo test --doc` if that changes).
+Start with the file you changed. Use its module name and trailing `::`, and
+check that the filter ran tests. Cargo exits successfully for zero matches.
+The aliases in `.cargo/config.toml` select the `rules` or `unpack` target.
+Use `cargo test -p wakaru-core --lib <filter>` for tests inside `src/`.
 
-nextest starts one process per test. On machines where security software
-(antivirus, endpoint protection) inspects every process launch, that startup
-cost dominates: the run is slow while CPU use stays low. There,
-`cargo test -p wakaru-core --tests --no-fail-fast` runs the same tests in far
-fewer processes and can finish sooner.
+`cargo test-core` runs the full suite in one process per binary. CI uses
+[nextest](https://nexte.st) for one process per test and runs doctests
+separately. Install nextest with `cargo install cargo-nextest --locked`.
 
 Snapshot drift **fails** the test and writes a `.snap.new` (via `INSTA_UPDATE=new`
 in `.cargo/config.toml`). Review the diff, then accept intentional changes with
@@ -166,7 +166,8 @@ A new or widened matcher also needs one test that runs the producer's shape thro
 
 ### Adding a new rule
 
-1. Create `crates/core/tests/my_rule_rule.rs` with test cases (they will fail)
+1. Create `crates/core/tests/my_rule_rule.rs` and add `mod my_rule_rule;` in
+   `crates/core/tests/rules.rs`. Run `cargo test-rule my_rule_rule::` to see the failure.
 2. Create `crates/core/src/rules/my_rule.rs` implementing SWC's `VisitMut` trait
 3. Add `mod my_rule;` and `pub use my_rule::MyRule;` in `crates/core/src/rules/mod.rs`
 4. Add a `RuleDescriptor` for the rule at the right position in `crates/core/src/rules/pipeline.rs`
@@ -252,7 +253,7 @@ under that document's handoff rules.
 
 1. Run the focused rule tests you touched
 2. Run the full core suite (covers all pipeline + unpack snapshot tests):
-   - `cargo nextest run -p wakaru-core`
+   - `cargo test-core` or `cargo nextest run -p wakaru-core` for process isolation
 3. If you changed a rule that a reproduction matrix covers (see `scripts/repro/`), verify the recovery-rate baseline:
    - `node scripts/repro/collect-stats.mjs --check`
    - If rates deliberately moved, regenerate without `--check` and commit the `stats.json` diff with the change, plus the aggregate cited in `README.md` and `website/index.html` (the script fails until they match)

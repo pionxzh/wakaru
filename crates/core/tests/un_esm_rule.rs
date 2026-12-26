@@ -1,7 +1,5 @@
-mod common;
-
-use common::{
-    assert_eq_normalized, render_pipeline, render_pipeline_between, render_pipeline_until,
+use crate::common::{
+    self, assert_eq_normalized, render_pipeline, render_pipeline_between, render_pipeline_until,
     render_pipeline_until_with_filename, render_pipeline_until_with_level,
 };
 use wakaru_core::{validate_output_modules, OutputFindingKind, RewriteLevel};

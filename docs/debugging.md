@@ -19,8 +19,9 @@ cargo run -p wakaru-cli -- debug trace path/to/module.js --from RemoveVoid --unt
 # Run all tests
 cargo test
 
-# Run a specific test file
-cargo test --test my_rule_rule
+# Run a specific test module
+cargo test-rule smart_inline_rule::
+cargo test-unpack webpack4_unpack::
 
 # Run with backtrace (useful for infinite recursion / panics)
 RUST_BACKTRACE=1 cargo test -- --nocapture
@@ -191,8 +192,8 @@ identity table in
 
 Webpack4 has two snapshot layers:
 
-- `webpack4_unpack__*.snap` — final decompiled output.
-- `webpack4_unpack_raw__*.snap` — raw module output after webpack
+- `unpack__webpack4_unpack__*.snap` — final decompiled output.
+- `unpack__webpack4_unpack_raw__*.snap` — raw module output after webpack
   extraction and bundler-coupled normalization, before the normal decompile
   pipeline. Webpack `require.r(exports)` markers and `require.d(...)` getters
   can appear here; they are semantic inputs for later ESM recovery, not raw
