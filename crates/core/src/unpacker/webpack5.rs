@@ -910,21 +910,20 @@ pub(super) fn detect_chunk_from_module_prepared(
         }
     }
 
-    let detected = Some(
-        DetectedBundle::new(
-            // A standalone chunk has no in-file runtime: its modules are
-            // registered for consumption by runtimes in other physical assets,
-            // so dead-module elimination must fail closed for them.
-            UnpackResult::new(all_modules, BundleFormat::Webpack5).with_external_consumers(),
-            all_prepared,
-            cm,
-        )
-        .with_module_failures(all_failures)
-        .with_webpack_numeric_module_ids(all_numeric_module_ids)
-        .with_webpack_absent_string_ids(all_absent_string_ids)
-        .with_webpack_legacy_module_i(all_legacy_module_i)
-        .with_script_modules(script_modules),
-    );
+    let detected = DetectedBundle::new(
+        // A standalone chunk has no in-file runtime: its modules are
+        // registered for consumption by runtimes in other physical assets,
+        // so dead-module elimination must fail closed for them.
+        UnpackResult::new(all_modules, BundleFormat::Webpack5).with_external_consumers(),
+        all_prepared,
+        cm.clone(),
+    )
+    .with_module_failures(all_failures)
+    .with_webpack_numeric_module_ids(all_numeric_module_ids)
+    .with_webpack_absent_string_ids(all_absent_string_ids)
+    .with_webpack_legacy_module_i(all_legacy_module_i)
+    .with_script_modules(script_modules);
+    let detected = Some(super::webpack5_nested::split_nested_bundles(detected, &cm));
     match commitment {
         Some(commitment) => commitment.accept(detected),
         None => detected,
@@ -935,7 +934,7 @@ pub(super) fn detect_chunk_from_module_prepared(
 /// `Template.getModulesArrayBounds` switches to a sparse array (indices are
 /// the ids) when ids are dense numerics, wrapped in `Array(minId).concat([...])`
 /// when the smallest id is non-zero.
-enum Webpack5ModulesContainer<'a> {
+pub(super) enum Webpack5ModulesContainer<'a> {
     Object(&'a ObjectLit),
     Array {
         array: &'a ArrayLit,
@@ -1033,7 +1032,7 @@ impl<'a> Webpack5ModulesContainer<'a> {
 /// boundary or the directly supplied entry id. Entry extraction consumes the
 /// same plan instead of rediscovering the require function with a weaker
 /// model.
-fn plan_webpack_require_fn(stmts: &[Stmt], modules_sym: &Atom) -> Option<RequireFnPlan> {
+pub(super) fn plan_webpack_require_fn(stmts: &[Stmt], modules_sym: &Atom) -> Option<RequireFnPlan> {
     // Cheap symbol-level early-out before cloning + resolving the region.
     if !region_invokes_table(stmts, modules_sym) {
         return None;
@@ -1113,7 +1112,7 @@ fn direct_entry_is_movable(
 }
 
 /// How the bootstrap exposes its proven webpack require lifecycle.
-enum RequireFnPlan {
+pub(super) enum RequireFnPlan {
     /// A region-level declaration followed by a separate startup program.
     /// Statement indices refer to the probed region; [`resolve_probe`] clones
     /// statements in order, so they are valid for the original region.
@@ -1130,7 +1129,7 @@ enum RequireFnPlan {
 
 /// Where a directly invoked require call sits in its statement.
 #[derive(Clone, Copy)]
-enum DirectEntrySite {
+pub(super) enum DirectEntrySite {
     /// The statement's expression: a bare or `!`-prefixed call, or the
     /// right side of an assignment (`window.lib = function r(id) {...}(1)`).
     Expr,
@@ -1510,7 +1509,7 @@ fn require_candidate_from_call(
     })
 }
 
-fn module_id_literal(expr: &Expr) -> Option<String> {
+pub(super) fn module_id_literal(expr: &Expr) -> Option<String> {
     match strip_parens(expr) {
         Expr::Lit(Lit::Num(number)) => Some(format!("{}", number.value as i64)),
         Expr::Lit(Lit::Str(string)) => Some(string.value.as_str().unwrap_or("unknown").to_string()),
@@ -2285,17 +2284,17 @@ pub(super) fn prepare_translated_webpack_factories(
     Some((prepared.prepared, prepared.failures))
 }
 
-struct ExtractedWebpack5Modules {
-    modules: Vec<UnpackedModule>,
+pub(super) struct ExtractedWebpack5Modules {
+    pub(super) modules: Vec<UnpackedModule>,
     /// The factory bodies, for [`surrounding::factories_use_declarations`].
     factory_spans: Vec<Span>,
-    prepared: Vec<Option<PreparedModuleAst>>,
-    failures: HashMap<String, DetectedModuleFailure>,
-    numeric_module_ids: HashMap<String, f64>,
-    absent_string_ids: HashMap<String, HashSet<String>>,
+    pub(super) prepared: Vec<Option<PreparedModuleAst>>,
+    pub(super) failures: HashMap<String, DetectedModuleFailure>,
+    pub(super) numeric_module_ids: HashMap<String, f64>,
+    pub(super) absent_string_ids: HashMap<String, HashSet<String>>,
 }
 
-fn extract_modules_from_container(
+pub(super) fn extract_modules_from_container(
     modules_container: &Webpack5ModulesContainer<'_>,
     cm: Lrc<SourceMap>,
     strict: bool,
@@ -2752,17 +2751,18 @@ fn extract_webpack5_modules_from_bootstrap(
         .filter_map(|entry| entry.numeric_id.map(|id| (entry.filename.clone(), id)))
         .collect();
 
-    commitment.accept(Some(
-        DetectedBundle::new(
-            UnpackResult::new(modules, BundleFormat::Webpack5),
-            prepared,
-            cm,
-        )
-        .with_module_failures(failures)
-        .with_webpack_numeric_module_ids(numeric_module_ids)
-        .with_webpack_absent_string_ids(absent_string_ids)
-        .with_script_modules(script_modules),
-    ))
+    let detected = DetectedBundle::new(
+        UnpackResult::new(modules, BundleFormat::Webpack5),
+        prepared,
+        cm.clone(),
+    )
+    .with_module_failures(failures)
+    .with_webpack_numeric_module_ids(numeric_module_ids)
+    .with_webpack_absent_string_ids(absent_string_ids)
+    .with_script_modules(script_modules);
+    commitment.accept(Some(super::webpack5_nested::split_nested_bundles(
+        detected, &cm,
+    )))
 }
 
 /// Callee spelling given to a directly invoked require call when its consumer
@@ -3866,7 +3866,7 @@ fn library_entry_wrapper_body(
 /// Recover the complete startup region before choosing whether a trailing
 /// wrapper can be removed. Both entry paths must agree on the runtime boundary,
 /// including entry expressions merged into the final runtime sequence.
-fn extract_webpack5_startup_region(
+pub(super) fn extract_webpack5_startup_region(
     bootstrap_body: &swc_core::ecma::ast::FunctionBody,
     modules_sym: &Atom,
     require_plan: Option<&RequireFnPlan>,
@@ -3955,12 +3955,12 @@ fn extract_webpack5_startup_region(
     })
 }
 
-struct StartupRegion {
-    stmts: Vec<Stmt>,
+pub(super) struct StartupRegion {
+    pub(super) stmts: Vec<Stmt>,
     require_sym: Atom,
     /// `var a, b;` for the entry's own bindings that a minifier declared in
     /// a runtime statement (see [`entry_declaration_in_runtime`]).
-    entry_declaration: Option<Stmt>,
+    pub(super) entry_declaration: Option<Stmt>,
 }
 
 /// The entry bindings a minifier declared in the runtime section: Terser
@@ -5501,7 +5501,7 @@ fn descriptor_filename(module_id: &str) -> String {
     super::webpack_common::webpack_module_filename(module_id)
 }
 
-fn extract_webpack_modules_container(
+pub(super) fn extract_webpack_modules_container(
     var_decl: &VarDecl,
     allow_empty: bool,
 ) -> Option<(Webpack5ModulesContainer<'_>, Atom)> {

@@ -18,6 +18,7 @@ pub mod webpack4;
 mod webpack4_module_decorator;
 pub mod webpack5;
 mod webpack5_cw;
+mod webpack5_nested;
 pub(crate) mod webpack5_runtime_id;
 mod webpack_common;
 mod wrappers;

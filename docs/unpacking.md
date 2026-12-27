@@ -682,6 +682,44 @@ read as a value), is installed other than as `n.cw = …` on the require
 function, or `n` is written, no copy can stand in for it, and the input
 stays one file.
 
+### Webpack 5 bundles inside a factory
+
+A package published as a webpack UMD library and bundled again keeps its own
+bootstrap: the outer build folds the UMD wrapper to an assignment, and the
+factory reads `self, module.exports = (() => { var table = {…}; …; return …,
+r(5); })()` (wild-observed). When the library needs no runtime helper, the
+return is `return function r(id) {…}(5)` (producer `webpack@5.111.1`
+`output.library.type: "umd"`, bundled by `webpack@5.111.1`, both with
+Terser).
+
+`webpack5_nested.rs` extracts such a table after the outer one. The library's
+modules go below the factory's name (`module-40/module-5.js`), take the ids
+`40/5`, so no reference of the outer build can link to them, and are searched
+for a nested bundle in turn. The factory keeps
+`module.exports = require("./module-40/module-5.js")`. This runs for every
+webpack 5 bootstrap and chunk, at every level and in raw output.
+
+A nested factory can read a binding of the outer one: ProvidePlugin in the
+outer build declares `var n = r(60).Buffer` beside the library and rewrites
+its modules to read `n` (wild-observed). When that binding is declared once
+before the library, never written, and only loads a module and reads members of
+it, each nested module that reads it gets its own copy of the declaration. The
+module is loaded by then, so the copy reads the same value.
+
+The factory stays whole when:
+
+- the bootstrap's value is not exactly the entry module's exports, or its
+  startup does anything besides loading that module;
+- a nested factory reads any other outer binding, the outer factory's
+  `module`, `exports`, or `require`, or a binding of the library's bootstrap;
+- a nested factory is opaque or loads an id its table lacks, which would link
+  to the outer build's module of that id;
+- a nested factory uses its loader in another way than a linked `require`, a
+  runtime helper without build state (`r.d`, `r.o`, `r.g`, …), or the argument
+  webpack passes to an AMD factory (`factory.call(exports, require, exports,
+  module)`). Chunk loading and runtime ids would be read as the outer
+  build's.
+
 ### Webpack 5 code around the bootstrap
 
 Top-level statements before or after the bootstrap IIFE run before or after
@@ -1578,6 +1616,15 @@ layout directly is a proposal:
   calls and stays CommonJS: the pipeline
   does not recover webpack's memoized default-interop shape
   (`function d() { return d.c || (d.c = __webpack_require__.n(X())); }`).
+- **Some webpack libraries inside a webpack factory stay whole.** Only a
+  library whose value is its entry module's exports is split (see [Webpack 5
+  bundles inside a factory](#webpack-5-bundles-inside-a-factory)). One whose
+  entry webpack inlined after the runtime, as for an ESM entry
+  (`var o = {}; return (() => { …; r.d(o, {…}); })(), o`), one published
+  unminified, whose wrapper calls a factory function
+  (`o = () => (() => {…})(), module.exports = o()`; both producer
+  `webpack@5.111.1` `output.library.type: "umd"`), and one in a webpack 4
+  bootstrap are not.
 - **A repeated function declaration around a webpack 5 bootstrap.** Code
   around the bootstrap goes to `entry.js` verbatim, and `entry.js` becomes an
   ES module when it imports the startup module. When that code declares one

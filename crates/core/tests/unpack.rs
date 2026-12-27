@@ -30,6 +30,7 @@ mod webpack5_chunk_unpack;
 mod webpack5_concat_cw_unpack;
 mod webpack5_default_getter_unpack;
 mod webpack5_inline_entry_unpack;
+mod webpack5_nested_unpack;
 mod webpack5_no_iife_unpack;
 mod webpack_css_runtime;
 mod webpack_fixtures;
