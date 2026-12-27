@@ -449,11 +449,13 @@ fn run_rules_before_late_recovery(
 /// The range reads other modules in two places only. The transpiler-helper
 /// rules (`UnObjectSpread2`, `UnObjectRest2`/`3`, `UnSlicedToArray2`,
 /// `UnTemplateLiteral`, `UnRegenerator`, `UnAsyncAwait`, `UnForOf`) look up
-/// the module named by an import source or a `require("…")` argument and
-/// read only its helper facts (`helper_exports`,
-/// `default_object_helper_exports`, `ts_helper_exports`,
+/// the module named by an import source and read only its helper facts
+/// (`helper_exports`, `default_object_helper_exports`, `ts_helper_exports`,
 /// `ts_helper_namespace_factory_exports`); with all of them empty, a lookup
-/// finds what a run without facts finds. `UnEs6Class` and
+/// finds what a run without facts finds. Through a `require("…")` argument
+/// only `UnRegenerator` looks, and only for an `asyncToGenerator` default
+/// export, so a CommonJS module may require any other helper. No rule in the
+/// range makes an import. `UnEs6Class` and
 /// `UnPrototypeClass` read this module's `CallRequiredPlan` pins. Only
 /// `ImportSourceRename`'s and `UnEsbuildKeepNames`'s gates read the pipeline
 /// mode, and they skip the range under both unpack modes alike. A rule added to the range that reads
@@ -465,28 +467,37 @@ fn range_ignores_facts(module: &Module, facts: LateRangeFacts<'_>, filename: &st
         helper_provider: bool,
     }
     impl ProviderSources<'_> {
-        fn check(&mut self, source: &swc_core::ecma::ast::Str) {
+        fn check(
+            &mut self,
+            source: &swc_core::ecma::ast::Str,
+            read: impl Fn(&crate::facts::ModuleFacts) -> bool,
+        ) {
             // The rules read a source that is not valid UTF-8 as "".
             let source = source.value.as_str().unwrap_or("");
             self.helper_provider |= self
                 .facts
                 .get_from(Some(self.filename), source)
-                .is_some_and(|provider| {
-                    !provider.helper_exports.is_empty()
-                        || !provider.default_object_helper_exports.is_empty()
-                        || !provider.ts_helper_exports.is_empty()
-                        || !provider.ts_helper_namespace_factory_exports.is_empty()
-                });
+                .is_some_and(read);
         }
     }
     impl Visit for ProviderSources<'_> {
         fn visit_import_decl(&mut self, import: &swc_core::ecma::ast::ImportDecl) {
-            self.check(&import.src);
+            self.check(&import.src, |provider| {
+                !provider.helper_exports.is_empty()
+                    || !provider.default_object_helper_exports.is_empty()
+                    || !provider.ts_helper_exports.is_empty()
+                    || !provider.ts_helper_namespace_factory_exports.is_empty()
+            });
         }
         fn visit_call_expr(&mut self, call: &swc_core::ecma::ast::CallExpr) {
             for arg in &call.args {
                 if let Expr::Lit(swc_core::ecma::ast::Lit::Str(source)) = arg.expr.as_ref() {
-                    self.check(source);
+                    self.check(source, |provider| {
+                        provider.helper_exports.iter().any(|helper| {
+                            helper.exported.as_ref() == "default"
+                                && helper.kind == crate::facts::HelperKind::AsyncToGenerator
+                        })
+                    });
                 }
             }
             call.visit_children_with(self);
@@ -2173,22 +2184,27 @@ mod tests {
         (module, unresolved_mark, cm)
     }
 
-    /// `helpers.js` exports an object-spread helper as its default; `plain.js`
-    /// exports none.
+    /// `helpers.js` exports an object-spread helper as its default, `async.js`
+    /// an `asyncToGenerator` one; `plain.js` exports none.
     fn helper_provider_facts() -> ModuleFactsMap {
         use crate::facts::{HelperExportFact, HelperKind, ModuleFacts};
         let mut facts = ModuleFactsMap::new();
-        facts.insert(
-            "helpers.js",
-            ModuleFacts {
-                helper_exports: vec![HelperExportFact {
-                    exported: "default".into(),
-                    local: None,
-                    kind: HelperKind::ObjectSpread,
-                }],
-                ..Default::default()
-            },
-        );
+        for (filename, kind) in [
+            ("helpers.js", HelperKind::ObjectSpread),
+            ("async.js", HelperKind::AsyncToGenerator),
+        ] {
+            facts.insert(
+                filename,
+                ModuleFacts {
+                    helper_exports: vec![HelperExportFact {
+                        exported: "default".into(),
+                        local: None,
+                        kind,
+                    }],
+                    ..Default::default()
+                },
+            );
+        }
         facts.insert("plain.js", ModuleFacts::default());
         facts
     }
@@ -2214,13 +2230,18 @@ mod tests {
                 "m.js"
             ));
             // The helper rules read a helper provider's facts through an
-            // import or a `require` argument.
+            // import. Through a `require` argument they read only an
+            // `asyncToGenerator` default.
             assert!(!ignores(
                 "import s from \"./helpers.js\";\nexport const x = s({}, a);",
                 "m.js"
             ));
-            assert!(!ignores(
+            assert!(ignores(
                 "const s = interop(require(\"./helpers.js\"));\nmodule.exports = s.default({}, a);",
+                "m.js"
+            ));
+            assert!(!ignores(
+                "const s = interop(require(\"./async.js\"));\nmodule.exports = s.default(f);",
                 "m.js"
             ));
 
@@ -2296,11 +2317,27 @@ mod tests {
         assert!(ignored);
         assert_eq!(with_facts, run(plain, false).1);
 
+        let required =
+            "const s = require(\"./helpers.js\");\nmodule.exports = s.default({}, a, { b: 1 });";
+        let (ignored, with_facts) = run(required, true);
+        assert!(ignored);
+        assert_eq!(with_facts, run(required, false).1);
+
         let helper = "import s from \"./helpers.js\";\nexport const x = s({}, a, { b: 1 });";
         let (ignored, with_facts) = run(helper, true);
         assert!(!ignored);
         assert!(with_facts.contains("...a"), "{with_facts}");
         assert_ne!(with_facts, run(helper, false).1);
+
+        // The one helper read through a `require`.
+        let required_async = r#"const s = require("./async.js");
+function load() {
+    return s.default(function* () { yield go(); })();
+}
+module.exports = load;"#;
+        let (ignored, with_facts) = run(required_async, true);
+        assert!(!ignored);
+        assert_ne!(with_facts, run(required_async, false).1);
     }
 
     #[test]

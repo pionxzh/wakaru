@@ -127,11 +127,14 @@ helper facts on another worker, the rule range on the current one. For a
 module with no imports at the barrier, Phase 1b also keeps the AST the rule
 range left, and Phase 2 adopts it instead of running the range again when
 its cross-module passes left the barrier AST unchanged and the range reads
-no facts for the module (`range_ignores_facts`): no import source or
-string call argument (a `require("…")` among them) of the module names a
-module with transpiler-helper facts, and `CallRequiredPlan` pins none of
-its exports. The range reads
-other modules only through those two, and no rule in it reads the pipeline
+no facts for the module (`range_ignores_facts`): no import source of the
+module names a module with transpiler-helper facts, no string call argument
+(a `require("…")` among them) names one whose default export is an
+`asyncToGenerator` helper, and `CallRequiredPlan` pins none of its exports.
+Every other helper fact is read through an import binding only
+(`UnRegenerator` alone follows a `require`), so a module that stays CommonJS
+may require any other helper. The range reads
+other modules only through those, and no rule in it reads the pipeline
 mode, so its run with the facts equals the prediction's run without them. A
 module with imports is not kept: the provider repairs usually rewrite its
 imports, and the kept AST would only add to peak memory.
@@ -907,8 +910,9 @@ A rule in the registry range after `UnEsm` through `UnReturn` that reads
 facts in a new way must also be covered by `range_ignores_facts`
 (`driver/unpack/phases.rs`): Phase 2 adopts Phase 1b's run of that range,
 made without facts, whenever that check holds ([Shape](#shape)). The check
-knows only provider helper facts read through import and `require("…")`
-sources, and `CallRequiredPlan` pins. Builds with debug assertions also run
+knows only provider helper facts read through import sources, the
+`asyncToGenerator` default read through `require("…")`, and
+`CallRequiredPlan` pins. Builds with debug assertions also run
 the range with the facts at every adoption and panic when it prints
 differently from the adopted AST (`assert_adopted_range_matches`), so the
 unpack tests catch a fact read the check misses.
