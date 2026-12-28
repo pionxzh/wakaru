@@ -164,24 +164,26 @@ fn dedup_imports(module: &mut Module) {
     }
 
     // Remove duplicate specifiers first (before renaming, while indexes still match).
-    for (item_index, item) in module.body.iter_mut().enumerate() {
+    // An import this empties goes with them: the canonical import still loads its
+    // module. An import without specifiers (`import "./setup.js"`) stays, since
+    // it may be the only one that loads its module.
+    let mut item_index = 0;
+    module.body.retain_mut(|item| {
+        let index = item_index;
+        item_index += 1;
         let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
-            continue;
+            return true;
         };
+        if import.specifiers.is_empty() {
+            return true;
+        }
         let mut specifier_index = 0;
         import.specifiers.retain(|_| {
-            let keep = !to_remove.contains(&(item_index, specifier_index));
+            let keep = !to_remove.contains(&(index, specifier_index));
             specifier_index += 1;
             keep
         });
-    }
-
-    // Remove now-empty import declarations
-    module.body.retain(|item| {
-        !matches!(item,
-            ModuleItem::ModuleDecl(ModuleDecl::Import(import))
-            if import.specifiers.is_empty()
-        )
+        !import.specifiers.is_empty()
     });
 
     if !renames.is_empty() {

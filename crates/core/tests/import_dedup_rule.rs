@@ -131,3 +131,22 @@ use(a, b);
 "#;
     assert_eq_normalized(&render_rule(input, |_| ImportDedup), input);
 }
+
+#[test]
+fn a_removed_duplicate_leaves_side_effect_imports() {
+    // shape: wild-observed (webpack `n(62);` beside two requires of one module)
+    let input = r#"
+import "./first.js";
+import a from "./dep.js";
+import b from "./dep.js";
+import "./setup.js";
+use(a, b);
+"#;
+    let expected = r#"
+import "./first.js";
+import a from "./dep.js";
+import "./setup.js";
+use(a, a);
+"#;
+    assert_eq_normalized(&render_rule(input, |_| ImportDedup), expected);
+}
