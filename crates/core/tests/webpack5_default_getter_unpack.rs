@@ -511,3 +511,81 @@ fn namespace_object_beside_a_whole_read_of_a_commonjs_provider() {
         "the whole read keeps the default import:\n{main}"
     );
 }
+
+/// A webpack chunk whose module 10 is `consumer`, beside two modules that
+/// only have side effects and one with named exports.
+fn chunk(consumer: &str) -> String {
+    format!(
+        r#"
+(self.webpackChunkapp = self.webpackChunkapp || []).push([[1], {{
+    10: function(t, e, n) {{
+        "use strict";
+        {consumer}
+    }},
+    20: function(t, e) {{ window.first = 1; }},
+    30: function(t, e) {{ window.second = 2; }},
+    40: function(t, e) {{ e.run = function() {{ return 3; }}; }}
+}}]);
+"#
+    )
+}
+
+#[test]
+fn discarded_getter_of_a_side_effect_import_is_dropped() {
+    // shape: wild-observed (`n.n(r)` for an import nothing reads)
+    for consumer in [
+        "var r = n(20); n.n(r); var o = n(30); n.n(o);",
+        "var r = n(20), o = (n.n(r), n(30)); n.n(o);",
+        "var r = n(20), o = n(30); n.n(r), n.n(o);",
+        "n.n(n(20)); n.n(n(30));",
+    ] {
+        let modules = expect_unpack(&chunk(consumer));
+        let code = module(&modules, "module-10.js");
+        assert_eq!(
+            code.trim(),
+            "import \"./module-20.js\";\nimport \"./module-30.js\";",
+            "{consumer}"
+        );
+        assert_eq!(validate_output_modules(&modules), vec![], "{consumer}");
+    }
+}
+
+#[test]
+fn discarded_getter_leaves_the_other_reads_of_its_import() {
+    let modules = expect_unpack(&chunk("var r = n(40); n.n(r); window.x = (0, r.run)();"));
+    let code = module(&modules, "module-10.js");
+    assert!(!code.contains("__esModule"), "{code}");
+    assert!(
+        code.contains("import { run } from \"./module-40.js\";"),
+        "{code}"
+    );
+    assert_eq!(validate_output_modules(&modules), vec![]);
+}
+
+#[test]
+fn discarded_getter_in_a_callee_keeps_the_call_without_a_receiver() {
+    // shape: hypothetical
+    let modules = expect_unpack(&chunk(
+        "var r = n(20); var o = { f: function() { return this; } }; window.x = (n.n(r), o.f)();",
+    ));
+    let code = module(&modules, "module-10.js");
+    assert!(!code.contains("__esModule"), "{code}");
+    assert!(code.contains("(0, o.f)()"), "{code}");
+}
+
+#[test]
+fn discarded_getter_before_an_initializer_leaves_only_the_value() {
+    // shape: wild-observed (a minifier merges `n.n(r)` into the next declarator)
+    for init in ["window.innerWidth <= 768", "window.innerWidth"] {
+        let modules = expect_unpack(&chunk(&format!(
+            "var r = n(20), wide = (n.n(r), {init}); window.x = [wide, wide];"
+        )));
+        let code = module(&modules, "module-10.js");
+        assert_eq!(
+            code.trim(),
+            format!(
+                "import \"./module-20.js\";\nconst wide = {init};\nwindow.x = [\n    wide,\n    wide\n];"
+            )
+        );
+    }
+}

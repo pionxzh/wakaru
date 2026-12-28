@@ -249,6 +249,9 @@ impl VisitMut for RequireStringIdRewriter<'_> {
 /// webpack's `__webpack_require__.n` wraps a module in a default-export getter.
 /// After ESM conversion, `require.n(r)` is equivalent to `() => r`.
 /// The call sites `o()` are later simplified by UnIife's expression-body IIFE handling.
+///
+/// webpack also writes the call for an import nothing reads (`var r = n(1); n.n(r);`).
+/// It only builds a getter, so a call whose result is discarded is dropped.
 struct RequireNRewriter {
     require_sym: Atom,
     unresolved_mark: Mark,
@@ -256,11 +259,28 @@ struct RequireNRewriter {
 }
 
 impl VisitMut for RequireNRewriter {
+    fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
+        items.retain_mut(|item| match item {
+            ModuleItem::Stmt(Stmt::Expr(stmt)) => !self.drop_discarded(&mut stmt.expr),
+            _ => true,
+        });
+        items.visit_mut_children_with(self);
+    }
+
+    fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
+        stmts.retain_mut(|stmt| match stmt {
+            Stmt::Expr(stmt) => !self.drop_discarded(&mut stmt.expr),
+            _ => true,
+        });
+        stmts.visit_mut_children_with(self);
+    }
+
     fn visit_mut_var_declarator(&mut self, decl: &mut VarDeclarator) {
         let Some(init) = &mut decl.init else {
             return;
         };
 
+        self.drop_before_value(init, true);
         if let Some(rewritten) = self.rewrite_require_n_expr(init.as_ref()) {
             if let Pat::Ident(binding) = &decl.name {
                 self.getter_ids
@@ -274,6 +294,7 @@ impl VisitMut for RequireNRewriter {
     }
 
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        self.drop_before_value(expr, false);
         expr.visit_mut_children_with(self);
 
         if let Some(rewritten) = self.rewrite_require_n_expr(expr) {
@@ -283,8 +304,71 @@ impl VisitMut for RequireNRewriter {
 }
 
 impl RequireNRewriter {
-    fn rewrite_require_n_expr(&self, expr: &Expr) -> Option<Expr> {
-        // Match: require.n(single_arg)
+    /// Removes the `require.n` calls of an expression whose value is
+    /// discarded, keeping what their arguments run. Returns whether nothing
+    /// is left to run.
+    fn drop_discarded(&self, expr: &mut Expr) -> bool {
+        if let Expr::Seq(seq) = expr {
+            seq.exprs
+                .retain_mut(|discarded| !self.drop_discarded(discarded));
+            if seq.exprs.len() == 1 {
+                *expr = *seq.exprs.remove(0);
+                return false;
+            }
+            return seq.exprs.is_empty();
+        }
+        let Some(arg) = self.require_n_arg(expr) else {
+            return false;
+        };
+        if matches!(arg, Expr::Ident(_)) {
+            return true;
+        }
+        *expr = arg.clone();
+        false
+    }
+
+    /// Removes the `require.n` calls before the value of a sequence. When only
+    /// the value is left, it replaces the sequence.
+    ///
+    /// `(n.n(r), x.f)()` calls `f` without a receiver and
+    /// `(n.n(r), eval)()` is an indirect eval, so such a value keeps a `0`
+    /// before it unless `is_initializer`, where only its value is read.
+    fn drop_before_value(&self, expr: &mut Expr, is_initializer: bool) {
+        let mut expr = expr;
+        while let Expr::Paren(paren) = expr {
+            expr = &mut paren.expr;
+        }
+        let Expr::Seq(seq) = expr else {
+            return;
+        };
+        let before = seq.exprs.len();
+        let Some(value) = seq.exprs.pop() else {
+            return;
+        };
+        seq.exprs
+            .retain_mut(|discarded| !self.drop_discarded(discarded));
+        if before == 1 || !seq.exprs.is_empty() {
+            seq.exprs.push(value);
+            return;
+        }
+        let is_reference = matches!(
+            strip_parens(&value),
+            Expr::Member(_) | Expr::SuperProp(_) | Expr::OptChain(_) | Expr::Ident(_)
+        );
+        if is_reference && !is_initializer {
+            seq.exprs.push(Box::new(Expr::Lit(Lit::Num(Number {
+                span: DUMMY_SP,
+                value: 0.0,
+                raw: None,
+            }))));
+            seq.exprs.push(value);
+        } else {
+            *expr = *value;
+        }
+    }
+
+    /// The `x` of `require.n(x)`.
+    fn require_n_arg<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let Expr::Call(call) = expr else { return None };
         if call.args.len() != 1 || call.args[0].spread.is_some() {
             return None;
@@ -304,11 +388,11 @@ impl RequireNRewriter {
         let MemberProp::Ident(prop_ident) = prop else {
             return None;
         };
-        if prop_ident.sym.as_ref() != "n" {
-            return None;
-        }
+        (prop_ident.sym.as_ref() == "n").then_some(call.args[0].expr.as_ref())
+    }
 
-        let arg = call.args[0].expr.clone();
+    fn rewrite_require_n_expr(&self, expr: &Expr) -> Option<Expr> {
+        let arg = Box::new(self.require_n_arg(expr)?.clone());
         let esmodule_check = Expr::Bin(BinExpr {
             span: Default::default(),
             op: BinaryOp::LogicalAnd,
