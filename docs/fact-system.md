@@ -192,7 +192,7 @@ conservatively retain the graph.
   marks_es_module, require_edges, has_export_all, export_star_sources, reexports, import_call_edges,
   default_object_ident_properties, ts_helper_exports,
   ts_helper_namespace_factory_exports, receiver_observing_exports,
-  stays_commonjs }`
+  stays_commonjs, exports_nothing }`
 - `ModuleFactsMap` — keyed by normalized module specifier
   (handles `./foo`, `foo`, `foo.js` variants)
 

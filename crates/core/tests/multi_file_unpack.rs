@@ -4322,6 +4322,62 @@ fn every_require_a_whole_value_binding_stands_for_is_tagged() {
 }
 
 #[test]
+fn a_require_of_a_provider_without_exports_reads_its_empty_namespace() {
+    // Module 100 is an entry of core-js 3 for modules that only install
+    // polyfills (wild-observed, webpack-bundled): it exports nothing, so
+    // requiring it returns its empty `exports` object.
+    let modules = r#"
+    100: function(module, exports, __webpack_require__) {
+      __webpack_require__(110);
+      __webpack_require__(120);
+    },
+    110: function() { Array.prototype.first = function () { return this[0]; }; },
+    120: function() { Array.prototype.last = function () { return this[this.length - 1]; }; },
+    400: function(module, exports, __webpack_require__) {
+      var parent = __webpack_require__(100);
+      module.exports = parent;
+    }"#;
+    let source = helper_provider_bundle(modules);
+    for emit_source_map in [false, true] {
+        let output = unpack_one(&source, emit_source_map);
+        assert_valid_module_graph(&output.modules);
+        assert!(!module_named(&output.modules, "module-100.js").contains("export"));
+        let consumer = consumer_of(&output);
+        assert!(
+            consumer.contains("import * as parent from \"./module-100.js\""),
+            "{consumer}"
+        );
+    }
+}
+
+#[test]
+fn a_provider_whose_exports_are_not_recovered_keeps_the_default_import() {
+    // Mako (Umi's bundler) defines exports with `require.e(exports, getters)`,
+    // which stays in the output. An empty namespace would hide the names the
+    // consumer reads, so the import that does not link stays.
+    let modules = r#"
+    100: function(module, exports, __webpack_require__) {
+      "use strict";
+      __webpack_require__(110);
+      __webpack_require__.e(exports, { alpha: function() { return alpha; } });
+      var alpha = 1;
+    },
+    110: function() { Array.prototype.first = function () { return this[0]; }; },
+    400: function(module, exports, __webpack_require__) {
+      var parent = __webpack_require__(100);
+      exports.run = function () { return parent.alpha; };
+    }"#;
+    let output = unpack_one(&helper_provider_bundle(modules), false);
+    let provider = module_named(&output.modules, "module-100.js");
+    assert!(provider.contains("require.e(exports, {"), "{provider}");
+    let consumer = consumer_of(&output);
+    assert!(
+        consumer.contains("import parent from \"./module-100.js\""),
+        "{consumer}"
+    );
+}
+
+#[test]
 fn a_whole_value_member_export_reads_the_default_import() {
     let modules = r#"
     100: function(module) {

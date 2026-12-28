@@ -54,8 +54,8 @@ use crate::facts::{
     collect_esbuild_object_helper_exports, collect_input_is_es_module, collect_marks_es_module,
     collect_module_facts_with_helpers, collect_module_facts_with_mark,
     collect_never_names_es_module, collect_replaces_module_exports,
-    collect_require_returns_exports_object, is_normalized_commonjs_default, resolve_module_key,
-    HelperFacts, ModuleFactsMap,
+    collect_require_returns_exports_object, exports_nothing, is_normalized_commonjs_default,
+    resolve_module_key, HelperFacts, ModuleFactsMap,
 };
 use crate::interface_plan::{
     exports_empty_object, exports_from_requires, exports_only_whole_value, passthrough_source,
@@ -1246,6 +1246,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 if settled {
                     recover_late(module);
                     let mut facts = collect_module_facts_with_mark(module, unresolved_mark);
+                    facts.exports_nothing = exports_nothing(module, &facts, unresolved_mark);
                     add_proven_helper_exports(&mut facts, esbuild_object_helpers.clone());
                     return (facts, None);
                 }
@@ -1282,6 +1283,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 let ranged = keep_ranged.then(|| module.clone());
                 recover_late(module);
                 let mut facts = collect_module_facts_with_helpers(module, helpers);
+                facts.exports_nothing = exports_nothing(module, &facts, unresolved_mark);
                 add_proven_helper_exports(&mut facts, esbuild_object_helpers.clone());
                 (facts, ranged)
             };

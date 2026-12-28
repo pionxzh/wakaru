@@ -4,7 +4,9 @@
 //! `UnEsm` must lower `var provider = require("./provider")` before
 //! cross-module facts exist, so it initially chooses a default import. When
 //! the recovered provider is later proven to expose named exports but no
-//! default, the closest faithful ESM edge is a namespace import. The same
+//! default, the closest faithful ESM edge is a namespace import. A provider
+//! that only loads other modules has no export at all, and its namespace is
+//! the empty `exports` object requiring it returned. The same
 //! holds for a provider with a default export that never refers to `module`
 //! outside a Cocos registration frame: requiring it returns its `exports`
 //! object, where `default` is one property among the others, while a default
@@ -66,7 +68,7 @@ use crate::rules::expr_utils::is_unresolved_ident;
 use crate::utils::paren::strip_parens;
 
 /// Repair the synthesized default imports whose provider `module_facts` prove
-/// to have named exports and no default, or a default export that is a
+/// to have named exports or none, and no default, or a default export that is a
 /// property of the required `exports` object. With `allow_value_escape`, a binding
 /// passed on as a value or read through a computed member is repaired too: its
 /// default import cannot link, so the namespace is the only value it can still

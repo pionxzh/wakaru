@@ -174,9 +174,14 @@ impl<'a> ProviderInterface<'a> {
     /// that value is the namespace only when `require` returned the
     /// `exports` object or the namespace of a module the input wrote as ESM,
     /// where a default export is one property among the others. Without a
-    /// default export the namespace is the only surface.
+    /// default export the namespace is the only surface. A module with no
+    /// export at all counts when the empty namespace is what `require`
+    /// returned, not when its exports went unrecovered.
     pub(crate) fn namespace_holds_default_import(&self, whole_value: bool) -> bool {
-        (self.has_named_surface || self.has_default)
+        let proven_empty = self.facts.exports_nothing
+            && self.require_returns_namespace()
+            && (self.facts.require_returns_exports_object || self.facts.input_is_es_module);
+        (self.has_named_surface || self.has_default || proven_empty)
             && (!self.has_default
                 || ((self.facts.require_returns_exports_object || self.facts.input_is_es_module)
                     && whole_value))
@@ -382,8 +387,56 @@ mod tests {
             require_returns_exports_object: true,
             ..facts
         };
+        let exports_nothing = || ModuleFacts {
+            exports_nothing: true,
+            ..Default::default()
+        };
         for (name, facts, whole_value, expected) in [
-            ("no export at all", ModuleFacts::default(), true, false),
+            (
+                "no export at all, unproven",
+                ModuleFacts::default(),
+                true,
+                false,
+            ),
+            (
+                "an exports object with no export",
+                exports_object(exports_nothing()),
+                true,
+                true,
+            ),
+            (
+                "an exports object whose exports went unrecovered",
+                exports_object(ModuleFacts::default()),
+                true,
+                false,
+            ),
+            (
+                "a marked exports object with no export",
+                exports_object(ModuleFacts {
+                    marks_es_module: true,
+                    ..exports_nothing()
+                }),
+                true,
+                true,
+            ),
+            (
+                "no export of a module that stays CommonJS",
+                exports_object(ModuleFacts {
+                    stays_commonjs: true,
+                    ..Default::default()
+                }),
+                true,
+                false,
+            ),
+            (
+                "no export of a module that replaces module.exports",
+                ModuleFacts {
+                    replaces_module_exports: true,
+                    ..exports_nothing()
+                },
+                true,
+                false,
+            ),
             ("named only", named_only(), false, true),
             (
                 "export * only",

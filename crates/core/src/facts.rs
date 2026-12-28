@@ -11,6 +11,7 @@
 //! `unpack()` path. Single-file `decompile()` does not use them.
 
 use crate::collections::{HashMap, HashSet};
+use crate::commonjs_export_residual::unrecovered_commonjs_export_names;
 use crate::utils::matchers::{static_member_str, KeyParens};
 use std::fmt;
 
@@ -258,6 +259,10 @@ pub struct ModuleFacts {
     /// it stayed CommonJS (or is a plain script), so an ES module importer's
     /// default import is its `module.exports`.
     pub stays_commonjs: bool,
+    /// True when the recovered module is an ES module with no export, and
+    /// it leaves no use of `module` or `exports` that could be an export the
+    /// rules did not recover ([`exports_nothing`]).
+    pub exports_nothing: bool,
     /// True when the module exports a recognized transpiler helper (Babel/tslib),
     /// including helper-dependency kinds with no rewrite mapping (e.g.
     /// `_defineProperty`). Used by dead-module elimination to treat the module as
@@ -801,6 +806,17 @@ pub(crate) fn collect_module_facts_with_helpers(
     facts.is_helper_module = helpers.is_helper_module;
     facts.receiver_observing_exports = collect_receiver_observing_exports(module, &facts);
     facts
+}
+
+/// Whether the recovered `module`, whose declarations `facts` hold, is an ES
+/// module that exports nothing: it has no export, and no CommonJS export
+/// is left in it.
+pub(crate) fn exports_nothing(module: &Module, facts: &ModuleFacts, unresolved_mark: Mark) -> bool {
+    !facts.stays_commonjs
+        && facts.exports.is_empty()
+        && facts.reexports.is_empty()
+        && !facts.has_export_all
+        && unrecovered_commonjs_export_names(module, unresolved_mark).is_empty()
 }
 
 /// The module's format and its import/export declarations.
