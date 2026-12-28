@@ -3563,6 +3563,66 @@ console.log(Object.keys(provider));
         );
     }
 
+    /// Unpacks `consumer` beside a provider with only the named exports
+    /// `alpha` and `beta`, and returns the consumer code, the provider code,
+    /// and the output's findings.
+    fn unpack_consumer_of_named_provider(
+        consumer: &str,
+    ) -> (String, String, Vec<OutputFindingKind>) {
+        let modules = vec![
+            UnpackedModule {
+                id: "provider".to_string(),
+                code: "exports.alpha = 1;\nexports.beta = 2;".to_string(),
+                filename: "provider.js".to_string(),
+                ..Default::default()
+            },
+            UnpackedModule {
+                id: "consumer".to_string(),
+                is_entry: true,
+                code: format!("var provider = require(\"./provider.js\");\n{consumer}"),
+                filename: "consumer.js".to_string(),
+                ..Default::default()
+            },
+        ];
+        let output = unpack_multi_module(modules, DecompileOptions::default())
+            .expect("computed member fixture should decompile");
+        let code = |filename: &str| {
+            output
+                .modules
+                .iter()
+                .find(|module| module.filename == filename)
+                .map(|module| module.code.clone())
+                .unwrap_or_else(|| panic!("expected {filename}"))
+        };
+        let findings = validate_prepared_output(&output)
+            .into_iter()
+            .map(|finding| finding.kind)
+            .collect();
+        (code("consumer.js"), code("provider.js"), findings)
+    }
+
+    #[test]
+    fn member_write_keeps_the_named_provider_commonjs() {
+        // shape: hypothetical (the destructuring and `for` targets)
+        for consumer in [
+            "exports.write = function(key, value) { provider[key] = value; };",
+            "exports.write = function(key) { provider[key]++; return provider[key]; };",
+            "exports.write = function(key) { delete provider[key]; return provider[key]; };",
+            "exports.write = function(key, value) { [provider[key]] = value; };",
+            "exports.write = function(key, value) { for (provider[key] of value); };",
+            "exports.write = function(value) { [provider.alpha] = value; };",
+            "exports.write = function(value) { ({ a: provider.alpha } = value); };",
+        ] {
+            let (code, provider, findings) = unpack_consumer_of_named_provider(consumer);
+            assert!(
+                !code.contains("import * as provider"),
+                "a namespace rejects writes:\n{code}"
+            );
+            assert!(provider.contains("exports.alpha = 1"), "{provider}");
+            assert_eq!(findings, vec![], "{code}");
+        }
+    }
+
     #[test]
     fn provider_namespace_repair_rejects_esmodule_meta_observation() {
         let modules = vec![

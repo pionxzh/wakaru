@@ -2646,6 +2646,19 @@ impl Visit for UseCollector<'_> {
         assign.right.visit_with(self);
     }
 
+    fn visit_pat(&mut self, pat: &Pat) {
+        // A member in a pattern is an assignment target: `[x.a] = v`,
+        // `({ a: x.a } = v)`, `for (x.a of v)`.
+        if let Pat::Expr(target) = pat {
+            if let Expr::Member(member) = strip_parens(target) {
+                if self.member_write(member) {
+                    return;
+                }
+            }
+        }
+        pat.visit_children_with(self);
+    }
+
     fn visit_update_expr(&mut self, update: &UpdateExpr) {
         let handled = match strip_parens(&update.arg) {
             Expr::Member(member) => self.member_write(member),
