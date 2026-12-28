@@ -2683,7 +2683,7 @@ for (var key in current) globalThis[key] = current[key];"#,
 
     #[test]
     fn an_unsettled_helper_provider_predicts_alike_on_any_worker_count() {
-        // The kept require in the `for` head leaves `helpers.js` unsettled,
+        // The require in the called arrow leaves `helpers.js` unsettled,
         // so its prediction runs the rule range and the recovery for its
         // helper facts in parallel. The consumer still reads the helper,
         // and the output does not depend on whether a second worker took
@@ -2709,7 +2709,8 @@ for (var key in current) globalThis[key] = current[key];"#,
     return target;
 }
 export { helper as __rest };
-for (var r = require("./side.js"), n = 0; n < 1; n++) r.go(n);
+var r = (() => require("./side.js"))();
+r.go(0);
 "#,
                 ),
                 (

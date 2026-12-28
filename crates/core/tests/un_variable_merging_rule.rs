@@ -1,5 +1,5 @@
 use crate::common::{assert_eq_normalized, render, render_rule};
-use wakaru_core::rules::UnVariableMerging;
+use wakaru_core::rules::{UnVariableMerging, UnVariableMergingDeclsOnly};
 
 fn apply(input: &str) -> String {
     render_rule(input, UnVariableMerging::new)
@@ -553,4 +553,38 @@ for (; j < 10; k++) {}
 "#;
     let output = apply(input);
     assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn decls_only_takes_a_require_out_of_a_module_level_for_header() {
+    // shape: wild-observed (a minifier merges the declarations before a loop)
+    let input = r#"
+for (var first = setup(), dep = require("./dep"), list = [], i = 0; i < 3; i++) list.push(i);
+"#;
+    let expected = r#"
+var first = setup();
+var dep = require("./dep");
+var list = [];
+for (var i = 0; i < 3; i++) list.push(i);
+"#;
+    assert_eq_normalized(
+        &render_rule(input, UnVariableMergingDeclsOnly::new),
+        expected,
+    );
+}
+
+#[test]
+fn decls_only_leaves_the_other_for_headers() {
+    let input = r#"
+for (var list = [], i = 0; i < 3; i++) list.push(i);
+for (var j = start(), dep = require("./dep"); j < 3; j++) dep(j);
+for (let own = require("./dep"), k = 0; k < 3; k++) own(k);
+function run(require) {
+    for (var local = require("./dep"), i = 0; i < 3; i++) local(i);
+}
+function load() {
+    for (var lazy = require("./dep"), i = 0; i < 3; i++) lazy(i);
+}
+"#;
+    assert_eq_normalized(&render_rule(input, UnVariableMergingDeclsOnly::new), input);
 }

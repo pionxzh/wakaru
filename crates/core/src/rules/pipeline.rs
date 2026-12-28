@@ -460,10 +460,9 @@ runner!(run_un_spread_array_literal, UnSpreadArrayLiteral);
 runner!(run_object_assign_spread, |ctx| {
     ObjectAssignSpread::new_with_level(ctx.unresolved_mark, ctx.rewrite_level)
 });
-runner!(
-    run_un_variable_merging_decls_only,
-    UnVariableMergingDeclsOnly
-);
+runner!(run_un_variable_merging_decls_only, |ctx| {
+    UnVariableMergingDeclsOnly::new(ctx.unresolved_mark)
+});
 fn run_un_builtin_aliases(module: &mut Module, ctx: RuleRunContext<'_>) {
     let mut rule = UnBuiltinAliases::new(ctx.unresolved_mark);
     if rule.run(module) {

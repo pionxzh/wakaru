@@ -268,9 +268,13 @@ rationale, or level gating appear.
   re-merges the innermost-first pair. Also feeds UnVariableMerging.
 - **UnVariableMergingDeclsOnly vs UnVariableMerging** — the decls-only subset
   runs early as a confirmed UnEsm prerequisite (one declarator per statement
-  so CJS imports classify); the full pass stays later because its for-loop
-  initializer extraction interacts with var→let/const conversion and loop
-  scoping. The full pass computes the existing test/update `must_keep` set and
+  so CJS imports classify). It also takes the declarators out of a
+  module-level `for` header that calls `require`, since a `require` left
+  there keeps the whole module CommonJS in UnEsm; the late ESM recovery would
+  convert it only after the cross-module import repairs. The full pass stays
+  later because its for-loop initializer extraction interacts with
+  var→let/const conversion and loop scoping. The full pass computes the
+  existing test/update `must_keep` set and
   initializer dependency closure (the name scan reads `a?.b` and `a?.()` like
   their plain forms: UnOptionalChaining runs later, so a second run sees the
   chain where the first saw its lowered conditional, and both must keep the

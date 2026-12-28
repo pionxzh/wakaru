@@ -1479,3 +1479,52 @@ fn webpack5_sloppy_chunk_keeps_commonjs_modules_sloppy() {
         );
     }
 }
+
+#[test]
+fn a_require_in_a_for_header_becomes_a_named_import() {
+    // shape: wild-observed (a minifier merges the declarations before a loop)
+    for consumer in [
+        "for (var r = n(20), o = [], i = 0; i < 3; ++i) o.push(i);
+         const s = n(30), a = function(e) { return (0, r.A)(e) && (0, s.B)(o); };",
+        "const s = n(30); for (var o = [], q, r = n(20), i = 0; i < 3; ++i) o.push(i);
+         const a = function(e) { return (0, r.A)(e) && (0, s.B)(o); };",
+    ] {
+        let source = format!(
+            r#"
+(self.webpackChunkapp = self.webpackChunkapp || []).push([[1], {{
+    10: (e, t, n) => {{
+        "use strict";
+        n.d(t, {{ C: () => a }});
+        {consumer}
+    }},
+    20: (e, t, n) => {{
+        "use strict";
+        n.d(t, {{ A: () => o }});
+        const o = function(e) {{ return typeof e === "string"; }};
+    }},
+    30: (e, t, n) => {{
+        "use strict";
+        n.d(t, {{ B: () => o }});
+        const o = function(e) {{ return e.length; }};
+    }}
+}}]);
+"#
+        );
+        let modules = unpack(&source, DecompileOptions::default())
+            .expect("chunk should unpack")
+            .modules;
+        let (_, code) = modules
+            .iter()
+            .find(|(name, _)| name == "module-10.js")
+            .expect("module-10.js should exist");
+        assert!(
+            code.contains("import { A } from \"./module-20.js\";"),
+            "{code}"
+        );
+        assert!(
+            code.contains("import { B } from \"./module-30.js\";"),
+            "{code}"
+        );
+        assert_eq!(validate_output_modules(&modules), vec![], "{consumer}");
+    }
+}

@@ -3955,14 +3955,15 @@ fn a_shared_store_its_consumer_extends_becomes_a_default_export() {
 
 #[test]
 fn a_written_whole_value_provider_unesm_leaves_commonjs_stays_commonjs() {
-    // A require in a `for` head keeps module 100 CommonJS in `UnEsm`; the
-    // rules after it hoist the declaration, and the late ESM recovery would
+    // A require in a called arrow keeps module 100 CommonJS in `UnEsm`; the
+    // rules after it inline the call, and the late ESM recovery would
     // then convert the module and turn its require of module 110, which has
     // named exports only, into a default import that misses the provider
     // repairs. The write keeps it CommonJS there too.
     let modules = r#"
     100: function(module, exports, __webpack_require__) {
-      for (var r = __webpack_require__(110), o = {}, s = 0; s < 3; s++) o[r.name(s)] = s;
+      var r = (() => __webpack_require__(110))(), o = {};
+      for (var s = 0; s < 3; s++) o[r.name(s)] = s;
       module.exports = o;
     },
     110: function(module, exports) {
@@ -4349,8 +4350,8 @@ fn a_whole_value_member_export_reads_the_default_import() {
 
 #[test]
 fn a_whole_value_read_the_late_recovery_converts_reads_the_default_import() {
-    // A require in a `for` head keeps the consumer CommonJS in `UnEsm`; the
-    // rules after it hoist the declaration, and the late ESM recovery,
+    // A require in a called arrow keeps the consumer CommonJS in `UnEsm`; the
+    // rules after it inline the call, and the late ESM recovery,
     // which reads the same plan, converts the consumer.
     let modules = r#"
     100: function(module) {
@@ -4359,8 +4360,8 @@ fn a_whole_value_read_the_late_recovery_converts_reads_the_default_import() {
     },
     400: function(module, exports, __webpack_require__) {
       "use strict";
-      var out = [];
-      for (var a = __webpack_require__(100).alpha, i = 0; i < 2; i++) out.push(a(), i);
+      var out = [], a = (() => __webpack_require__(100).alpha)();
+      for (var i = 0; i < 2; i++) out.push(a(), i);
       exports.run = function () { return out; };
     }"#;
     let source = helper_provider_bundle(modules);
@@ -4498,14 +4499,15 @@ fn a_whole_value_binding_avoids_taken_and_evaluated_names() {
 
 #[test]
 fn a_provider_the_rules_after_unesm_let_convert_is_read_as_esm() {
-    // A require in a `for` head keeps module 100 CommonJS in `UnEsm`;
-    // `UnVariableMerging` hoists the declaration and the late ESM recovery
-    // then converts it (wild-observed). Its facts predict that format, so
-    // module 200, which stays CommonJS, reads `.default` from the require,
-    // and module 400 imports the default export.
+    // A require in a called arrow keeps module 100 CommonJS in `UnEsm`;
+    // `UnIife` inlines the call and the late ESM recovery then converts the
+    // module. Its facts predict that format, so module 200, which stays
+    // CommonJS, reads `.default` from the require, and module 400 imports
+    // the default export.
     let modules = r#"
     100: function(module, exports, __webpack_require__) {
-      for (var r = __webpack_require__(110), o = {}, s = 0; s < 3; s++) o[r.name(s)] = s;
+      var r = (() => __webpack_require__(110))(), o = {};
+      for (var s = 0; s < 3; s++) o[r.name(s)] = s;
       module.exports = o;
     },
     110: function(module) {

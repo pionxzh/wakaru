@@ -11,6 +11,7 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::eval_utils::has_dynamic_scope_construct;
 use super::expr_utils::is_unresolved_ident;
+use crate::kept_require::kept_require_calls_in;
 use crate::utils::paren::strip_parens;
 
 /// `unresolved_mark` identifies the global `undefined`, which counts as an
@@ -25,7 +26,25 @@ impl UnVariableMerging {
     }
 }
 
-pub struct UnVariableMergingDeclsOnly;
+/// The split `UnEsm` needs: declarations, and a module-level `for` header
+/// that calls `require`. A minifier merges the declarations before a loop into
+/// its header (`for (var r = require("./a"), i = 0; …)`), and a `require` left
+/// there keeps the whole module CommonJS. Other headers wait for
+/// [`UnVariableMerging`].
+pub struct UnVariableMergingDeclsOnly {
+    unresolved_mark: Mark,
+}
+
+impl UnVariableMergingDeclsOnly {
+    pub fn new(unresolved_mark: Mark) -> Self {
+        Self { unresolved_mark }
+    }
+
+    fn header_requires(&self, for_stmt: &ForStmt) -> bool {
+        matches!(&for_stmt.init, Some(VarDeclOrExpr::VarDecl(init))
+            if !kept_require_calls_in(&**init, self.unresolved_mark).is_empty())
+    }
+}
 
 impl VisitMut for UnVariableMerging {
     fn visit_mut_module(&mut self, module: &mut Module) {
@@ -52,12 +71,18 @@ impl VisitMut for UnVariableMerging {
 impl VisitMut for UnVariableMergingDeclsOnly {
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
         stmts.visit_mut_children_with(self);
-        split_stmts(stmts, None);
+        split_stmts(stmts, |for_stmt| vec![Stmt::For(for_stmt)]);
     }
 
     fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
         items.visit_mut_children_with(self);
-        split_module_items(items, None);
+        split_module_items(items, |for_stmt| {
+            if self.header_requires(&for_stmt) {
+                extract_for_init_stmts(for_stmt, &ForInitContext::default())
+            } else {
+                vec![Stmt::For(for_stmt)]
+            }
+        });
     }
 }
 
@@ -96,12 +121,16 @@ impl ForInitSplitter {
 impl VisitMut for ForInitSplitter {
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<Stmt>) {
         stmts.visit_mut_children_with(self);
-        split_stmts(stmts, Some(&self.context()));
+        split_stmts(stmts, |for_stmt| {
+            extract_for_init_stmts(for_stmt, &self.context())
+        });
     }
 
     fn visit_mut_module_items(&mut self, items: &mut Vec<ModuleItem>) {
         items.visit_mut_children_with(self);
-        split_module_items(items, Some(&self.context()));
+        split_module_items(items, |for_stmt| {
+            extract_for_init_stmts(for_stmt, &self.context())
+        });
     }
 
     fn visit_mut_function(&mut self, function: &mut Function) {
@@ -125,26 +154,24 @@ impl VisitMut for ForInitSplitter {
     }
 }
 
-/// What extraction may assume about the for statement being split.
+/// What extraction may assume about the for statement being split. The default
+/// assumes nothing, so no initializer moves past another.
+#[derive(Default)]
 struct ForInitContext<'a> {
     reorder: bool,
     unresolved_mark: Option<Mark>,
     frame: Option<&'a FrameFacts>,
 }
 
-/// `for_inits` is `None` for the decls-only pass, which leaves for headers
-/// alone.
-fn split_stmts(stmts: &mut Vec<Stmt>, for_inits: Option<&ForInitContext>) {
+/// `split_for` returns the statements that replace a `for` statement.
+fn split_stmts(stmts: &mut Vec<Stmt>, split_for: impl Fn(ForStmt) -> Vec<Stmt>) {
     let old = std::mem::take(stmts);
     let mut new_stmts: Vec<Stmt> = Vec::with_capacity(old.len());
 
     for stmt in old {
         match stmt {
             // For-loop with a var init: maybe extract some declarators before the loop
-            Stmt::For(for_stmt) => match for_inits {
-                Some(ctx) => new_stmts.extend(extract_for_init_stmts(for_stmt, ctx)),
-                None => new_stmts.push(Stmt::For(for_stmt)),
-            },
+            Stmt::For(for_stmt) => new_stmts.extend(split_for(for_stmt)),
             // Plain var/let/const declaration with multiple declarators
             Stmt::Decl(Decl::Var(ref var_decl)) if var_decl.decls.len() > 1 => {
                 let split = split_var_decl(var_decl);
@@ -161,7 +188,7 @@ fn split_stmts(stmts: &mut Vec<Stmt>, for_inits: Option<&ForInitContext>) {
     *stmts = new_stmts;
 }
 
-fn split_module_items(items: &mut Vec<ModuleItem>, for_inits: Option<&ForInitContext>) {
+fn split_module_items(items: &mut Vec<ModuleItem>, split_for: impl Fn(ForStmt) -> Vec<Stmt>) {
     let old = std::mem::take(items);
     let mut new_items: Vec<ModuleItem> = Vec::with_capacity(old.len());
 
@@ -188,14 +215,9 @@ fn split_module_items(items: &mut Vec<ModuleItem>, for_inits: Option<&ForInitCon
                 }
             }
             // For-loop inside module items
-            ModuleItem::Stmt(Stmt::For(for_stmt)) => match for_inits {
-                Some(ctx) => {
-                    for s in extract_for_init_stmts(for_stmt, ctx) {
-                        new_items.push(ModuleItem::Stmt(s));
-                    }
-                }
-                None => new_items.push(ModuleItem::Stmt(Stmt::For(for_stmt))),
-            },
+            ModuleItem::Stmt(Stmt::For(for_stmt)) => {
+                new_items.extend(split_for(for_stmt).into_iter().map(ModuleItem::Stmt));
+            }
             other => new_items.push(other),
         }
     }
