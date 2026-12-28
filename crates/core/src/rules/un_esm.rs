@@ -64,7 +64,7 @@ pub(crate) use export_getters::{
     esbuild_import_helpers, esbuild_to_esm_helpers, lower_export_getter_helpers,
     lower_webpack_export_definitions, lowers_to_commonjs_namespace, EsbuildImportHelpers,
 };
-use export_star::rewrite_commonjs_export_stars;
+use export_star::{remove_getter_guards, rewrite_commonjs_export_stars};
 pub(crate) use harmony_requires::is_webpack_harmony_module;
 pub(crate) use hoist_barrier::first_barrier_declarator as first_hoisting_barrier_declarator;
 pub(crate) use strict_mode::{has_nested_strict_only_syntax, has_strict_only_syntax};
@@ -86,6 +86,8 @@ pub struct UnEsm {
     /// their one `module.exports = v`, each with the names its module adds
     /// to `v` (the unpack plan).
     whole_value_sources: HashMap<String, Vec<Atom>>,
+    /// The sources among them whose value is an empty object.
+    empty_value_sources: HashSet<String>,
 }
 
 impl UnEsm {
@@ -100,6 +102,7 @@ impl UnEsm {
             import_tags: ImportTags::default(),
             written_exports: false,
             whole_value_sources: HashMap::default(),
+            empty_value_sources: HashSet::default(),
         }
     }
 
@@ -120,6 +123,20 @@ impl UnEsm {
     pub(crate) fn with_whole_value_sources(mut self, sources: HashMap<String, Vec<Atom>>) -> Self {
         self.whole_value_sources = sources;
         self
+    }
+
+    /// The sources among [`Self::with_whole_value_sources`] whose value is
+    /// an empty object: `export *` from one exports nothing, as the value
+    /// holds nothing.
+    pub(crate) fn with_empty_value_sources(mut self, sources: HashSet<String>) -> Self {
+        self.empty_value_sources = sources;
+        self
+    }
+
+    /// Whether `source`'s names are members of its default export, out of
+    /// reach of `export *`.
+    fn names_are_default_members(&self, source: &str) -> bool {
+        self.whole_value_sources.contains_key(source) && !self.empty_value_sources.contains(source)
     }
 
     /// Unpack runs stages after `UnEsm` that turn some requires into
@@ -343,6 +360,11 @@ impl UnEsm {
             return;
         }
         let was_commonjs = !has_module_decl(module);
+        if was_commonjs && !self.whole_value_sources.is_empty() {
+            remove_getter_guards(module, self.unresolved_mark, |source| {
+                self.names_are_default_members(source)
+            });
+        }
         // A whole-value `module.exports` assignment `UnEsm` cannot convert
         // (in a top-level branch or a function body) would stay in the ESM
         // output (see the fallback below). Unpack's plan predicts these
@@ -740,7 +762,9 @@ impl UnEsm {
         // Phase 0: split compound `var s = exports.X = expr` →
         //          `var s = expr; exports.X = s;`
         split_compound_exports(module, self.unresolved_mark);
-        rewrite_commonjs_export_stars(module, self.unresolved_mark);
+        rewrite_commonjs_export_stars(module, self.unresolved_mark, |source| {
+            self.names_are_default_members(source)
+        });
         rewrite_webpack_export_getters(module, self.unresolved_mark);
         if !had_module_decl {
             rewrite_recovered_default_only_default_compat_block(module, self.unresolved_mark);
@@ -7947,7 +7971,7 @@ mod tests {
                     false,
                 ));
                 let original = module.clone();
-                rewrite_commonjs_export_stars(&mut module, unresolved_mark);
+                rewrite_commonjs_export_stars(&mut module, unresolved_mark, |_| false);
                 preserve_written_cjs_require_bindings(&mut module, unresolved_mark);
                 assert!(
                     collect_default_only_inline_interop_bindings(&module, unresolved_mark)

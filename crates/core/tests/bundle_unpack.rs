@@ -1,5 +1,6 @@
 use std::fs;
 
+use crate::common::assert_eq_normalized;
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
 use wakaru_core::{validate_output_modules, BundleFormat, DecompileOptions};
 
@@ -6346,6 +6347,84 @@ fn webpack5_harmony_getter_of_a_whole_value_member_stays_commonjs() {
         provider.contains(r#"Object.defineProperty(exports, "alpha", {"#),
         "{provider}"
     );
+}
+
+// Producer webpack@5.114, minified: the entry reads `foo` from a module that
+// is only `export * from` each of the given CommonJS factories.
+fn unpack_webpack5_export_star_of(
+    providers: &[&str],
+) -> wakaru_core::driver::test_support::UnpackOutput {
+    let mut loads = String::new();
+    let mut guards = String::new();
+    let mut factories = String::new();
+    for (index, provider) in providers.iter().enumerate() {
+        let id = 300 + index;
+        loads.push_str(&format!("var s{index}=t({id});"));
+        guards.push_str(&format!(
+            r#"t.o(s{index},"foo")&&t.d(r,{{foo:function(){{return s{index}.foo}}}});"#
+        ));
+        factories.push_str(&format!(",{id}(e,r,t){{{provider}}}"));
+    }
+    let source = format!(
+        r#"(()=>{{"use strict";var t={{100(e,r,t){{var n=t(200);globalThis.sink=(0,n.foo)()}},200(e,r,t){{{loads}{guards}}}{factories}}};const o={{}};function i(e){{var r=o[e];return void 0!==r||(r=o[e]={{exports:{{}}}},t[e](r,r.exports,i)),r.exports}}i.d=(e,r)=>{{for(var t in r)i.o(r,t)&&!i.o(e,t)&&Object.defineProperty(e,t,{{enumerable:!0,get:r[t]}})}},i.o=(e,r)=>Object.prototype.hasOwnProperty.call(e,r);i(100)}})();"#
+    );
+    unpack(&source, DecompileOptions::default()).expect("bundle should unpack")
+}
+
+// SWC's export loop, whose names webpack does not list.
+const SWC_FOO_PROVIDER: &str = r#"Object.defineProperty(r,"__esModule",{value:!0});(function(e,r){for(var t in r)Object.defineProperty(e,t,{enumerable:!0,get:r[t]})})(r,{foo:function(){return n}});function n(){return 1}"#;
+
+#[test]
+fn webpack5_guarded_re_exports_become_export_star() {
+    let output = unpack_webpack5_export_star_of(&[SWC_FOO_PROVIDER]);
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    assert_eq_normalized(
+        &unpacked_module(&output, "module-200.js"),
+        r#"export * from "./module-300.js";"#,
+    );
+    assert!(unpacked_module(&output, "module-300.js").contains("export function foo()"));
+}
+
+#[test]
+fn webpack5_guarded_re_exports_of_an_empty_module_become_export_star() {
+    // A module that held only types has no code, and its value no names.
+    let output = unpack_webpack5_export_star_of(&["", SWC_FOO_PROVIDER]);
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    assert_eq_normalized(
+        &unpacked_module(&output, "module-200.js"),
+        r#"export * from "./module-300.js"; export * from "./module-301.js";"#,
+    );
+}
+
+#[test]
+fn webpack5_guarded_re_exports_of_a_whole_value_stay_commonjs_getters() {
+    // The names are members of the provider's default export, which
+    // `export *` leaves out.
+    let output = unpack_webpack5_export_star_of(&[
+        "e.exports=n();function n(){return{foo:function(){return 1}}}",
+    ]);
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let barrel = unpacked_module(&output, "module-200.js");
+    assert!(!barrel.contains("export "), "{barrel}");
+    assert!(!barrel.contains("import "), "{barrel}");
+    assert!(!barrel.contains("require.d"), "{barrel}");
+    assert!(!barrel.contains("hasOwnProperty"), "{barrel}");
+    assert!(
+        barrel.contains(r#"Object.defineProperty(exports, "foo", {"#),
+        "{barrel}"
+    );
+}
+
+#[test]
+fn webpack5_guarded_re_exports_two_sources_share_keep_their_guards() {
+    // Only the guards tell which source has `foo`.
+    let output = unpack_webpack5_export_star_of(&[
+        "e.exports=n();function n(){return{bar:1}}",
+        SWC_FOO_PROVIDER,
+    ]);
+    let barrel = unpacked_module(&output, "module-200.js");
+    assert!(!barrel.contains("export *"), "{barrel}");
+    assert_eq!(barrel.matches("hasOwnProperty").count(), 2, "{barrel}");
 }
 
 #[test]

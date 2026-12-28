@@ -58,8 +58,8 @@ use crate::facts::{
     HelperFacts, ModuleFactsMap,
 };
 use crate::interface_plan::{
-    exports_from_requires, exports_only_whole_value, passthrough_source, required_whole_value,
-    InterfacePlan, PlanModule,
+    exports_empty_object, exports_from_requires, exports_only_whole_value, passthrough_source,
+    required_whole_value, InterfacePlan, PlanModule,
 };
 use crate::kept_require::run_kept_require_default_reads;
 use crate::namespace_decomposition::run_namespace_decomposition_with_tags;
@@ -241,6 +241,9 @@ struct Phase1aModule {
     /// whole-value assignment, read on the AST `UnEsm` will see
     /// (`keeps_whole_value_commonjs`).
     required_whole_value: Option<Vec<swc_core::atoms::Atom>>,
+    /// That `v` is `{}`, and the module does nothing else, read on the input
+    /// (`exports_empty_object`).
+    exports_empty_object: bool,
     /// `UnEsm` keeps the module CommonJS for a whole-value assignment it
     /// cannot convert, on the AST `UnEsm` will see
     /// (`keeps_whole_value_commonjs`).
@@ -1029,6 +1032,7 @@ pub(super) fn unpack_multi_module_with_plan(
             let marks_es_module = collect_marks_es_module(&module, unresolved_mark);
             let exports_whole_value = exports_only_whole_value(&module, unresolved_mark);
             let required_whole_value = required_whole_value(&module, unresolved_mark);
+            let exports_empty_object = exports_empty_object(&module, unresolved_mark);
             let raw = RawCommonJsFacts {
                 commonjs_default_object,
                 require_returns_exports_object,
@@ -1101,6 +1105,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers,
                 exports_whole_value,
                 required_whole_value,
+                exports_empty_object,
                 keeps_whole_value,
                 passthrough,
                 exports_from_requires,
@@ -1119,6 +1124,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers,
                 exports_whole_value,
                 required_whole_value,
+                exports_empty_object,
                 keeps_whole_value,
                 passthrough,
                 exports_from_requires,
@@ -1137,6 +1143,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers,
                 exports_whole_value,
                 required_whole_value,
+                exports_empty_object,
                 keeps_whole_value,
                 passthrough,
                 exports_from_requires,
@@ -1171,6 +1178,7 @@ pub(super) fn unpack_multi_module_with_plan(
             helpers: _,
             exports_whole_value: _,
             required_whole_value: _,
+            exports_empty_object: _,
             keeps_whole_value: _,
             passthrough: _,
             exports_from_requires: _,
@@ -1353,6 +1361,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 helpers: pending.helpers.as_ref(),
                 exports_whole_value: pending.exports_whole_value,
                 required_whole_value: pending.required_whole_value.clone(),
+                exports_empty_object: pending.exports_empty_object,
                 keeps_whole_value_commonjs: pending.keeps_whole_value,
                 passthrough: pending.passthrough.clone(),
                 exports_from_requires: pending.exports_from_requires.clone(),

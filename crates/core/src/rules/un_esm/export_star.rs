@@ -41,6 +41,12 @@
 //!
 //! // esbuild: `__reExport(exports, require("./source.js"))`, as the export
 //! // getter lowering leaves it (see `export_getters.rs`).
+//!
+//! // webpack: a guarded getter for each name some consumer reads, when it
+//! // cannot list the exports of a CommonJS source (see
+//! // [`guarded_getter_export_star`]):
+//! var _source = require("./source.js");
+//! require.o(_source, "name") && require.d(exports, { name: () => _source.name });
 //! ```
 //!
 //! Minifiers rewrite the guards as `&&` / `||` chains, so every loop body is
@@ -54,7 +60,7 @@
 
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::rules::helper_matcher::{
-    binding_key, count_binding_refs, removable_without_remaining_refs,
+    binding_key, count_binding_refs, member_prop_name, removable_without_remaining_refs,
     remove_fn_decls_from_body_by_binding, remove_var_declarators_by_binding, BindingKey,
 };
 use crate::rules::transpiler_helper_utils::{
@@ -64,19 +70,33 @@ use crate::rules::transpiler_helper_utils::{
 
 use swc_core::ecma::ast::{BinExpr, ExprOrSpread, KeyValueProp, MethodProp};
 
-use super::export_getters::esbuild_re_export_helpers;
+use super::export_getters::{esbuild_re_export_helpers, is_has_own_property};
 
 use super::*;
 
 const SWC_EXPORT_STAR_PATH: &str = "@swc/helpers/_/_export_star";
 
-pub(super) fn rewrite_commonjs_export_stars(module: &mut Module, unresolved_mark: Mark) {
+/// `names_are_default_members` tells the sources whose names `export *` does
+/// not reach. A module that guards a getter of one keeps all its guards
+/// ([`remove_getter_guards`] left them because two sources guard one name).
+pub(super) fn rewrite_commonjs_export_stars(
+    module: &mut Module,
+    unresolved_mark: Mark,
+    names_are_default_members: impl Fn(&str) -> bool,
+) {
     let mut recovered = recognize_export_stars(module, unresolved_mark);
+    if recovered
+        .values()
+        .any(|star| star.one_name && names_are_default_members(&star.source))
+    {
+        recovered.retain(|_, star| !star.one_name);
+    }
     if recovered.is_empty() {
         return;
     }
 
     let mut cleanup: HashSet<BindingKey> = HashSet::default();
+    let mut guarded_sources: HashSet<String> = HashSet::default();
     let mut rewritten = Vec::with_capacity(module.body.len());
     for (index, item) in std::mem::take(&mut module.body).into_iter().enumerate() {
         let Some(recovered) = recovered.remove(&index) else {
@@ -84,6 +104,10 @@ pub(super) fn rewrite_commonjs_export_stars(module: &mut Module, unresolved_mark
             continue;
         };
         cleanup.extend(recovered.consumed);
+        // webpack writes one guard per name; the first one stands for all.
+        if recovered.one_name && !guarded_sources.insert(recovered.source.clone()) {
+            continue;
+        }
         rewritten.push(make_export_all(&recovered.source, recovered.span));
         if let Some(namespace) = recovered.namespace {
             rewritten.push(make_namespace_import(&recovered.source, namespace));
@@ -153,6 +177,7 @@ fn recognize_export_stars(
                         unresolved_mark,
                     )
                 })
+                .or_else(|| guarded_getter_export_star(item, &requires, unresolved_mark))
                 .map(|recovered| (index, recovered))
         })
         .collect()
@@ -181,10 +206,13 @@ fn make_export_all(source: &str, span: Span) -> ModuleItem {
     }))
 }
 
-/// A top-level `Object.keys(x).forEach(...)` loop or a two-argument call
-/// whose second argument is `exports`, or a declarator that wraps such a
-/// call (see [`namespace_export_star`]).
+/// A top-level `Object.keys(x).forEach(...)` loop, a two-argument call
+/// whose second argument is `exports`, a declarator that wraps such a
+/// call (see [`namespace_export_star`]), or a guarded webpack getter.
 fn is_export_star_candidate(item: &ModuleItem, unresolved_mark: Mark) -> bool {
+    if guarded_getter(item, unresolved_mark).is_some() {
+        return true;
+    }
     if nested_star_call(item).is_some_and(|(_, star)| {
         matches!(star.args.as_slice(), [_, target]
             if matches!(strip_parens(&target.expr), Expr::Ident(id)
@@ -574,6 +602,7 @@ fn helper_call_export_star(
         span: expr_stmt.span,
         consumed,
         namespace: None,
+        one_name: false,
     })
 }
 
@@ -666,6 +695,7 @@ fn namespace_export_star(
         span: module_item_span(item),
         consumed,
         namespace: Some(binding.id.clone()),
+        one_name: false,
     })
 }
 
@@ -711,7 +741,161 @@ fn re_export_star(
         span: expr_stmt.span,
         consumed: vec![key],
         namespace: None,
+        one_name: false,
     })
+}
+
+/// webpack's checked re-export of one name:
+///
+/// ```text
+/// require.o(binding, "name") && require.d(exports, { name: () => binding.name });
+/// ```
+///
+/// webpack writes it only for `export * from` a module whose exports it
+/// cannot list, once for each name a consumer reads; `export { name } from`
+/// gets an unguarded getter. The binding may have other uses: webpack shares
+/// it with the module's own imports of the same source.
+fn guarded_getter_export_star(
+    item: &ModuleItem,
+    requires: &HashMap<BindingKey, String>,
+    unresolved_mark: Mark,
+) -> Option<RecoveredExportStar> {
+    let key = binding_key(guarded_getter(item, unresolved_mark)?.binding);
+    Some(RecoveredExportStar {
+        source: requires.get(&key)?.clone(),
+        span: module_item_span(item),
+        consumed: vec![key],
+        namespace: None,
+        one_name: true,
+    })
+}
+
+/// Turns the guarded getters of a module that reads one from a source whose
+/// names `export *` does not reach into the unguarded ones webpack writes for
+/// `export { name } from`, which read the name on the source's value. When two
+/// sources guard one name, only the guards tell which one has it, so they all
+/// stay.
+pub(super) fn remove_getter_guards(
+    module: &mut Module,
+    unresolved_mark: Mark,
+    names_are_default_members: impl Fn(&str) -> bool,
+) {
+    if !recognize_export_stars(module, unresolved_mark)
+        .values()
+        .any(|star| star.one_name && names_are_default_members(&star.source))
+    {
+        return;
+    }
+    let mut names: HashSet<Atom> = HashSet::default();
+    let mut getters: Vec<(usize, Box<Expr>)> = Vec::new();
+    for (index, item) in module.body.iter().enumerate() {
+        if let Some(guarded) = guarded_getter(item, unresolved_mark) {
+            if !names.insert(guarded.name) {
+                return;
+            }
+            getters.push((index, Box::new(guarded.getter.clone())));
+        }
+    }
+    for (index, expr) in getters {
+        module.body[index] = ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+            span: module_item_span(&module.body[index]),
+            expr,
+        }));
+    }
+}
+
+struct GuardedGetter<'a> {
+    binding: &'a Ident,
+    name: Atom,
+    /// The `require.d(exports, …)` call.
+    getter: &'a Expr,
+}
+
+/// A guarded webpack getter, as `guard && getter` or `if (guard) getter`.
+/// The guard, the export, and the member it reads must all have the same
+/// name, and not `default`, which `export *` leaves out.
+fn guarded_getter(item: &ModuleItem, unresolved_mark: Mark) -> Option<GuardedGetter<'_>> {
+    let (guard, getter) = match item {
+        ModuleItem::Stmt(Stmt::Expr(statement)) => match strip_parens(&statement.expr) {
+            Expr::Bin(BinExpr {
+                op: BinaryOp::LogicalAnd,
+                left,
+                right,
+                ..
+            }) => (left.as_ref(), right.as_ref()),
+            _ => return None,
+        },
+        ModuleItem::Stmt(Stmt::If(IfStmt {
+            test,
+            cons,
+            alt: None,
+            ..
+        })) => {
+            let statement = match cons.as_ref() {
+                Stmt::Block(block) => match block.stmts.as_slice() {
+                    [statement] => statement,
+                    _ => return None,
+                },
+                statement => statement,
+            };
+            let Stmt::Expr(statement) = statement else {
+                return None;
+            };
+            (test.as_ref(), statement.expr.as_ref())
+        }
+        _ => return None,
+    };
+    let (binding, name) = own_property_check(guard, unresolved_mark)?;
+    let Expr::Call(call) = strip_parens(getter) else {
+        return None;
+    };
+    let getters = webpack_export_getter_call(call, unresolved_mark)?;
+    let [(exported, value)] = getters.as_slice() else {
+        return None;
+    };
+    let Expr::Member(member) = strip_parens(value) else {
+        return None;
+    };
+    (name != "default"
+        && *exported == name
+        && member_prop_name(&member.prop, &name)
+        && matches!(strip_parens(&member.obj), Expr::Ident(object) if same_ident(object, binding)))
+    .then_some(GuardedGetter {
+        binding,
+        name,
+        getter,
+    })
+}
+
+/// `binding` and `name` of `require.o(binding, "name")`, or of the
+/// `Object.prototype.hasOwnProperty.call(binding, "name")` that
+/// `UnWebpackInterop` writes for it.
+fn own_property_check(expr: &Expr, unresolved_mark: Mark) -> Option<(&Ident, Atom)> {
+    let Expr::Call(call) = strip_parens(expr) else {
+        return None;
+    };
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    if !is_unresolved_member_expr(callee, "require", "o", unresolved_mark)
+        && !matches!(strip_parens(callee), Expr::Member(member)
+            if member_prop_name(&member.prop, "call")
+                && is_has_own_property(&member.obj, unresolved_mark))
+    {
+        return None;
+    }
+    let [object, name] = call.args.as_slice() else {
+        return None;
+    };
+    if object.spread.is_some() || name.spread.is_some() {
+        return None;
+    }
+    let (Expr::Ident(binding), Expr::Lit(Lit::Str(name))) =
+        (strip_parens(&object.expr), strip_parens(&name.expr))
+    else {
+        return None;
+    };
+    Some((binding, name.value.as_str()?.into()))
 }
 
 /// A top-level Babel loop `Object.keys(binding).forEach(...)` over a
@@ -759,6 +943,7 @@ fn loop_export_star(
         span: expr_stmt.span,
         consumed,
         namespace: None,
+        one_name: false,
     })
 }
 
@@ -771,6 +956,8 @@ struct RecoveredExportStar {
     /// (`var ns = WILDCARD(STAR(require("x"), exports))`), which becomes
     /// `import * as ns from "x"`.
     namespace: Option<Ident>,
+    /// The statement copies one name, so several of them make one re-export.
+    one_name: bool,
 }
 
 /// `binding` in `Object.keys(binding).forEach(...)`.

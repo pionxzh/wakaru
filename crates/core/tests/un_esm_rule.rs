@@ -9348,3 +9348,63 @@ fn strict_only_syntax_stays_commonjs_through_the_pipeline() {
         "{converted}"
     );
 }
+
+/// webpack writes `export * from` a CommonJS module it cannot list the
+/// exports of as one guarded getter for each name some consumer reads
+/// (producers webpack@4.47, with the name as an argument, and
+/// webpack@5.114, with an object of getters).
+#[test]
+fn webpack_guarded_getters_become_export_star() {
+    let expected = r#"export * from "./dep.js";"#;
+    for source in [
+        r#"var r = require("./dep.js"); require.o(r, "foo") && require.d(exports, { foo: function () { return r.foo; } });"#,
+        r#"var r = require("./dep.js"); require.o(r, "foo") && require.d(exports, "foo", function () { return r.foo; });"#,
+        r#"var r = require("./dep.js"); if (require.o(r, "foo")) require.d(exports, { foo: () => r.foo });"#,
+        r#"var r = require("./dep.js"); if (require.o(r, "foo")) { require.d(exports, { foo: () => r.foo }); }"#,
+        r#"var r = require("./dep.js"); if (Object.prototype.hasOwnProperty.call(r, "foo")) { require.d(exports, { foo: () => r.foo }); }"#,
+        // One getter for each name, one source.
+        r#"var r = require("./dep.js"); require.o(r, "foo") && require.d(exports, { foo: () => r.foo }); require.o(r, "bar") && require.d(exports, { bar: () => r.bar });"#,
+    ] {
+        let output = common::render_rule(source, |mark| {
+            wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+        });
+        assert_eq_normalized(&output, expected);
+    }
+}
+
+#[test]
+fn webpack_guarded_getters_of_two_sources_become_two_export_stars() {
+    // webpack does not know which source has `foo`, so both guard it.
+    let output = common::render_rule(
+        r#"var a = require("./a.js"); var b = require("./b.js");
+require.o(a, "foo") && require.d(exports, { foo: () => a.foo });
+require.o(b, "foo") && require.d(exports, { foo: () => b.foo });"#,
+        |mark| wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard),
+    );
+    assert_eq_normalized(
+        &output,
+        r#"export * from "./a.js"; export * from "./b.js";"#,
+    );
+}
+
+#[test]
+fn a_guarded_getter_of_another_name_is_not_an_export_star() {
+    for guarded in [
+        // The guard, the export, and the member read name different things.
+        r#"require.o(r, "foo") && require.d(exports, { bar: () => r.foo });"#,
+        r#"require.o(r, "foo") && require.d(exports, { foo: () => r.bar });"#,
+        r#"require.o(r, "bar") && require.d(exports, { foo: () => r.foo });"#,
+        r#"require.o(s, "foo") && require.d(exports, { foo: () => r.foo });"#,
+        // `export *` leaves `default` out.
+        r#"require.o(r, "default") && require.d(exports, { default: () => r.default });"#,
+        // The other branch runs when the source lacks the name.
+        r#"if (require.o(r, "foo")) require.d(exports, { foo: () => r.foo }); else missing();"#,
+    ] {
+        let source =
+            format!(r#"var r = require("./dep.js"); var s = require("./other.js"); {guarded}"#);
+        let output = common::render_rule(&source, |mark| {
+            wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+        });
+        assert!(!output.contains("export *"), "{source}\n{output}");
+    }
+}

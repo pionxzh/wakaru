@@ -1054,7 +1054,7 @@ fn descriptor_entries(expr: &Expr) -> Option<HashMap<String, &Expr>> {
 }
 
 /// `Object.prototype.hasOwnProperty`.
-fn is_has_own_property(expr: &Expr, unresolved_mark: Mark) -> bool {
+pub(super) fn is_has_own_property(expr: &Expr, unresolved_mark: Mark) -> bool {
     let Expr::Member(member) = strip_parens(expr) else {
         return false;
     };

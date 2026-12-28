@@ -126,6 +126,9 @@ pub(crate) struct PlanModule<'a> {
     /// cannot convert ([`crate::rules::keeps_whole_value_commonjs`]):
     /// requiring it returns its `module.exports`, its default import.
     pub(crate) required_whole_value: Option<Vec<Atom>>,
+    /// That `v` is `{}`, and the module does nothing else
+    /// ([`exports_empty_object`]).
+    pub(crate) exports_empty_object: bool,
     /// The module is a CommonJS passthrough of this source
     /// ([`passthrough_source`]).
     pub(crate) passthrough: Option<Atom>,
@@ -542,6 +545,25 @@ pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Op
     Some(names)
 }
 
+/// Whether the module is only `module.exports = {}`, the value webpack
+/// gives a module with no code, such as one that held only types.
+pub(crate) fn exports_empty_object(module: &Module, unresolved_mark: Mark) -> bool {
+    let mut items = module
+        .body
+        .iter()
+        .filter(|item| !matches!(item, ModuleItem::Stmt(Stmt::Expr(statement)) if matches!(&*statement.expr, Expr::Lit(Lit::Str(_)))));
+    let (Some(ModuleItem::Stmt(Stmt::Expr(statement))), None) = (items.next(), items.next()) else {
+        return false;
+    };
+    let Expr::Assign(assign) = strip_parens(&statement.expr) else {
+        return false;
+    };
+    assign.op == AssignOp::Assign
+        && matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Member(target))
+            if global_member_of(target, "module", "exports", unresolved_mark, MemberForm::DOT_THROUGH_PARENS))
+        && matches!(strip_parens(&assign.right), Expr::Object(object) if object.props.is_empty())
+}
+
 /// `module.exports` with the free `module`.
 fn is_module_exports(expr: &Expr, unresolved_mark: Mark) -> bool {
     matches!(strip_parens(expr), Expr::Member(member)
@@ -754,6 +776,9 @@ pub(crate) struct InterfacePlan {
     /// `module.exports = v` ([`PlanModule::required_whole_value`]), each with
     /// the names that module adds to `v`.
     whole_value_sources: HashMap<String, Vec<(Atom, Vec<Atom>)>>,
+    /// For each consumer, by canonical key: the sources among those whose
+    /// value is an empty object ([`PlanModule::exports_empty_object`]).
+    empty_value_sources: HashMap<String, Vec<Atom>>,
     /// For each consumer, by canonical key: the sources it requires that
     /// name a passthrough, with the specifier of the module the chain ends
     /// at.
@@ -962,7 +987,13 @@ impl InterfacePlan {
                 }
             }
         }
+        let empty_objects: HashSet<String> = modules
+            .iter()
+            .filter(|module| module.exports_empty_object)
+            .map(|module| canonical_module_key(module.filename))
+            .collect();
         let mut whole_value_sources: HashMap<String, Vec<(Atom, Vec<Atom>)>> = HashMap::default();
+        let mut empty_value_sources: HashMap<String, Vec<Atom>> = HashMap::default();
         if !required_whole_value.is_empty() {
             for module in &modules {
                 let consumer = canonical_module_key(module.filename);
@@ -975,6 +1006,12 @@ impl InterfacePlan {
                         continue;
                     }
                     if let Some(added) = required_whole_value.get(&provider) {
+                        if empty_objects.contains(&provider) {
+                            empty_value_sources
+                                .entry(consumer.clone())
+                                .or_default()
+                                .push(source.clone());
+                        }
                         sources.push((source, added.to_vec()));
                     }
                 }
@@ -990,6 +1027,7 @@ impl InterfacePlan {
             helpers,
             helper_sources,
             whole_value_sources,
+            empty_value_sources,
             passthrough_sources,
         }
     }
@@ -1061,6 +1099,17 @@ impl InterfacePlan {
             .into_iter()
             .flatten()
             .map(|(source, added)| (source.to_string(), added.clone()))
+            .collect()
+    }
+
+    /// The sources among [`Self::whole_value_sources`] whose value is an
+    /// empty object ([`exports_empty_object`]).
+    pub(crate) fn empty_value_sources(&self, filename: &str) -> HashSet<String> {
+        self.empty_value_sources
+            .get(&canonical_module_key(filename))
+            .into_iter()
+            .flatten()
+            .map(|source| source.to_string())
             .collect()
     }
 
@@ -1191,6 +1240,7 @@ mod tests {
             helpers: None,
             exports_whole_value: false,
             required_whole_value: None,
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
@@ -1204,6 +1254,7 @@ mod tests {
                 helpers: None,
                 exports_whole_value: whole.contains(name),
                 required_whole_value: whole.contains(name).then(Vec::new),
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -1232,6 +1283,7 @@ var w = d(require("./whole.js")); w.default.extra = 1;"#,
             helpers: None,
             exports_whole_value: whole,
             required_whole_value: whole.then(Vec::new),
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module,
@@ -1245,6 +1297,7 @@ var w = d(require("./whole.js")); w.default.extra = 1;"#,
                 helpers: None,
                 exports_whole_value: false,
                 required_whole_value: None,
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: true,
@@ -1297,6 +1350,7 @@ use(read.size);"#,
             helpers: None,
             exports_whole_value: false,
             required_whole_value: keeps_whole_value_commonjs.then(Vec::new),
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs,
             never_names_es_module: false,
@@ -1436,6 +1490,7 @@ h(require("./other.js"));"#,
                 helpers: None,
                 exports_whole_value: false,
                 required_whole_value: None,
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -1448,6 +1503,7 @@ h(require("./other.js"));"#,
                 helpers: Some(&helpers),
                 exports_whole_value: false,
                 required_whole_value: None,
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -1460,6 +1516,7 @@ h(require("./other.js"));"#,
                 helpers: Some(&helpers),
                 exports_whole_value: false,
                 required_whole_value: None,
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -1733,6 +1790,7 @@ h.patched = true;"#,
                 helpers: None,
                 exports_whole_value: false,
                 required_whole_value: None,
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -1745,6 +1803,7 @@ h.patched = true;"#,
                 helpers: Some(&helpers),
                 exports_whole_value: true,
                 required_whole_value: Some(Vec::new()),
+                exports_empty_object: false,
                 passthrough: None,
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -1893,6 +1952,7 @@ h.patched = true;"#,
             helpers: None,
             exports_whole_value: false,
             required_whole_value,
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
@@ -1923,6 +1983,7 @@ r.flag = 1;"#,
             helpers: None,
             exports_whole_value: false,
             required_whole_value,
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
@@ -1937,6 +1998,53 @@ r.flag = 1;"#,
             HashMap::from_iter([("./reader.js".to_string(), Vec::new())])
         );
         assert!(plan.keeps_commonjs("src/reader.js"));
+    }
+
+    #[test]
+    fn only_a_module_with_nothing_but_an_empty_value_exports_an_empty_object() {
+        for (source, empty) in [
+            ("module.exports = {};", true),
+            (r#""use strict"; module.exports = {};"#, true),
+            ("module.exports = { a: 1 };", false),
+            ("module.exports = []", false),
+            ("module.exports = {}; module.exports.a = 1;", false),
+            ("var module = {}; module.exports = {};", false),
+            ("", false),
+        ] {
+            assert_eq!(with_module(source, exports_empty_object), empty, "{source}");
+        }
+    }
+
+    #[test]
+    fn empty_value_sources_name_the_empty_providers_among_the_whole_ones() {
+        let consumer = edges(
+            r#"var a = require("./empty.js").a;
+var b = require("./whole.js").b;"#,
+        );
+        let none = RequireEdges::default();
+        let module = |filename, edges, whole: bool, exports_empty_object| PlanModule {
+            filename,
+            edges,
+            exports_object_writable: true,
+            helpers: None,
+            exports_whole_value: whole,
+            required_whole_value: whole.then(Vec::new),
+            exports_empty_object,
+            passthrough: None,
+            keeps_whole_value_commonjs: false,
+            never_names_es_module: false,
+            exports_from_requires: Vec::new(),
+        };
+        let plan = InterfacePlan::build([
+            module("src/consumer.js", &consumer, false, false),
+            module("src/empty.js", &none, true, true),
+            module("src/whole.js", &none, true, false),
+        ]);
+        assert_eq!(
+            plan.empty_value_sources("src/consumer.js"),
+            HashSet::from_iter(["./empty.js".to_string()])
+        );
+        assert!(plan.empty_value_sources("src/whole.js").is_empty());
     }
 
     #[test]
@@ -1959,6 +2067,7 @@ module.exports = make();"#,
             helpers: None,
             exports_whole_value,
             required_whole_value: exports_whole_value.then(Vec::new),
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
@@ -2040,6 +2149,7 @@ module.exports = make();"#,
             helpers: None,
             exports_whole_value: false,
             required_whole_value: None,
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
@@ -2053,6 +2163,7 @@ module.exports = make();"#,
                 helpers: None,
                 exports_whole_value: *whole,
                 required_whole_value: whole.then(Vec::new),
+                exports_empty_object: false,
                 passthrough: passthrough.map(Atom::from),
                 keeps_whole_value_commonjs: false,
                 never_names_es_module: false,
@@ -2156,6 +2267,7 @@ p.f = 1;"#,
             helpers: None,
             exports_whole_value: false,
             required_whole_value: None,
+            exports_empty_object: false,
             passthrough: None,
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
@@ -2244,6 +2356,7 @@ var w = require("./whole-pass.js").size;"#,
             helpers,
             exports_whole_value: whole,
             required_whole_value: whole.then(Vec::new),
+            exports_empty_object: false,
             passthrough: passthrough.map(Atom::from),
             keeps_whole_value_commonjs: false,
             never_names_es_module: false,
