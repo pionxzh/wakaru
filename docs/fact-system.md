@@ -746,7 +746,9 @@ Neither proof creates a default-object fact available to consumers.
   namespace lifetime after its right-hand side is evaluated. Hoisted function
   declarations are always checked against the original lifetime regardless of
   textual position. Authored imports, namespace mutation, conditional/nested
-  alias replacement and `__esModule` observation remain unchanged. A computed
+  alias replacement and `__esModule` observation remain unchanged, except that
+  a `__esModule` read of a provider that never names the marker is accepted:
+  its `exports` and its namespace both read `undefined`. A computed
   read (`ns[key]`) is accepted like a namespace passed on whole; a self-require
   keeps refusing both, because its fallback is CommonJS.
   Barrier 0 does not move this decision before `UnEsm`: whether a provider

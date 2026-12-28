@@ -122,6 +122,16 @@ impl<'a> ProviderInterface<'a> {
         self.facts.marks_es_module
     }
 
+    /// `__esModule` read on the value `require` returned gives `undefined`,
+    /// and so does the namespace: the value is an `exports` object of a
+    /// module that never names the marker. A module the input wrote as ESM is
+    /// left out, because a bundler's namespace of it carries the marker.
+    pub(crate) fn lacks_es_module_marker(&self) -> bool {
+        self.value == RequiredValue::ExportsObject
+            && self.facts.never_names_es_module
+            && !self.facts.input_is_es_module
+    }
+
     /// The module assigns `module.exports` itself somewhere, so the value
     /// `require` returned may not be its `exports` object.
     pub(crate) fn replaces_module_exports(&self) -> bool {

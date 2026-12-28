@@ -3642,11 +3642,33 @@ console.log(Object.keys(provider));
     }
 
     #[test]
+    fn marker_read_of_unmarked_named_provider_imports_its_namespace() {
+        // shape: wild-observed (an inlined default interop beside a named read)
+        for consumer in [
+            "var ns = provider && provider.__esModule ? provider : { default: provider };\nexports.read = function() { return ns.default.alpha + provider.beta; };",
+            "var value = provider.__esModule ? provider.default : provider;\nexports.read = function() { return value.alpha + provider.beta; };",
+            "exports.marked = provider[\"__esModule\"];",
+        ] {
+            let (code, _, findings) = unpack_consumer_of_named_provider(consumer);
+            assert!(
+                code.contains("import * as provider from \"./provider.js\";"),
+                "an unmarked provider's namespace reads the same `undefined`:\n{code}"
+            );
+            assert_eq!(findings, vec![], "{code}");
+        }
+    }
+
+    #[test]
     fn provider_namespace_repair_rejects_esmodule_meta_observation() {
+        // The provider had the marker, which its namespace does not carry.
         let modules = vec![
             UnpackedModule {
                 id: "provider".to_string(),
-                code: "exports.alpha = 1;".to_string(),
+                code: r#"
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.alpha = 1;
+"#
+                .to_string(),
                 filename: "provider.js".to_string(),
                 ..Default::default()
             },

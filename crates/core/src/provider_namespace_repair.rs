@@ -29,9 +29,11 @@
 //! namespace after an unconditional replacement assignment. With provider
 //! facts, a binding passed on as a value and a computed member read
 //! (`provider[key]`) are accepted too: the default import cannot link against
-//! a provider without a default export. Mutation, `__esModule` observation,
-//! and (without facts) computed reads and binding escape leave the original
-//! import unchanged.
+//! a provider without a default export. A `__esModule` read is accepted when
+//! the facts prove the provider never had the marker: both values read
+//! `undefined`. Mutation, any other `__esModule` observation, and (without
+//! facts) computed reads and binding escape leave the original import
+//! unchanged.
 //!
 //! The opposite repair lives here too ([`run_whole_value_wildcard_repair`]).
 //! The wildcard interop rule makes a namespace import before the provider is
@@ -86,10 +88,8 @@ pub(crate) fn run_provider_namespace_repair(
     let consumer = module_facts
         .get(current_filename)
         .map(|facts| &facts.require_edges);
-    let namespace_provider = |source: &str| {
-        let Some(provider) = module_facts.get_from(Some(current_filename), source) else {
-            return false;
-        };
+    let namespace_policy = |source: &str| {
+        let provider = module_facts.get_from(Some(current_filename), source)?;
         let provider = ProviderInterface::of(provider);
         // An interop wrapper the consumer had unwrapped makes the binding
         // mean the default export, except a wildcard interop of a provider
@@ -105,19 +105,17 @@ pub(crate) fn run_provider_namespace_repair(
         // primitive. Either way its `default` member is the default export.
         let reads_marked_default = provider.value == RequiredValue::Marked { has_default: true }
             && consumer.is_some_and(|edges| edges.reads_only_default(source));
-        provider.namespace_holds_default_import(whole_value) || reads_marked_default
+        (provider.namespace_holds_default_import(whole_value) || reads_marked_default).then(|| {
+            UsagePolicy {
+                allow_default_read: true,
+                allow_value_escape,
+                allow_marker_read: provider.lacks_es_module_marker(),
+            }
+        })
     };
-    let policy = UsagePolicy {
-        allow_default_read: true,
-        allow_value_escape,
-    };
-    repair_synthesized_default_imports(
-        module,
-        unresolved_mark,
-        policy,
-        import_tags,
-        |source, _| namespace_provider(source),
-    );
+    repair_synthesized_default_imports(module, unresolved_mark, import_tags, |source, _| {
+        namespace_policy(source)
+    });
 }
 
 /// Read webpack's default getter as the `.default` of a provider marked
@@ -226,14 +224,11 @@ pub(crate) fn run_default_getter_repair(
         let policy = UsagePolicy {
             allow_default_read: true,
             allow_value_escape: true,
+            allow_marker_read: false,
         };
-        repair_synthesized_default_imports(
-            module,
-            unresolved_mark,
-            policy,
-            import_tags,
-            |_, candidate| *candidate == binding,
-        );
+        repair_synthesized_default_imports(module, unresolved_mark, import_tags, |_, candidate| {
+            (*candidate == binding).then_some(policy)
+        });
         if !imports_namespace(module, &binding) {
             *module = original;
         }
@@ -308,14 +303,11 @@ pub(crate) fn run_relative_namespace_repair(
     let policy = UsagePolicy {
         allow_default_read: false,
         allow_value_escape: false,
+        allow_marker_read: false,
     };
-    repair_synthesized_default_imports(
-        module,
-        unresolved_mark,
-        policy,
-        import_tags,
-        |_, binding| bindings.contains(binding),
-    );
+    repair_synthesized_default_imports(module, unresolved_mark, import_tags, |_, binding| {
+        bindings.contains(binding).then_some(policy)
+    });
 }
 
 /// Turn the namespace imports the wildcard interop rule made of a provider
@@ -684,14 +676,17 @@ impl VisitMut for DefaultReadToBinding<'_> {
 struct UsagePolicy {
     allow_default_read: bool,
     allow_value_escape: bool,
+    /// A `__esModule` read gives the same `undefined` on the namespace.
+    allow_marker_read: bool,
 }
 
+/// Repair each synthesized default import for which `namespace_policy` gives
+/// the uses a namespace import supports; `None` keeps the import.
 fn repair_synthesized_default_imports(
     module: &mut Module,
     unresolved_mark: Mark,
-    policy: UsagePolicy,
     import_tags: &ImportTags,
-    namespace_candidate: impl Fn(&str, &BindingId) -> bool,
+    namespace_policy: impl Fn(&str, &BindingId) -> Option<UsagePolicy>,
 ) {
     let mut candidates = HashSet::default();
     for item in &module.body {
@@ -712,9 +707,12 @@ fn repair_synthesized_default_imports(
             let binding = binding_id(&default.local);
             // Only an import `UnEsm` synthesized from a require (or merged
             // into one): an import the input wrote meant what it says.
-            if !import_tags.is_synthesized(&binding) || !namespace_candidate(source, &binding) {
+            if !import_tags.is_synthesized(&binding) {
                 continue;
             }
+            let Some(policy) = namespace_policy(source, &binding) else {
+                continue;
+            };
             let transparent_aliases = collect_transparent_aliases(module, &binding);
             let mut usage = NamespaceCompatibleUsage::new(
                 transparent_aliases,
@@ -1016,7 +1014,7 @@ impl Visit for NamespaceCompatibleUsage {
         if self.target_member(member) {
             match &member.prop {
                 MemberProp::Ident(property)
-                    if property.sym != "__esModule"
+                    if (self.policy.allow_marker_read || property.sym != "__esModule")
                         && (self.policy.allow_default_read || property.sym != "default") =>
                 {
                     self.has_meaningful_use = true;
@@ -1025,8 +1023,9 @@ impl Visit for NamespaceCompatibleUsage {
                 // passing the namespace on whole does.
                 MemberProp::Computed(computed)
                     if self.policy.allow_value_escape
-                        && !matches!(strip_parens(&computed.expr), Expr::Lit(Lit::Str(key))
-                            if key.value.as_str() == Some("__esModule")) =>
+                        && (self.policy.allow_marker_read
+                            || !matches!(strip_parens(&computed.expr), Expr::Lit(Lit::Str(key))
+                                if key.value.as_str() == Some("__esModule"))) =>
                 {
                     self.has_meaningful_use = true;
                     computed.expr.visit_with(self);
@@ -1346,6 +1345,7 @@ mod tests {
                 UsagePolicy {
                     allow_default_read: true,
                     allow_value_escape: true,
+                    allow_marker_read: false,
                 },
             );
 
