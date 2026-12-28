@@ -27,10 +27,11 @@
 //! member reads, `Object.keys(namespace)`, and a namespace used as an
 //! `Object.assign` source. A simple top-level alias may stop referring to the
 //! namespace after an unconditional replacement assignment. With provider
-//! facts, a binding passed on as a value is accepted too: the default import
-//! cannot link against a provider without a default export. Mutation,
-//! computed/meta access, `__esModule` observation, and (without facts) binding
-//! escape leave the original import unchanged.
+//! facts, a binding passed on as a value and a computed member read
+//! (`provider[key]`) are accepted too: the default import cannot link against
+//! a provider without a default export. Mutation, `__esModule` observation,
+//! and (without facts) computed reads and binding escape leave the original
+//! import unchanged.
 //!
 //! The opposite repair lives here too ([`run_whole_value_wildcard_repair`]).
 //! The wildcard interop rule makes a namespace import before the provider is
@@ -65,10 +66,10 @@ use crate::utils::paren::strip_parens;
 /// Repair the synthesized default imports whose provider `module_facts` prove
 /// to have named exports and no default, or a default export that is a
 /// property of the required `exports` object. With `allow_value_escape`, a binding
-/// passed on as a value is repaired too: its default import cannot link, so
-/// the namespace is the only value it can still have. A caller with a better
-/// fallback than the unlinkable import, such as restoring CommonJS, passes
-/// `false`.
+/// passed on as a value or read through a computed member is repaired too: its
+/// default import cannot link, so the namespace is the only value it can still
+/// have. A caller with a better fallback than the unlinkable import, such as
+/// restoring CommonJS, passes `false`.
 pub(crate) fn run_provider_namespace_repair(
     module: &mut Module,
     module_facts: &ModuleFactsMap,
@@ -1019,6 +1020,16 @@ impl Visit for NamespaceCompatibleUsage {
                         && (self.policy.allow_default_read || property.sym != "default") =>
                 {
                     self.has_meaningful_use = true;
+                }
+                // The key may name any export, so this observes no more than
+                // passing the namespace on whole does.
+                MemberProp::Computed(computed)
+                    if self.policy.allow_value_escape
+                        && !matches!(strip_parens(&computed.expr), Expr::Lit(Lit::Str(key))
+                            if key.value.as_str() == Some("__esModule")) =>
+                {
+                    self.has_meaningful_use = true;
+                    computed.expr.visit_with(self);
                 }
                 _ => self.compatible = false,
             }

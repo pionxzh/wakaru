@@ -3602,6 +3602,24 @@ console.log(Object.keys(provider));
     }
 
     #[test]
+    fn computed_read_of_named_provider_imports_its_namespace() {
+        // shape: wild-observed (the js-xss and cssfilter packages)
+        for consumer in [
+            "exports.read = function(key) { return provider[key]; };",
+            // A helper module copied onto the exported function.
+            "function main() {}\nvar api = module.exports = main;\nfor (var key in provider) api[key] = provider[key];",
+            "exports.read = function(key) { return provider[key](provider[provider.alpha]); };",
+        ] {
+            let (code, _, findings) = unpack_consumer_of_named_provider(consumer);
+            assert!(
+                code.contains("import * as provider from \"./provider.js\";"),
+                "a computed read needs the namespace:\n{code}"
+            );
+            assert_eq!(findings, vec![], "{code}");
+        }
+    }
+
+    #[test]
     fn member_write_keeps_the_named_provider_commonjs() {
         // shape: hypothetical (the destructuring and `for` targets)
         for consumer in [
