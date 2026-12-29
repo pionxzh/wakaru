@@ -1551,6 +1551,37 @@ fn reused_require_variable_still_gets_a_namespace_import() {
     assert_eq!(validate_output_modules(&modules), vec![]);
 }
 
+/// A webpack bundle whose module 20 requires module 10 and reads its default
+/// and a named export; returns the code of module 20.
+fn default_and_named_consumer(provider: &str, consumer: &str) -> String {
+    let source = format!(
+        r#"(()=>{{var m={{10:(e,t,r)=>{{{provider}
+function greet(n){{return hello(n)}}
+function hello(n){{return "hi "+n}}
+}},20:(e,t,r)=>{{const i=r(10);{consumer}}}}},c={{}};function r(n){{var o=c[n];if(void 0!==o)return o.exports;var a=c[n]={{exports:{{}}}};return m[n](a,a.exports,r),a.exports}}var e=r(20);console.log(e.r)}})();"#
+    );
+    let modules = expect_unpack(&source, "main.js");
+    assert_eq!(validate_output_modules(&modules), vec![]);
+    modules
+        .into_iter()
+        .find(|(name, _)| name == "module-20.js")
+        .expect("module-20.js should exist")
+        .1
+}
+
+#[test]
+fn provider_defining_exports_on_module_exports_is_read_as_a_namespace() {
+    let code = default_and_named_consumer(
+        r#"Object.defineProperty(e.exports,"__esModule",{value:!0});Object.defineProperty(e.exports,"default",{enumerable:!0,get:()=>greet});Object.defineProperty(e.exports,"hello",{enumerable:!0,get:()=>hello});"#,
+        r#"t.r=[i.hello("x"),i.default("z")]"#,
+    );
+    assert!(
+        code.contains("import module10, { hello } from \"./module-10.js\";"),
+        "{code}"
+    );
+    assert!(code.contains("module10(\"z\")"), "{code}");
+}
+
 #[test]
 fn imports_made_by_the_late_recovery_follow_the_provider_exports() {
     // producer next@15.3 `dist/client/components/react-dev-overlay/app/

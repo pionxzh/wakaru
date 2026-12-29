@@ -1891,7 +1891,9 @@ pub fn collect_input_is_es_module(
 
 /// Whether requiring the module returns its `exports` object: no unresolved
 /// `module` reference, including in deferred function bodies, can replace
-/// `module.exports`. The `module` argument of a Cocos registration frame does
+/// `module.exports`. Reading `module.exports` cannot
+/// (`Object.defineProperty(module.exports, "x", …)`,
+/// `module.exports.x = v`). The `module` argument of a Cocos registration frame does
 /// not count. Collected before `UnEsm`, which turns both
 /// `exports.default = v` and `module.exports = v` into a default export.
 ///
@@ -2394,10 +2396,11 @@ pub fn collect_marks_es_module(module: &Module, unresolved_mark: Mark) -> bool {
         })
 }
 
-/// Count every unresolved `module` reference, including uses in deferred
-/// function bodies, and note a direct eval: proving that requiring the module
-/// returns its `exports` object cannot ignore a later rewrite of
-/// `module.exports`.
+/// Count every unresolved `module` reference that may replace
+/// `module.exports`, including uses in deferred function bodies, and note a
+/// direct eval. Every reference counts except a read of `module.exports`: a
+/// write of it, and a use of `module` that lets other code write it
+/// (`f(module)`, or `module.exports()`, whose receiver is `module`).
 struct CommonJsRuntimeSurfaceCollector {
     unresolved_mark: Mark,
     module_uses: usize,
@@ -2414,6 +2417,9 @@ impl Visit for CommonJsRuntimeSurfaceCollector {
         {
             self.has_direct_eval = true;
         }
+        if let Callee::Expr(callee) = &call.callee {
+            self.count_module_exports(callee);
+        }
         if self
             .skipped_module_args
             .contains(&(call as *const CallExpr))
@@ -2427,11 +2433,78 @@ impl Visit for CommonJsRuntimeSurfaceCollector {
         call.visit_children_with(self);
     }
 
+    fn visit_member_expr(&mut self, member: &swc_core::ecma::ast::MemberExpr) {
+        if !is_module_exports_slot(member, self.unresolved_mark) {
+            member.visit_children_with(self);
+        }
+    }
+
+    fn visit_simple_assign_target(&mut self, target: &SimpleAssignTarget) {
+        match target {
+            SimpleAssignTarget::Member(member) => self.count_module_exports_member(member),
+            SimpleAssignTarget::Paren(paren) => self.count_module_exports(&paren.expr),
+            _ => {}
+        }
+        target.visit_children_with(self);
+    }
+
+    fn visit_pat(&mut self, pat: &Pat) {
+        if let Pat::Expr(target) = pat {
+            self.count_module_exports(target);
+        }
+        pat.visit_children_with(self);
+    }
+
+    fn visit_update_expr(&mut self, update: &swc_core::ecma::ast::UpdateExpr) {
+        self.count_module_exports(&update.arg);
+        update.visit_children_with(self);
+    }
+
+    fn visit_unary_expr(&mut self, unary: &swc_core::ecma::ast::UnaryExpr) {
+        if unary.op == swc_core::ecma::ast::UnaryOp::Delete {
+            self.count_module_exports(&unary.arg);
+        }
+        unary.visit_children_with(self);
+    }
+
+    fn visit_opt_call(&mut self, call: &swc_core::ecma::ast::OptCall) {
+        self.count_module_exports(&call.callee);
+        call.visit_children_with(self);
+    }
+
+    fn visit_tagged_tpl(&mut self, tagged: &swc_core::ecma::ast::TaggedTpl) {
+        self.count_module_exports(&tagged.tag);
+        tagged.visit_children_with(self);
+    }
+
     fn visit_ident(&mut self, ident: &swc_core::ecma::ast::Ident) {
         if is_unresolved_ident(ident, "module", self.unresolved_mark) {
             self.module_uses += 1;
         }
     }
+}
+
+impl CommonJsRuntimeSurfaceCollector {
+    /// Counts `module.exports` in a position that writes it or passes
+    /// `module` as a receiver.
+    fn count_module_exports(&mut self, expr: &Expr) {
+        if let Expr::Member(member) = strip_parens(expr) {
+            self.count_module_exports_member(member);
+        }
+    }
+
+    fn count_module_exports_member(&mut self, member: &swc_core::ecma::ast::MemberExpr) {
+        if is_module_exports_slot(member, self.unresolved_mark) {
+            self.module_uses += 1;
+        }
+    }
+}
+
+/// `module.exports` of the free `module`.
+fn is_module_exports_slot(member: &swc_core::ecma::ast::MemberExpr, unresolved_mark: Mark) -> bool {
+    matches!(strip_parens(&member.obj), Expr::Ident(object)
+        if is_unresolved_ident(object, "module", unresolved_mark))
+        && is_member_prop_name(&member.prop, "exports")
 }
 
 struct ModuleExportsAssignmentCollector {

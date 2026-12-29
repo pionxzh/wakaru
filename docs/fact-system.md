@@ -215,9 +215,11 @@ assignments, reassigned aliases, non-object values, nested callbacks, and
 declared-property list without weakening the proven object identity. The
 collector does not mutate the AST or shared state.
 
-`collect_require_returns_exports_object` records that the module has no
-unresolved `module` reference anywhere and no direct eval, so requiring it
-returns its `exports` object. The `module` argument of a Cocos registration
+`collect_require_returns_exports_object` records that nothing in the module can
+replace `module.exports`, so requiring it returns its `exports` object: it has
+no direct eval, and its only unresolved `module` references read
+`module.exports` (`Object.defineProperty(module.exports, …)`,
+`module.exports.x = v`). The `module` argument of a Cocos registration
 frame does not count (`cocos_registration_frame` in
 [rewrite-assumptions.md](rewrite-assumptions.md)). `UnEsm` turns both `exports.default = v` and
 `module.exports = v` into a default export; only the first is one property
