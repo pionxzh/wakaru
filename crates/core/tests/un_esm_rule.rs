@@ -2532,6 +2532,73 @@ console.log(a.default);
     }
 }
 
+// The helpers of rolldown@1.0.0-beta.9 (cjs output). Each test gives
+// the loop of `__copyProps`.
+fn rolldown_to_esm(copy_loop: &str) -> String {
+    format!(
+        r#"
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __copyProps = (to, from, except, desc) => {{
+	if (from && typeof from === "object" || typeof from === "function") {copy_loop}
+	return to;
+}};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {{}}, __copyProps(isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", {{
+	value: mod,
+	enumerable: true
+}}) : target, mod));
+const dep = __toESM(require("dep"));
+console.log(dep.default);
+"#
+    )
+}
+
+#[test]
+fn rolldown_to_esm_is_proven_through_its_names_array() {
+    let loops = [
+        // rolldown@1.0.0-beta.9
+        r#"for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) {
+		key = keys[i];
+		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
+			get: ((k) => from[k]).bind(null, key),
+			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
+		});
+	}"#,
+        // rolldown@1.0.0 `minify: true`
+        "for(var keys=__getOwnPropNames(from),i=0,n=keys.length,key;i<n;i++)key=keys[i],!__hasOwnProp.call(to,key)&&key!==except&&__defProp(to,key,{get:(e=>from[e]).bind(null,key),enumerable:!(desc=__getOwnPropDesc(from,key))||desc.enumerable});",
+        // rolldown@1.0.0-beta.1 `minify: true`
+        "for(var keys=__getOwnPropNames(from),i=0,n=keys.length,key;i<n;i++)if(key=keys[i],!__hasOwnProp.call(to,key)&&key!==except)__defProp(to,key,{get:(e=>from[e]).bind(null,key),enumerable:!(desc=__getOwnPropDesc(from,key))||desc.enumerable});",
+    ];
+    for copy_loop in loops {
+        let output = render_pipeline_between(&rolldown_to_esm(copy_loop), "UnEsm", "UnEsm");
+        assert!(
+            output.contains(r#"import * as dep from "dep";"#),
+            "{output}"
+        );
+        for leftover in ["require", "__esModule", "getOwnPropertyNames"] {
+            assert!(!output.contains(leftover), "{leftover} left in {output}");
+        }
+    }
+}
+
+#[test]
+fn a_names_array_loop_that_copies_other_values_stays() {
+    let loops = [
+        // Every getter reads the last name: they share one `key` binding.
+        "for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) { key = keys[i]; if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable }); }",
+        // The first name is skipped.
+        "for (var keys = __getOwnPropNames(from), i = 1, n = keys.length, key; i < n; i++) { key = keys[i]; if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, { get: ((k) => from[k]).bind(null, key), enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable }); }",
+    ];
+    for copy_loop in loops {
+        let output = render_pipeline_between(&rolldown_to_esm(copy_loop), "UnEsm", "UnEsm");
+        assert!(output.contains("__toESM(require("), "{output}");
+    }
+}
+
 #[test]
 fn esbuild_to_esm_in_node_mode_stays() {
     // `isNodeMode` makes `default` the whole module even for a module marked

@@ -77,7 +77,8 @@ use crate::rules::helper_matcher::{
 };
 
 use swc_core::ecma::ast::{
-    BinExpr, ComputedPropName, ExprOrSpread, FnExpr, ForOfStmt, KeyValueProp, MethodProp, ObjectLit,
+    BinExpr, ComputedPropName, ExprOrSpread, FnExpr, ForOfStmt, ForStmt, KeyValueProp, MethodProp,
+    ObjectLit, UpdateOp, VarDeclOrExpr,
 };
 
 use super::*;
@@ -1217,6 +1218,9 @@ fn is_named_export_from_helper(function: &HelperFunction, unresolved_mark: Mark)
 /// }
 /// ```
 ///
+/// rolldown writes the loop over an array of the names
+/// ([`names_array_loop`]).
+///
 /// The type guard is not checked: `__toCommonJS` only passes the namespace
 /// object literal. Returns the `hasOwnProperty` alias the body uses.
 fn copy_props_helper(
@@ -1240,28 +1244,18 @@ fn copy_props_helper(
     if guard.alt.is_some() || !is_ident_expr(returned, to) {
         return None;
     }
-    let Stmt::ForOf(ForOfStmt {
-        left,
-        right,
-        body,
-        is_await: false,
-        ..
-    }) = single_stmt(&guard.cons)?
-    else {
-        return None;
-    };
-    let key = match left {
-        ForHead::VarDecl(var) => match var.decls.as_slice() {
-            [VarDeclarator {
-                name: Pat::Ident(binding),
-                init: None,
-                ..
-            }] => &binding.id,
-            _ => return None,
-        },
+    let CopyLoop {
+        names,
+        key,
+        guard,
+        define,
+        binds_key,
+    } = match single_stmt(&guard.cons)? {
+        Stmt::ForOf(names) => names_loop(names)?,
+        Stmt::For(names) => names_array_loop(names)?,
         _ => return None,
     };
-    let Expr::Call(names) = strip_parens(right) else {
+    let Expr::Call(names) = strip_parens(names) else {
         return None;
     };
     let Callee::Expr(names_callee) = &names.callee else {
@@ -1273,23 +1267,6 @@ fn copy_props_helper(
     {
         return None;
     }
-    // `if (GUARD) define(...)`, or minified `GUARD && define(...)`.
-    let (guard, define) = match single_stmt(body)? {
-        Stmt::If(skip) if skip.alt.is_none() => (&*skip.test, call_stmt(&skip.cons)?),
-        Stmt::Expr(statement) => match strip_parens(&statement.expr) {
-            Expr::Bin(BinExpr {
-                op: BinaryOp::LogicalAnd,
-                left,
-                right,
-                ..
-            }) => match strip_parens(right) {
-                Expr::Call(define) => (&**left, define),
-                _ => return None,
-            },
-            _ => return None,
-        },
-        _ => return None,
-    };
     let has_own = copy_guard_has_own(guard, to, key, except, has_own_aliases, unresolved_mark)?;
     let Callee::Expr(define_callee) = &define.callee else {
         return None;
@@ -1305,14 +1282,17 @@ fn copy_props_helper(
     if entries.len() != 2 {
         return None;
     }
-    let Expr::Arrow(getter) = strip_parens(entries.get("get")?) else {
-        return None;
+    let getter = entries.get("get")?;
+    let reads_key = if binds_key {
+        is_key_bound_getter(getter, from, key)
+    } else {
+        matches!(strip_parens(getter), Expr::Arrow(getter)
+            if getter.params.is_empty()
+                && HelperFunction::Arrow(getter)
+                    .returned_expr()
+                    .is_some_and(|returned| is_computed_lookup(returned, from, key)))
     };
-    if !getter.params.is_empty()
-        || !HelperFunction::Arrow(getter)
-            .returned_expr()
-            .is_some_and(|returned| is_computed_lookup(returned, from, key))
-    {
+    if !reads_key {
         return None;
     }
     is_copied_enumerable(
@@ -1324,6 +1304,190 @@ fn copy_props_helper(
         unresolved_mark,
     )
     .then_some(has_own)
+}
+
+/// The loop of a `__copyProps`.
+struct CopyLoop<'a> {
+    /// The names it walks.
+    names: &'a Expr,
+    key: &'a Ident,
+    guard: &'a Expr,
+    define: &'a CallExpr,
+    /// Whether one `key` binding serves every iteration, so that a getter
+    /// has to bind its value.
+    binds_key: bool,
+}
+
+/// `for (let key of NAMES) if (GUARD) define(...)`
+fn names_loop(names: &ForOfStmt) -> Option<CopyLoop<'_>> {
+    let ForOfStmt {
+        left: ForHead::VarDecl(var),
+        right,
+        body,
+        is_await: false,
+        ..
+    } = names
+    else {
+        return None;
+    };
+    let [VarDeclarator {
+        name: Pat::Ident(key),
+        init: None,
+        ..
+    }] = var.decls.as_slice()
+    else {
+        return None;
+    };
+    let (guard, define) = guarded_call(single_stmt(body)?)?;
+    Some(CopyLoop {
+        names: right,
+        key: &key.id,
+        guard,
+        define,
+        binds_key: false,
+    })
+}
+
+/// The loop of rolldown@1.0.0:
+///
+/// ```text
+/// for (var keys = NAMES, i = 0, n = keys.length, key; i < n; i++) {
+///   key = keys[i];
+///   if (GUARD) define(...);
+/// }
+/// ```
+///
+/// Its `minify` option writes the body as `key = keys[i], GUARD && define(...)`,
+/// or as `if (key = keys[i], GUARD) define(...)` in 1.0.0-beta.1.
+fn names_array_loop(names: &ForStmt) -> Option<CopyLoop<'_>> {
+    let Some(VarDeclOrExpr::VarDecl(var)) = &names.init else {
+        return None;
+    };
+    let [keys, index, count, key] = var.decls.as_slice() else {
+        return None;
+    };
+    let declared = |declarator: &VarDeclarator| match &declarator.name {
+        Pat::Ident(binding) => Some(binding.id.clone()),
+        _ => None,
+    };
+    let Pat::Ident(key_binding) = &key.name else {
+        return None;
+    };
+    let key_binding = &key_binding.id;
+    let (keys_binding, index_binding, count_binding) =
+        (declared(keys)?, declared(index)?, declared(count)?);
+    let starts_at_zero = matches!(index.init.as_deref().map(strip_parens),
+        Some(Expr::Lit(Lit::Num(number))) if number.value == 0.0);
+    let counts_keys = matches!(count.init.as_deref().map(strip_parens),
+        Some(Expr::Member(member)) if is_ident_expr(&member.obj, &keys_binding)
+            && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "length"));
+    let stops_at_count = matches!(names.test.as_deref().map(strip_parens),
+        Some(Expr::Bin(test)) if test.op == BinaryOp::Lt
+            && is_ident_expr(&test.left, &index_binding)
+            && is_ident_expr(&test.right, &count_binding));
+    let advances = matches!(names.update.as_deref().map(strip_parens),
+        Some(Expr::Update(update)) if update.op == UpdateOp::PlusPlus
+            && is_ident_expr(&update.arg, &index_binding));
+    if key.init.is_some() || !starts_at_zero || !counts_keys || !stops_at_count || !advances {
+        return None;
+    }
+
+    let (read, guard, define) = match &*names.body {
+        Stmt::Block(BlockStmt { stmts, .. }) if stmts.len() == 2 => {
+            let Stmt::Expr(read) = &stmts[0] else {
+                return None;
+            };
+            let (guard, define) = guarded_call(&stmts[1])?;
+            (&*read.expr, guard, define)
+        }
+        body => match single_stmt(body)? {
+            Stmt::Expr(statement) => {
+                let (read, rest) = expr_pair(&statement.expr)?;
+                let (guard, define) = and_call(rest)?;
+                (read, guard, define)
+            }
+            Stmt::If(skip) if skip.alt.is_none() => {
+                let (read, guard) = expr_pair(&skip.test)?;
+                (read, guard, call_stmt(&skip.cons)?)
+            }
+            _ => return None,
+        },
+    };
+    let reads_key = matches!(strip_parens(read), Expr::Assign(assign)
+        if assign.op == AssignOp::Assign
+            && matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Ident(target))
+                if same_ident(&target.id, key_binding))
+            && is_computed_lookup(&assign.right, &keys_binding, &index_binding));
+    reads_key.then_some(CopyLoop {
+        names: keys.init.as_deref()?,
+        key: key_binding,
+        guard,
+        define,
+        binds_key: true,
+    })
+}
+
+/// `if (GUARD) call(...)`, or minified `GUARD && call(...)`.
+fn guarded_call(stmt: &Stmt) -> Option<(&Expr, &CallExpr)> {
+    match stmt {
+        Stmt::If(skip) if skip.alt.is_none() => Some((&*skip.test, call_stmt(&skip.cons)?)),
+        Stmt::Expr(statement) => and_call(&statement.expr),
+        _ => None,
+    }
+}
+
+/// `GUARD && call(...)`
+fn and_call(expr: &Expr) -> Option<(&Expr, &CallExpr)> {
+    let Expr::Bin(BinExpr {
+        op: BinaryOp::LogicalAnd,
+        left,
+        right,
+        ..
+    }) = strip_parens(expr)
+    else {
+        return None;
+    };
+    match strip_parens(right) {
+        Expr::Call(call) => Some((left, call)),
+        _ => None,
+    }
+}
+
+/// `(first, second)`
+fn expr_pair(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Seq(sequence) = strip_parens(expr) else {
+        return None;
+    };
+    match sequence.exprs.as_slice() {
+        [first, second] => Some((first, second)),
+        _ => None,
+    }
+}
+
+/// `((k) => from[k]).bind(null, key)`
+fn is_key_bound_getter(expr: &Expr, from: &Ident, key: &Ident) -> bool {
+    let Expr::Call(bind) = strip_parens(expr) else {
+        return false;
+    };
+    let Callee::Expr(callee) = &bind.callee else {
+        return false;
+    };
+    let Expr::Member(member) = strip_parens(callee) else {
+        return false;
+    };
+    let Expr::Arrow(getter) = strip_parens(&member.obj) else {
+        return false;
+    };
+    let getter = HelperFunction::Arrow(getter);
+    matches!(&member.prop, MemberProp::Ident(prop) if prop.sym == "bind")
+        && plain_args(&bind.args).is_some_and(|[this, bound]: [&Expr; 2]| {
+            matches!(strip_parens(this), Expr::Lit(Lit::Null(_))) && is_ident_expr(bound, key)
+        })
+        && getter.params().is_some_and(|params| {
+            matches!(params.as_slice(), [param] if getter
+                .returned_expr()
+                .is_some_and(|returned| is_computed_lookup(returned, from, param)))
+        })
 }
 
 /// `!HAS_OWN.call(to, key) && key !== except`, in either order. Returns the
