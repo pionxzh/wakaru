@@ -3,9 +3,10 @@ use crate::collections::{HashMap, HashSet};
 use swc_core::atoms::{Atom, Wtf8Atom};
 use swc_core::common::SyntaxContext;
 use swc_core::ecma::ast::{
-    ImportDecl, ImportPhase, ImportSpecifier, Module, ModuleDecl, ModuleExportName, ModuleItem,
+    Ident, ImportDecl, ImportPhase, ImportSpecifier, Module, ModuleDecl, ModuleExportName,
+    ModuleItem,
 };
-use swc_core::ecma::visit::VisitMut;
+use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
 use super::rename_utils::{rename_bindings_in_module, BindingId, BindingRename, RenameShadowIndex};
 
@@ -116,6 +117,8 @@ fn dedup_imports(module: &mut Module) {
     let mut canonical: HashMap<(ImportRequestKey, ImportKey), (Atom, SyntaxContext)> =
         HashMap::default();
     let mut renames: Vec<BindingRename> = Vec::new();
+    // Uses of a duplicate, as they read once renamed → the canonical context.
+    let mut contexts: HashMap<BindingId, SyntaxContext> = HashMap::default();
     // Set of (module item index, specifier index) for duplicate specifiers.
     let mut to_remove: HashSet<(usize, usize)> = HashSet::default();
 
@@ -148,6 +151,7 @@ fn dedup_imports(module: &mut Module) {
                 // duplicate imports.
                 to_remove.insert((item_index, specifier_index));
                 if *entry != local_id {
+                    contexts.insert((entry.0.clone(), local_ctxt), entry.1);
                     renames.push(BindingRename {
                         old: local_id,
                         new: entry.0.clone(),
@@ -187,8 +191,23 @@ fn dedup_imports(module: &mut Module) {
     });
 
     if !renames.is_empty() {
-        // Rewrite all uses of duplicate bindings to the canonical local name.
+        // Rewrite all uses of duplicate bindings to the canonical binding: its
+        // name, then its context, so that a later rename of the import by
+        // binding id reaches them too.
         rename_bindings_in_module(module, &renames);
+        module.visit_mut_with(&mut CanonicalContexts { contexts });
+    }
+}
+
+struct CanonicalContexts {
+    contexts: HashMap<BindingId, SyntaxContext>,
+}
+
+impl VisitMut for CanonicalContexts {
+    fn visit_mut_ident(&mut self, ident: &mut Ident) {
+        if let Some(ctxt) = self.contexts.get(&(ident.sym.clone(), ident.ctxt)) {
+            ident.ctxt = *ctxt;
+        }
     }
 }
 

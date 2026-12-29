@@ -1,4 +1,4 @@
-use crate::common::{assert_eq_normalized, render_rule};
+use crate::common::{assert_eq_normalized, render_pipeline, render_rule};
 use wakaru_core::rules::ImportDedup;
 
 #[test]
@@ -149,4 +149,41 @@ import "./setup.js";
 use(a, a);
 "#;
     assert_eq_normalized(&render_rule(input, |_| ImportDedup), expected);
+}
+
+#[test]
+fn a_merged_import_is_one_binding_for_later_renames() {
+    // shape: wild-observed (TypeScript `export * as DomUtils` beside two
+    // requires of the same module)
+    let input = r#"
+var h = require("./utils.js"), b = require("./utils.js");
+exports.parse = function(e) { return h.read(e) + b.x; };
+exports.DomUtils = require("./utils.js");
+"#;
+    let expected = r#"
+import DomUtils from "./utils.js";
+export const parse = function(e) {
+    return DomUtils.read(e) + DomUtils.x;
+};
+export { DomUtils };
+"#;
+    assert_eq_normalized(&render_pipeline(input), expected);
+}
+
+#[test]
+fn a_merged_import_under_two_object_keys_follows_a_rename() {
+    let input = r#"
+module.exports = locales;
+var c = { en: require("./module-142.js"), en_GB: require("./module-142.js") };
+function locales(e) { return c[e]; }
+"#;
+    let expected = r#"
+import en_GB from "./module-142.js";
+export default locales;
+const c = { en: en_GB, en_GB };
+function locales(e) {
+    return c[e];
+}
+"#;
+    assert_eq_normalized(&render_pipeline(input), expected);
 }
