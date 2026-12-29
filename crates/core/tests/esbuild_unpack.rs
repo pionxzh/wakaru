@@ -8758,3 +8758,42 @@ var seen=0;a();if(window.reset){x=null;seen++}window.ns=[f,m,seen];window.boot=(
         vec![]
     );
 }
+
+#[test]
+fn lazy_module_imports_an_initializer_merged_into_a_scope_module() {
+    // producer esbuild@0.28.0 `--bundle --format=esm --minify`: `n`, the
+    // initializer of a module whose state `t` another module's function
+    // writes, moves into that module. The module that `import()` loads calls
+    // `n` and reads only `t`.
+    let bundle = r#"
+var w=Object.defineProperty;var u=(r,o)=>()=>(r&&(o=r(r=0)),o);var p=(r,o)=>{for(var m in o)w(r,m,{get:o[m],enumerable:!0})};function e(r){return t.wrap?t.wrap(r):r}function a(r){t=r}var t,n=u(()=>{t={};t.version=1});var c={};p(c,{describe:()=>h});function h(r){return"debug "+r}var d=u(()=>{n();t.debug=!0});var i={};p(i,{name:()=>x,start:()=>f});n();function f(){return a({wrap:r=>[r]}),e(1)}var x="ns";f();var s={};p(s,{three:()=>g,two:()=>b});n();var b=()=>e(2),g=3;window.ns=[i,s];globalThis.DEBUG&&await Promise.resolve().then(()=>(d(),c));
+"#;
+    let pairs = expect_unpack_raw(bundle);
+    let lazy = module_code(&pairs, "d.js");
+    assert!(
+        lazy.starts_with(r#"import { n, t } from "./i.js";"#),
+        "{lazy}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+    assert_eq!(
+        validate_output_modules(&expect_unpack(bundle, "bundle.js")),
+        vec![]
+    );
+}
+
+#[test]
+fn scope_module_imports_an_initializer_of_another_scope_module_once() {
+    // producer esbuild@0.28.0 `--bundle --format=esm --minify`: `f` uses both
+    // `p`, a function of the scope module `a`, and `i`, an initializer that
+    // moves into `a`.
+    let bundle = r#"
+var x=Object.defineProperty;var s=(r,e)=>()=>(r&&(e=r(r=0)),e);var m=(r,e)=>{for(var u in e)x(r,u,{get:e[u],enumerable:!0})};var o,n=s(()=>{o=window.base||{};o.ready=!0});function p(r){return t.wrap?t.wrap(r):r}function c(r){t=r}var t,i=s(()=>{n();t={};t.version=o.version});var b={};m(b,{describe:()=>v});function v(r){return o.name+r}var d=s(()=>{n();i();t.debug=!0});var a={};m(a,{name:()=>h,start:()=>w});n();i();function w(){return c({wrap:r=>[r,o]}),p(1)}var h="ns";w();var f={};m(f,{three:()=>g,two:()=>l});i();var l=()=>p(2),g=3;window.ns=[a,f];globalThis.DEBUG&&await Promise.resolve().then(()=>(d(),b));
+"#;
+    let pairs = expect_unpack_raw(bundle);
+    let imports: Vec<&str> = module_code(&pairs, "f.js")
+        .lines()
+        .filter(|line| line.starts_with("import "))
+        .collect();
+    assert_eq!(imports, vec![r#"import { i, p } from "./a.js";"#]);
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}

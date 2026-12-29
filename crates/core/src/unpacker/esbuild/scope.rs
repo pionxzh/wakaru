@@ -604,6 +604,7 @@ fn partition_scope_modules<'b>(
         .keys()
         .map(|(atom, _)| atom.clone())
         .collect();
+    let factory_preassigned_by_atom = atom_to_filename_binding_map(factory_preassigned_bindings);
     let mut reference_candidate_atoms = scope_candidate_atoms.clone();
     reference_candidate_atoms.extend(factory_preassigned_atoms.iter().cloned());
     reference_candidate_atoms.extend(
@@ -711,6 +712,15 @@ fn partition_scope_modules<'b>(
             declared_bindings.extend(info.declared.iter().cloned());
             local_import_bindings.extend(module_item_import_binding_ids(analysis_item_for_visits));
             referenced_bindings.extend(info.references.iter().cloned());
+            // A factory's declaration has left the items, so the item's own
+            // references miss it. The name is free in the item, so it is the
+            // bundle's top-level binding.
+            referenced_bindings.extend(
+                item_referenced_atoms
+                    .iter()
+                    .filter_map(|atom| factory_preassigned_by_atom.get(atom))
+                    .map(|(binding, _)| binding.clone()),
+            );
             written_atoms.extend(scope_write_atoms_for_item(
                 analysis_item_for_visits,
                 top_level_bindings,
@@ -1190,11 +1200,17 @@ fn adopt_scope_support_decls(
             meta.referenced_bindings
                 .extend(item_infos[decl_index].references.iter().cloned());
 
-            meta.referenced_atoms
-                .extend(unresolved_candidate_references(
-                    std::slice::from_ref(&analysis_items[decl_index]),
-                    reference_candidate_atoms,
-                ));
+            let item_referenced_atoms = unresolved_candidate_references(
+                std::slice::from_ref(&analysis_items[decl_index]),
+                reference_candidate_atoms,
+            );
+            meta.referenced_bindings.extend(
+                item_referenced_atoms
+                    .iter()
+                    .filter_map(|atom| maps.factory_preassigned_by_atom.get(atom))
+                    .map(|(binding, _)| binding.clone()),
+            );
+            meta.referenced_atoms.extend(item_referenced_atoms);
         }
     }
 
@@ -2116,7 +2132,15 @@ fn emit_scope_modules(
                 let source_filename = binding_to_filename
                     .get(ref_binding)
                     .expect("factory preassigned binding should have an owner filename");
-                if *source_filename != meta.filename {
+                if *source_filename == meta.filename {
+                    continue;
+                }
+                if let Some(&source_mi) = filename_to_module.get(source_filename) {
+                    imports_by_source
+                        .entry(source_mi)
+                        .or_default()
+                        .push(ref_binding.clone());
+                } else {
                     imports_by_filename
                         .entry(source_filename.clone())
                         .or_default()
