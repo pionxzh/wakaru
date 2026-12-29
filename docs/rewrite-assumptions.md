@@ -1356,6 +1356,19 @@ exports object, and in the recovered module it throws at that first write.
 `call_receiver_independence` covers the receivers that lowering adds or
 removes; this assumption covers the receiver of a consumer's own `lib.fn()`.
 
+An export defined with a setter falls under the same assumption. Parcel's
+library build defines every export of a CommonJS source file with both
+accessors, the setter writing the binding the getter reads:
+
+```js
+$parcel$export(module.exports, "add", () => add, (v) => add = v);
+```
+
+Only a write from outside the module runs that setter, so the export becomes
+`export { add }`, which stays live and drops the setter. A setter that does
+anything else keeps the definition as written, and a module that writes the
+name through its own `exports` stays CommonJS.
+
 Inside the input, unpack sees every consumer, and this assumption does not
 cover them: a provider that a consumer writes to stays CommonJS, unless its
 only export is one `module.exports = v` that every write lands on, where

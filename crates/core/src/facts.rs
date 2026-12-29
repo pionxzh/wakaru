@@ -2394,6 +2394,7 @@ pub fn collect_marks_es_module(module: &Module, unresolved_mark: Mark) -> bool {
                 .iter()
                 .any(|expr| is_esmodule_expr(expr, unresolved_mark))
         })
+        || crate::rules::marks_es_module_through_helper(module, unresolved_mark)
 }
 
 /// Count every unresolved `module` reference that may replace

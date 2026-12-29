@@ -235,7 +235,8 @@ pub use un_esm::UnEsm;
 pub(crate) use un_esm::{
     esbuild_import_helpers, esbuild_to_esm_helpers, first_hoisting_barrier_declarator,
     is_webpack_harmony_module, keeps_whole_value_commonjs, lower_export_getter_helpers,
-    lower_webpack_export_definitions, lowers_to_commonjs_namespace, EsbuildImportHelpers,
+    lower_webpack_export_definitions, lowers_to_commonjs_namespace, marks_es_module_through_helper,
+    EsbuildImportHelpers,
 };
 pub(crate) use un_esm::{has_nested_strict_only_syntax, has_strict_only_syntax};
 pub use un_esmodule_flag::UnEsmoduleFlag;

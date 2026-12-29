@@ -442,7 +442,13 @@ Export getter helpers define every CommonJS export getter in one call: swc's
 inline `_export(exports, { get x() { ... } })` (or, before swc 1.16, function
 values), esbuild's `__export(ns, { x: () => x })` followed by
 `module.exports = __toCommonJS(ns)`, and sucrase's
-`_createNamedExportFrom(dep, "x", "y")`. A minifier inlines swc's helper
+`_createNamedExportFrom(dep, "x", "y")`. Parcel's library build, the form some
+npm packages publish, calls `$parcel$export(module.exports, "x", () => x)` once
+per name, with `$parcel$defineInteropFlag(module.exports)` for a module that has
+a default export; the same calls on a local namespace object stay. Minifiers
+inline a Parcel helper with one call as a function called in place, as
+assignments to temporaries, or as the bare `Object.defineProperty`. Its
+`$parcel$exportWildcard(module.exports, source)` is not lowered. A minifier inlines swc's helper
 into a loop over a getter object declared right before it, or into a call of
 the helper's function in place (`!function (t, all) { ... }(exports, {...})`);
 both take the same lowering when the loop body matches the helper's and the

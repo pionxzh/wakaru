@@ -57,7 +57,7 @@ use crate::utils::prototype_members::is_prototype_mutating_member_name;
 
 use super::export_star::export_star_statement_indices;
 use super::{
-    extract_define_property_getter_expr, extract_export_getter_map,
+    descriptor_has_setter, extract_define_property_getter_expr, extract_export_getter_map,
     extract_getter_expr_return_expr, fresh_prefixed_name, function_observes_receiver,
     is_cjs_export_object_expr, is_esmodule_descriptor, is_esmodule_name_arg,
     is_object_define_property_global_call, is_unresolved_ident, is_unresolved_member_expr,
@@ -222,12 +222,26 @@ fn analyze(module: &Module, unresolved_mark: Mark, skip_markers: bool) -> Export
     if !inventory.saw_exports && !inventory.module_escape {
         return ExportStorageReport::NoCommonJsExports;
     }
-    let keep_commonjs =
-        inventory.nested_write || inventory.binding_escape || inventory.module_escape;
+    // The write runs the setter, which assigns the exported binding; the
+    // statement path would declare the name a second time.
+    let writes_through_setter = inventory.names.values().any(|facts| {
+        facts.has_setter && !(facts.plain_writes.is_empty() && facts.other_writes.is_empty())
+    });
+    let keep_commonjs = inventory.nested_write
+        || inventory.binding_escape
+        || inventory.module_escape
+        || writes_through_setter;
     if let Some((message, span)) = inventory.gate {
         return ExportStorageReport::ModuleGate {
             message,
             span: Some(span),
+            keep_commonjs,
+        };
+    }
+    if writes_through_setter {
+        return ExportStorageReport::ModuleGate {
+            message: "the module writes an export through its setter".to_string(),
+            span: None,
             keep_commonjs,
         };
     }
@@ -326,6 +340,8 @@ struct NameFacts {
     reads: Vec<Site>,
     calls: Vec<Site>,
     getters: Vec<(GetterTarget, Site)>,
+    /// A getter definition of the name also has a setter.
+    has_setter: bool,
     enum_initializer: bool,
     initializer_reads: usize,
 }
@@ -972,6 +988,7 @@ impl Inventory {
             let Some(getter) = extract_define_property_getter_expr(&call.args[2].expr) else {
                 return false;
             };
+            self.facts(&name).has_setter |= descriptor_has_setter(&call.args[2].expr);
             self.record_getter(name, &getter, call.span);
             return true;
         }

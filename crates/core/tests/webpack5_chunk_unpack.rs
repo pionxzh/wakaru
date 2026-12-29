@@ -1583,6 +1583,21 @@ fn provider_defining_exports_on_module_exports_is_read_as_a_namespace() {
 }
 
 #[test]
+fn parcel_interop_flag_marks_the_provider() {
+    // The helpers as parcel@2.12.0 writes them, minified. The consumer reads
+    // the default through `require.n` and also passes the provider on whole.
+    let code = default_and_named_consumer(
+        r#"function F(e){Object.defineProperty(e,"__esModule",{value:!0,configurable:!0})}function E(e,t,r,n){Object.defineProperty(e,t,{get:r,set:n,enumerable:!0,configurable:!0})}F(e.exports),E(e.exports,"default",()=>greet),E(e.exports,"hello",()=>hello);"#,
+        r#"var d=r.n(i);t.r=[i.hello("x"),d()("z"),use(i)]"#,
+    );
+    assert!(
+        code.contains("import * as module10 from \"./module-10.js\";"),
+        "{code}"
+    );
+    assert!(code.contains("module10.default(\"z\")"), "{code}");
+}
+
+#[test]
 fn imports_made_by_the_late_recovery_follow_the_provider_exports() {
     // producer next@15.3 `dist/client/components/react-dev-overlay/app/
     // hot-reloader-client.js` + webpack@5.114.5 production + terser@5.51.4,

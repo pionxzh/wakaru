@@ -2378,6 +2378,167 @@ _depjs = other;
     assert!(output.contains("_createNamedExportFrom(_depjs"), "{output}");
 }
 
+const PARCEL_EXPORT: &str = r#"
+function $parcel$export(e, n, v, s) {
+  Object.defineProperty(e, n, {get: v, set: s, enumerable: true, configurable: true});
+}
+"#;
+
+#[test]
+fn parcel_library_exports_are_recovered() {
+    // producer parcel@2.12.0, library target (outputFormat commonjs)
+    let input = format!(
+        r#"
+function $parcel$defineInteropFlag(a) {{
+  Object.defineProperty(a, '__esModule', {{value: true, configurable: true}});
+}}
+{PARCEL_EXPORT}
+$parcel$defineInteropFlag(module.exports);
+$parcel$export(module.exports, "default", () => greet);
+$parcel$export(module.exports, "last", () => last);
+function greet(n) {{ last = n; return "hi " + n; }}
+let last = null;
+"#
+    );
+    let expected = r#"
+function greet(n) { last = n; return `hi ${n}`; }
+export { greet as default };
+export let last = null;
+"#;
+    assert_eq_normalized(&apply(&input), expected);
+}
+
+#[test]
+fn parcel_export_setter_of_the_exported_binding_is_dropped() {
+    // producer parcel@2.12.0, CommonJS source file
+    let input = format!(
+        r#"
+{PARCEL_EXPORT}
+$parcel$export(module.exports, "add", () => add, (v) => add = v);
+var add;
+add = function(a, b) {{ return a + b; }};
+"#
+    );
+    let expected = r#"
+let add;
+export { add };
+add = function(a, b) { return a + b; };
+"#;
+    assert_eq_normalized(&apply(&input), expected);
+}
+
+#[test]
+fn parcel_export_setter_with_another_target_stays() {
+    let input = format!(
+        r#"
+{PARCEL_EXPORT}
+$parcel$export(module.exports, "a", () => a, (v) => b = v);
+let a = 1;
+let b = 2;
+use(b);
+"#
+    );
+    let output = apply(&input);
+    assert!(output.contains("set: (v)=>b = v"), "{output}");
+    assert!(!output.contains("export "), "{output}");
+}
+
+#[test]
+fn module_that_writes_an_export_through_its_setter_stays_commonjs() {
+    let input = format!(
+        r#"
+{PARCEL_EXPORT}
+$parcel$export(module.exports, "a", () => a, (v) => a = v);
+let a = 1;
+module.exports.a = 5;
+use(a);
+"#
+    );
+    let output = apply(&input);
+    assert!(output.contains("set: (v)=>a = v"), "{output}");
+    assert!(output.contains("module.exports.a = 5"), "{output}");
+    assert!(!output.contains("export "), "{output}");
+}
+
+#[test]
+fn parcel_export_on_a_local_namespace_stays() {
+    let input = format!(
+        r#"
+{PARCEL_EXPORT}
+const ns = {{}};
+$parcel$export(ns, "a", () => a);
+$parcel$export(module.exports, "ns", () => ns);
+const a = 1;
+"#
+    );
+    let output = apply(&input);
+    assert!(
+        output.contains(r#"$parcel$export(ns, "a", ()=>a)"#),
+        "{output}"
+    );
+    assert!(output.contains("export const ns = {}"), "{output}");
+}
+
+#[test]
+fn parcel_export_inlined_as_a_called_function_is_recovered() {
+    // producer parcel library output + webpack@5.114.5 + terser: the name is
+    // written into the body
+    let input = r#"
+!function(e, r, n) { Object.defineProperty(e, "Ring", { get: r, set: n, enumerable: !0, configurable: !0 }); }(module.exports, () => a);
+function a() { return 1; }
+"#;
+    let expected = r#"
+export function Ring() { return 1; }
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn parcel_export_inlined_into_temporaries_is_recovered() {
+    // producer parcel@2.12.0 library output + webpack@5.114.5 + terser@5.51.4
+    let input = r#"
+var t, r, n, o;
+t = module.exports;
+r = "only";
+n = () => u;
+Object.defineProperty(t, r, { get: n, set: o, enumerable: !0, configurable: !0 });
+const u = () => 42;
+"#;
+    let expected = r#"
+export const only = () => 42;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn parcel_export_temporaries_read_elsewhere_stay() {
+    let input = r#"
+var t, r, n, o;
+t = module.exports;
+r = "only";
+n = () => u;
+Object.defineProperty(t, r, { get: n, set: o, enumerable: !0, configurable: !0 });
+const u = () => 42;
+use(r);
+"#;
+    let output = apply(input);
+    assert!(output.contains("Object.defineProperty(t, r"), "{output}");
+}
+
+#[test]
+fn parcel_export_inlined_with_an_undefined_setter_is_recovered() {
+    // producer parcel@2.12.0 library output + webpack@5.114.5 + @swc/core
+    // minify
+    let input = r#"
+Object.defineProperty(module.exports, "only", { get: () => t, set: void 0, enumerable: !0, configurable: !0 });
+let t = () => 42;
+"#;
+    let expected = r#"
+export let only = () => 42;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
 const SWC_INTEROP_REQUIRE_WILDCARD: &str = r#"
 function _getRequireWildcardCache(nodeInterop) {
     if (typeof WeakMap !== "function") return null;

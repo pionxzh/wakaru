@@ -28,15 +28,31 @@
 //!   Object.defineProperty(exports, localName, { enumerable: true, configurable: true, get: () => obj[importedName] });
 //! }
 //! _createNamedExportFrom(_dep, "count", "count");
+//!
+//! // Parcel library build: one helper call per exported name
+//! function $parcel$defineInteropFlag(a) {
+//!   Object.defineProperty(a, "__esModule", { value: true, configurable: true });
+//! }
+//! function $parcel$export(e, n, v, s) {
+//!   Object.defineProperty(e, n, { get: v, set: s, enumerable: true, configurable: true });
+//! }
+//! $parcel$defineInteropFlag(module.exports);
+//! $parcel$export(module.exports, "count", () => count);
+//! $parcel$export(module.exports, "add", () => add, (v) => (add = v)); // CommonJS source
 //! ```
 //!
 //! A minifier inlines the swc helper into the module, as a loop over the
-//! getter object or as a call of the helper's function in place:
+//! getter object or as a call of the helper's function in place. A Parcel
+//! helper with one call is inlined the second way, possibly with the name
+//! written into the body, or as assignments to temporaries:
 //!
 //! ```text
 //! var all = { get count() { return count; } };
 //! for (var name in all) Object.defineProperty(exports, name, { enumerable: !0, get: GETTER });
 //! !function (target, all) { for (var name in all) ... }(exports, { ... });
+//! !function (e, v, s) { Object.defineProperty(e, "count", ...) }(module.exports, () => count);
+//! var e, n, v, s;
+//! e = module.exports, n = "count", v = () => count, Object.defineProperty(e, n, { get: v, set: s, ... });
 //! ```
 //!
 //! Each call becomes the getter definitions it performs, written as
@@ -104,6 +120,18 @@ pub(crate) fn lower_export_getter_helpers(module: &mut Module, unresolved_mark: 
     for (index, item) in module.body.iter().enumerate() {
         if let Some(definitions) = lower_inline_getter_map_call(item, unresolved_mark) {
             lowered.insert(index, definitions);
+            continue;
+        }
+        if let Some(definition) = lower_inline_exports_definer_call(item, unresolved_mark) {
+            lowered.insert(index, vec![definition]);
+            continue;
+        }
+        if let Some(inlined) =
+            lower_exports_definer_temps(&module.body, index, &uses, unresolved_mark)
+        {
+            removed.extend(inlined.assignments);
+            consumed.extend(inlined.temps);
+            lowered.insert(index, vec![inlined.definition]);
             continue;
         }
         if let Some(definitions) = index.checked_sub(1).and_then(|previous| {
@@ -219,8 +247,9 @@ pub(crate) fn esbuild_import_helpers(
 }
 
 /// A top-level statement shaped like a helper call: `f(exports, { ... })`,
-/// `f(binding, "a", "b")`, or `module.exports = f(binding)`. Most modules
-/// have none, and then no binding analysis runs.
+/// `f(binding, "a", "b")`, `f(module.exports)`, `f(module.exports, "a",
+/// getter)`, or `module.exports = f(binding)`. Most modules have none, and
+/// then no binding analysis runs.
 fn is_helper_call_candidate(item: &ModuleItem, unresolved_mark: Mark) -> bool {
     if to_esm_declarator(item, unresolved_mark).is_some() {
         return true;
@@ -231,11 +260,21 @@ fn is_helper_call_candidate(item: &ModuleItem, unresolved_mark: Mark) -> bool {
         _ => return false,
     };
     let ident_callee = |call: &CallExpr| matches!(&call.callee, Callee::Expr(callee) if matches!(strip_parens(callee), Expr::Ident(_)));
-    if discarded_call(&statement.expr).is_some_and(|call| inline_helper_function(call).is_some()) {
+    if discarded_call(&statement.expr).is_some_and(|call| {
+        inline_helper_function(call).is_some()
+            || is_inlined_parcel_definition(call, unresolved_mark)
+    }) {
         return true;
     }
     match strip_parens(&statement.expr) {
         Expr::Call(call) if ident_callee(call) => {
+            if call
+                .args
+                .first()
+                .is_some_and(|target| is_cjs_export_object_expr(&target.expr, unresolved_mark))
+            {
+                return true;
+            }
             if let Some([target, entries]) = plain_args(&call.args) {
                 return matches!(strip_parens(target), Expr::Ident(_))
                     && matches!(strip_parens(entries), Expr::Object(_));
@@ -272,8 +311,39 @@ enum GetterMap {
     Accessors,
 }
 
+/// A helper that defines one property on the object it receives: Parcel
+/// `$parcel$export(target, name, getter, setter)` or
+/// `$parcel$defineInteropFlag(target)`. Each slot is the index of the
+/// parameter that supplies it.
+struct ExportsDefiner {
+    params: usize,
+    target: usize,
+    property: DefinedProperty<DefinedName, usize>,
+}
+
+enum DefinedName {
+    Param(usize),
+    /// Written into the body by a minifier.
+    Literal(Atom),
+}
+
+/// What a Parcel helper defines on its target.
+enum DefinedProperty<N, V> {
+    /// `{ get, set, enumerable: true, configurable: true }`; no setter when
+    /// the helper passes `undefined`.
+    Accessor {
+        name: N,
+        getter: V,
+        setter: Option<V>,
+    },
+    /// `"__esModule"` as `{ value: true, configurable: true }`.
+    EsModuleMarker,
+}
+
 struct GetterHelpers {
     unresolved_mark: Mark,
+    /// Parcel's helpers that define one property on their first argument.
+    exports_definers: HashMap<BindingKey, ExportsDefiner>,
     /// `(target, all)` helpers that define one getter on `target` per entry
     /// of `all` (swc `_export`, esbuild `__export`).
     getter_maps: HashMap<BindingKey, GetterMap>,
@@ -297,6 +367,7 @@ impl GetterHelpers {
     fn collect(module: &Module, uses: &BindingUseIndex, unresolved_mark: Mark) -> Self {
         let mut helpers = Self {
             unresolved_mark,
+            exports_definers: HashMap::default(),
             getter_maps: HashMap::default(),
             to_common_js: HashSet::default(),
             named_export_from: HashSet::default(),
@@ -359,6 +430,9 @@ impl GetterHelpers {
             if is_named_export_from_helper(function, unresolved_mark) {
                 helpers.named_export_from.insert(key.clone());
             }
+            if let Some(definer) = exports_definer_helper(function, unresolved_mark) {
+                helpers.exports_definers.insert(key.clone(), definer);
+            }
             if let Some(has_own) =
                 copy_props_helper(function, &has_own_aliases, &object_aliases, unresolved_mark)
             {
@@ -390,7 +464,10 @@ impl GetterHelpers {
     }
 
     fn is_empty(&self) -> bool {
-        self.getter_maps.is_empty() && self.named_export_from.is_empty() && self.to_esm.is_empty()
+        self.getter_maps.is_empty()
+            && self.named_export_from.is_empty()
+            && self.exports_definers.is_empty()
+            && self.to_esm.is_empty()
     }
 
     /// `var ns = __toESM(require("x"));` becomes `import * as ns from "x"`,
@@ -424,8 +501,9 @@ impl GetterHelpers {
         Some((callee, ModuleItem::ModuleDecl(ModuleDecl::Import(import))))
     }
 
-    /// `_export(exports, { ... })` or `_createNamedExportFrom(dep, "a", "b")`
-    /// as a top-level statement: the helper and the definitions it performs.
+    /// `_export(exports, { ... })`, `_createNamedExportFrom(dep, "a", "b")`, or
+    /// `$parcel$export(module.exports, "a", getter)` as a top-level statement:
+    /// the helper and the definitions it performs.
     fn lower_exports_call(
         &self,
         item: &ModuleItem,
@@ -445,6 +523,11 @@ impl GetterHelpers {
         };
         let callee = binding_key(callee);
         let unresolved_mark = self.unresolved_mark;
+        if let Some(definer) = self.exports_definers.get(&callee) {
+            let definition =
+                lower_exports_definer_call(statement.span, call, definer, unresolved_mark)?;
+            return Some((callee, vec![definition]));
+        }
         if let Some(map) = self.getter_maps.get(&callee) {
             let [target, entries] = plain_args(&call.args)?;
             if !matches!(strip_parens(target), Expr::Ident(id)
@@ -1200,6 +1283,404 @@ fn is_named_export_from_helper(function: &HelperFunction, unresolved_mark: Mark)
                 .returned_expr()
                 .is_some_and(|returned| is_computed_lookup(returned, object, imported))
         })
+}
+
+/// The arguments of `Object.defineProperty(target, name, descriptor)`, read
+/// as the definition of a Parcel helper: the target and what it defines.
+fn parcel_definition(
+    call: &CallExpr,
+    unresolved_mark: Mark,
+) -> Option<(&Expr, DefinedProperty<&Expr, &Expr>)> {
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    if !is_unresolved_member_expr(callee, "Object", "defineProperty", unresolved_mark) {
+        return None;
+    }
+    let [target, name, descriptor] = plain_args(&call.args)?;
+    let entries = descriptor_entries(descriptor)?;
+    let is_true = |key: &str| {
+        entries
+            .get(key)
+            .is_some_and(|value| is_bool_lit(value, true))
+    };
+    if !is_true("configurable") {
+        return None;
+    }
+    if is_esmodule_name_arg(name) {
+        return (entries.len() == 2 && is_true("value"))
+            .then_some((target, DefinedProperty::EsModuleMarker));
+    }
+    if entries.len() != 4 || !is_true("enumerable") {
+        return None;
+    }
+    let setter = *entries.get("set")?;
+    Some((
+        target,
+        DefinedProperty::Accessor {
+            name,
+            getter: entries.get("get")?,
+            setter: (!is_void_or_undefined(setter, unresolved_mark)).then_some(setter),
+        },
+    ))
+}
+
+/// Parcel's `function (e, n, v, s) { Object.defineProperty(e, n, { get: v,
+/// set: s, enumerable: true, configurable: true }); }` or `function (a) {
+/// Object.defineProperty(a, "__esModule", { value: true, configurable: true
+/// }); }`. Every parameter must be used, so no argument is dropped.
+fn exports_definer_helper(
+    function: &HelperFunction,
+    unresolved_mark: Mark,
+) -> Option<ExportsDefiner> {
+    let params = function.params()?;
+    let [stmt] = function.stmts()? else {
+        return None;
+    };
+    let (target, property) = parcel_definition(call_stmt(stmt)?, unresolved_mark)?;
+    let mut unused: Vec<bool> = vec![true; params.len()];
+    let mut slot = |expr: &Expr| {
+        let index = params
+            .iter()
+            .rposition(|param| is_ident_expr(expr, param))?;
+        std::mem::take(&mut unused[index]).then_some(index)
+    };
+    let target = slot(target)?;
+    let property = match property {
+        DefinedProperty::EsModuleMarker => DefinedProperty::EsModuleMarker,
+        DefinedProperty::Accessor {
+            name,
+            getter,
+            setter,
+        } => DefinedProperty::Accessor {
+            name: match string_value(name) {
+                Some(name) => DefinedName::Literal(name),
+                None => DefinedName::Param(slot(name)?),
+            },
+            getter: slot(getter)?,
+            setter: match setter {
+                Some(setter) => Some(slot(setter)?),
+                None => None,
+            },
+        },
+    };
+    (!unused.contains(&true)).then_some(ExportsDefiner {
+        params: params.len(),
+        target,
+        property,
+    })
+}
+
+/// The definition a Parcel helper performs when `call` passes it the
+/// module's own export object.
+fn lower_exports_definer_call(
+    span: Span,
+    call: &CallExpr,
+    definer: &ExportsDefiner,
+    unresolved_mark: Mark,
+) -> Option<ModuleItem> {
+    if call.args.len() > definer.params || call.args.iter().any(|arg| arg.spread.is_some()) {
+        return None;
+    }
+    let arg = |index: usize| call.args.get(index).map(|arg| arg.expr.as_ref());
+    let property = match &definer.property {
+        DefinedProperty::EsModuleMarker => DefinedProperty::EsModuleMarker,
+        DefinedProperty::Accessor {
+            name,
+            getter,
+            setter,
+        } => DefinedProperty::Accessor {
+            name: match name {
+                DefinedName::Literal(name) => name.clone(),
+                DefinedName::Param(index) => string_value(arg(*index)?)?,
+            },
+            getter: arg(*getter)?,
+            setter: setter.and_then(arg),
+        },
+    };
+    exports_definition(span, arg(definer.target)?, property, unresolved_mark)
+}
+
+/// The definition as an `Object.defineProperty` statement, when it is on the
+/// module's own export object and its getter and setter are functions
+/// written in place. It keeps the object as written, `exports` or
+/// `module.exports`: the two differ once the module replaces
+/// `module.exports`. It keeps the setter too, for a module that stays
+/// CommonJS.
+fn exports_definition(
+    span: Span,
+    target: &Expr,
+    property: DefinedProperty<Atom, &Expr>,
+    unresolved_mark: Mark,
+) -> Option<ModuleItem> {
+    if !is_cjs_export_object_expr(target, unresolved_mark) {
+        return None;
+    }
+    let is_function = |expr: &Expr| matches!(strip_parens(expr), Expr::Fn(_) | Expr::Arrow(_));
+    let (name, props) = match property {
+        DefinedProperty::EsModuleMarker => (
+            Atom::from("__esModule"),
+            vec![key_value("value", bool_lit(true))],
+        ),
+        DefinedProperty::Accessor {
+            name,
+            getter,
+            setter,
+        } => {
+            if is_prototype_mutating_member_name(name.as_ref())
+                || !is_function(getter)
+                || !setter.is_none_or(is_function)
+            {
+                return None;
+            }
+            let mut props = vec![
+                key_value("enumerable", bool_lit(true)),
+                key_value("configurable", bool_lit(true)),
+                key_value("get", strip_parens(getter).clone()),
+            ];
+            if let Some(setter) = setter {
+                props.push(key_value("set", strip_parens(setter).clone()));
+            }
+            (name, props)
+        }
+    };
+    Some(object_define_property(
+        span,
+        vec![
+            Box::new(strip_parens(target).clone()),
+            Box::new(Expr::Lit(Lit::Str(make_str(name.as_ref())))),
+            Box::new(Expr::Object(ObjectLit {
+                span: DUMMY_SP,
+                props,
+            })),
+        ],
+        unresolved_mark,
+    ))
+}
+
+/// A Parcel helper called in place on the module's export object, as a
+/// minifier inlines a helper with one call: the definition it performs.
+fn lower_inline_exports_definer_call(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+) -> Option<ModuleItem> {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return None;
+    };
+    let call = discarded_call(&statement.expr)?;
+    let definer = exports_definer_helper(&inline_helper_function(call)?, unresolved_mark)?;
+    lower_exports_definer_call(statement.span, call, &definer, unresolved_mark)
+}
+
+/// Whether a top-level statement marks the module's export object
+/// `__esModule` through Parcel's `$parcel$defineInteropFlag(module.exports)`,
+/// in any form [`lower_export_getter_helpers`] lowers. Reads the module as
+/// the bundler wrote it, with minified statements still joined in sequences.
+pub(crate) fn marks_es_module_through_helper(module: &Module, unresolved_mark: Mark) -> bool {
+    let is_exports = |expr: &Expr| is_cjs_export_object_expr(expr, unresolved_mark);
+    let is_marker = |function: &HelperFunction| {
+        exports_definer_helper(function, unresolved_mark)
+            .is_some_and(|definer| matches!(definer.property, DefinedProperty::EsModuleMarker))
+    };
+    let mut previous: Option<&Expr> = None;
+    for item in &module.body {
+        let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+            previous = None;
+            continue;
+        };
+        let exprs = match strip_parens(&statement.expr) {
+            Expr::Seq(seq) => seq.exprs.iter().map(|expr| expr.as_ref()).collect(),
+            expr => vec![expr],
+        };
+        for expr in exprs {
+            let before = previous.replace(expr);
+            let Some(call) = discarded_call(expr) else {
+                continue;
+            };
+            // `t = module.exports, Object.defineProperty(t, "__esModule", …)`
+            if let Some((Expr::Ident(target), DefinedProperty::EsModuleMarker)) =
+                parcel_definition(call, unresolved_mark)
+            {
+                if before
+                    .and_then(ident_assignment_expr)
+                    .is_some_and(|(temp, value)| same_ident(temp, target) && is_exports(value))
+                {
+                    return true;
+                }
+            }
+            if !matches!(plain_args(&call.args), Some([target]) if is_exports(target)) {
+                continue;
+            }
+            if let Some(function) = inline_helper_function(call) {
+                if is_marker(&function) {
+                    return true;
+                }
+            }
+            let Callee::Expr(callee) = &call.callee else {
+                continue;
+            };
+            let Expr::Ident(callee) = strip_parens(callee) else {
+                continue;
+            };
+            let declares_marker = module.body.iter().any(|item| {
+                matches!(item, ModuleItem::Stmt(Stmt::Decl(Decl::Fn(helper)))
+                    if same_ident(&helper.ident, callee)
+                        && is_marker(&HelperFunction::Function(&helper.function)))
+            });
+            let key = binding_key(callee);
+            if declares_marker {
+                let uses = BindingUseIndex::collect(module);
+                if uses.has_single_declaration(&key) && !uses.has_direct_write(&key) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The body of a Parcel helper that a minifier inlined as a statement:
+/// `Object.defineProperty(t, …)` on a temporary, or a definition on the
+/// export object that still passes an undefined setter.
+fn is_inlined_parcel_definition(call: &CallExpr, unresolved_mark: Mark) -> bool {
+    parcel_definition(call, unresolved_mark).is_some_and(|(target, property)| {
+        if is_cjs_export_object_expr(target, unresolved_mark) {
+            matches!(property, DefinedProperty::Accessor { setter: None, .. })
+        } else {
+            matches!(strip_parens(target), Expr::Ident(_))
+        }
+    })
+}
+
+/// A Parcel helper's body with its parameters turned into temporaries.
+struct InlinedDefinerTemps {
+    definition: ModuleItem,
+    /// The statements that assign the temporaries.
+    assignments: Vec<usize>,
+    temps: Vec<BindingKey>,
+}
+
+/// The inlined helper whose `Object.defineProperty` statement is at `index`:
+///
+/// ```text
+/// var e, n, v, s;
+/// e = module.exports;
+/// n = "count";
+/// v = () => count;
+/// Object.defineProperty(e, n, { get: v, set: s, enumerable: true, configurable: true });
+/// ```
+///
+/// Each temporary is written once, by a statement right before the
+/// definition, and read only by it. A setter that is never written is
+/// `undefined`. swc's minifier writes the arguments in place instead:
+/// `Object.defineProperty(module.exports, "count", { get: () => count, set:
+/// void 0, … })`.
+fn lower_exports_definer_temps(
+    body: &[ModuleItem],
+    index: usize,
+    uses: &BindingUseIndex,
+    unresolved_mark: Mark,
+) -> Option<InlinedDefinerTemps> {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = &body[index] else {
+        return None;
+    };
+    let Expr::Call(call) = strip_parens(&statement.expr) else {
+        return None;
+    };
+    if !is_inlined_parcel_definition(call, unresolved_mark) {
+        return None;
+    }
+    let (target, property) = parcel_definition(call, unresolved_mark)?;
+    let assignable = uses.assignable_uninitialized_bindings();
+    let is_temp = |ident: &Ident, use_count: usize| {
+        let key = binding_key(ident);
+        assignable.contains(&key)
+            && uses.has_single_declaration(&key)
+            && uses.use_count(&key) == use_count
+    };
+    let mut values: HashMap<BindingKey, (usize, &Expr)> = HashMap::default();
+    for (position, item) in body[..index].iter().enumerate().rev() {
+        let Some((temp, value)) = ident_assignment(item) else {
+            break;
+        };
+        if !is_temp(temp, 2) {
+            break;
+        }
+        values.insert(binding_key(temp), (position, value));
+    }
+
+    let mut assignments = Vec::new();
+    let mut temps = Vec::new();
+    let mut resolve = |expr: &'_ Expr| -> Option<Expr> {
+        let temp = match strip_parens(expr) {
+            Expr::Ident(temp) if !is_cjs_export_object_expr(expr, unresolved_mark) => temp,
+            _ => return Some(expr.clone()),
+        };
+        let key = binding_key(temp);
+        let (position, value) = values.get(&key)?;
+        assignments.push(*position);
+        temps.push(key);
+        Some((*value).clone())
+    };
+    let target = resolve(target)?;
+    let (name, getter, setter) = match property {
+        DefinedProperty::EsModuleMarker => (None, None, None),
+        DefinedProperty::Accessor {
+            name,
+            getter,
+            setter,
+        } => {
+            let name = string_value(&resolve(name)?)?;
+            let getter = resolve(getter)?;
+            let setter = match setter.map(strip_parens) {
+                Some(Expr::Ident(unwritten)) if is_temp(unwritten, 1) => {
+                    temps.push(binding_key(unwritten));
+                    None
+                }
+                Some(setter) => Some(resolve(setter)?),
+                None => None,
+            };
+            (Some(name), Some(getter), setter)
+        }
+    };
+    // Nothing else runs between the first temporary and the definition.
+    let first = assignments.iter().copied().min().unwrap_or(index);
+    if assignments.len() != index - first {
+        return None;
+    }
+    let property = match (name, &getter) {
+        (Some(name), Some(getter)) => DefinedProperty::Accessor {
+            name,
+            getter,
+            setter: setter.as_ref(),
+        },
+        _ => DefinedProperty::EsModuleMarker,
+    };
+    let definition = exports_definition(statement.span, &target, property, unresolved_mark)?;
+    Some(InlinedDefinerTemps {
+        definition,
+        assignments,
+        temps,
+    })
+}
+
+/// A statement `x = value;`.
+fn ident_assignment(item: &ModuleItem) -> Option<(&Ident, &Expr)> {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return None;
+    };
+    ident_assignment_expr(&statement.expr)
+}
+
+/// `x = value`.
+fn ident_assignment_expr(expr: &Expr) -> Option<(&Ident, &Expr)> {
+    let Expr::Assign(assign) = strip_parens(expr) else {
+        return None;
+    };
+    let AssignTarget::Simple(SimpleAssignTarget::Ident(target)) = &assign.left else {
+        return None;
+    };
+    (assign.op == AssignOp::Assign).then_some((&target.id, assign.right.as_ref()))
 }
 
 /// esbuild's `__copyProps`:

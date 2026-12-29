@@ -62,7 +62,8 @@ mod whole_value_members;
 use export_getters::has_webpack_export_definitions;
 pub(crate) use export_getters::{
     esbuild_import_helpers, esbuild_to_esm_helpers, lower_export_getter_helpers,
-    lower_webpack_export_definitions, lowers_to_commonjs_namespace, EsbuildImportHelpers,
+    lower_webpack_export_definitions, lowers_to_commonjs_namespace, marks_es_module_through_helper,
+    EsbuildImportHelpers,
 };
 use export_star::{remove_getter_guards, rewrite_commonjs_export_stars};
 pub(crate) use harmony_requires::is_webpack_harmony_module;
@@ -7546,6 +7547,10 @@ fn extract_define_property_getter_member(expr: &Expr) -> Option<(Ident, Atom)> {
     Some((base.clone(), is_ident_prop(&member.prop)?))
 }
 
+/// The value the getter of an export descriptor returns. A setter is allowed
+/// when it writes the binding the getter returns (Parcel's
+/// `set: (v) => (add = v)`): only code outside the module calls it
+/// (`exports_object_closed_to_consumers`), and the binding stays live.
 fn extract_define_property_getter_expr(expr: &Expr) -> Option<Box<Expr>> {
     let Expr::Object(object) = strip_parens(expr) else {
         return None;
@@ -7554,6 +7559,7 @@ fn extract_define_property_getter_expr(expr: &Expr) -> Option<Box<Expr>> {
     let mut has_enumerable = false;
     let mut has_configurable = false;
     let mut getter_expr = None;
+    let mut setter_target = None;
 
     for prop in &object.props {
         let PropOrSpread::Prop(prop) = prop else {
@@ -7584,6 +7590,9 @@ fn extract_define_property_getter_expr(expr: &Expr) -> Option<Box<Expr>> {
                     }
                     has_configurable = true;
                 }
+                Some("set") if setter_target.is_none() => {
+                    setter_target = Some(extract_setter_target(&entry.value)?);
+                }
                 _ => return None,
             },
             Prop::Method(method) => {
@@ -7606,7 +7615,71 @@ fn extract_define_property_getter_expr(expr: &Expr) -> Option<Box<Expr>> {
         }
     }
 
+    if let Some(target) = &setter_target {
+        if !matches!(getter_expr.as_deref().map(strip_parens), Some(Expr::Ident(binding))
+            if same_ident(binding, target))
+        {
+            return None;
+        }
+    }
     has_enumerable_true.then_some(getter_expr).flatten()
+}
+
+/// Whether a property descriptor literal has a `set` entry.
+fn descriptor_has_setter(expr: &Expr) -> bool {
+    matches!(strip_parens(expr), Expr::Object(object) if object.props.iter().any(|prop| {
+        matches!(prop, PropOrSpread::Prop(prop) if matches!(prop.as_ref(), Prop::KeyValue(entry)
+            if prop_name_as_atom(&entry.key).as_deref() == Some("set")))
+    }))
+}
+
+/// The binding a setter function assigns its argument to, when it does
+/// nothing else: `(v) => (add = v)` or `function (v) { add = v; }`.
+fn extract_setter_target(expr: &Expr) -> Option<Ident> {
+    let (param, body) = match strip_parens(expr) {
+        Expr::Arrow(arrow) if !arrow.is_async && !arrow.is_generator => {
+            let [Pat::Ident(param)] = arrow.params.as_slice() else {
+                return None;
+            };
+            let body = match arrow.body.as_ref() {
+                ArrowFunctionBody::Expr(expr) => expr.as_ref(),
+                ArrowFunctionBody::FunctionBody(body) => single_effect(&body.stmts)?,
+            };
+            (&param.id, body)
+        }
+        Expr::Fn(fn_expr) if !fn_expr.function.is_async && !fn_expr.function.is_generator => {
+            let function = &fn_expr.function;
+            let [param] = function.params.as_slice() else {
+                return None;
+            };
+            let Pat::Ident(param) = &param.pat else {
+                return None;
+            };
+            (&param.id, single_effect(&function.body.as_ref()?.stmts)?)
+        }
+        _ => return None,
+    };
+    let Expr::Assign(assign) = strip_parens(body) else {
+        return None;
+    };
+    let AssignTarget::Simple(SimpleAssignTarget::Ident(target)) = &assign.left else {
+        return None;
+    };
+    (assign.op == AssignOp::Assign
+        && !same_ident(&target.id, param)
+        && matches!(strip_parens(&assign.right), Expr::Ident(value) if same_ident(value, param)))
+    .then(|| target.id.clone())
+}
+
+/// The expression of a body that is one expression or `return` statement.
+fn single_effect(stmts: &[Stmt]) -> Option<&Expr> {
+    match stmts {
+        [Stmt::Expr(ExprStmt { expr, .. })]
+        | [Stmt::Return(ReturnStmt {
+            arg: Some(expr), ..
+        })] => Some(expr),
+        _ => None,
+    }
 }
 
 fn is_undefined_ident(id: &Ident, unresolved_mark: Mark) -> bool {
