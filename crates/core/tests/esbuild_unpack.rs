@@ -8525,3 +8525,185 @@ export { ns_a, ns_b };
         assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
     }
 }
+
+/// The runtime helpers of rolldown@1.0.0-beta.9.
+const ROLLDOWN_HELPERS: &str = r#"
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all$1) => {
+	for (var name in all$1) __defProp(target, name, {
+		get: all$1[name],
+		enumerable: true
+	});
+};
+var __copyProps = (to, from, except, desc) => {
+	if (from && typeof from === "object" || typeof from === "function") for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) {
+		key = keys[i];
+		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
+			get: ((k) => from[k]).bind(null, key),
+			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
+		});
+	}
+	return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", {
+	value: mod,
+	enumerable: true
+}) : target, mod));
+"#;
+
+/// Two modules re-exported as namespaces, as rolldown@1.0.0-beta.9 writes
+/// them: `Box` reads both of its packages while the module loads or later,
+/// and `label` reads its package only when called.
+const ROLLDOWN_NAMESPACE_MODULES: &str = r#"
+var shapes_exports = {};
+__export(shapes_exports, {
+	Box: () => Box,
+	Dot: () => Dot
+});
+const Box = (0, dep_memo.memo)((p) => dep_view.default.createElement("div", p));
+const Dot = () => dep_view.default.createElement("i");
+
+var text_exports = {};
+__export(text_exports, {
+	label: () => label,
+	title: () => title
+});
+function label(a) {
+	return (0, dep_alpha.join)(a, "-");
+}
+function title(a) {
+	return label(a).toUpperCase();
+}
+
+const all = (s) => s.split(";").map((k) => shapes_exports[k] || text_exports[k]);
+exports.all = all;
+Object.defineProperty(exports, 'shapes', {
+  enumerable: true,
+  get: function () {
+    return shapes_exports;
+  }
+});
+Object.defineProperty(exports, 'text', {
+  enumerable: true,
+  get: function () {
+    return text_exports;
+  }
+});
+"#;
+
+fn assert_namespace_modules_import_their_packages(bundle: &str) {
+    let raw_pairs = expect_unpack_raw(bundle);
+    let raw_shapes = module_code(&raw_pairs, "shapes_exports.js");
+    assert!(
+        !raw_shapes.contains("dep-alpha"),
+        "a module requires only what it reads:\n{raw_shapes}"
+    );
+    let raw_entry = entry_code(&raw_pairs);
+    for leftover in ["require(", "__toESM"] {
+        assert!(
+            !raw_entry.contains(leftover),
+            "nothing in the entry reads {leftover}:\n{raw_entry}"
+        );
+    }
+
+    let pairs = expect_unpack(bundle, "bundle.js");
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+    let shapes = module_code(&pairs, "shapes_exports.js");
+    assert!(
+        shapes.starts_with(
+            "import * as dep_view from \"dep-view\";\nimport * as dep_memo from \"dep-memo\";\n"
+        ),
+        "{shapes}"
+    );
+    let text = module_code(&pairs, "text_exports.js");
+    assert!(
+        text.starts_with("import * as dep_alpha from \"dep-alpha\";\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn cjs_namespace_modules_import_their_external_packages() {
+    // producer rolldown@1.0.0-beta.9 `format: "cjs"`
+    assert_namespace_modules_import_their_packages(&format!(
+        r#"{ROLLDOWN_HELPERS}
+const dep_view = __toESM(require("dep-view"));
+const dep_memo = __toESM(require("dep-memo"));
+const dep_alpha = __toESM(require("dep-alpha"));
+{ROLLDOWN_NAMESPACE_MODULES}"#
+    ));
+}
+
+#[test]
+fn umd_namespace_modules_import_their_external_packages() {
+    // producer rolldown@1.0.0-beta.9 `format: "umd"`
+    assert_namespace_modules_import_their_packages(&format!(
+        r#"(function(global, factory) {{
+  typeof exports === 'object' && typeof module !== 'undefined' ?  factory(exports, require('dep-view'), require('dep-memo'), require('dep-alpha')) :
+  typeof define === 'function' && define.amd ? define(['exports', 'dep-view', 'dep-memo', 'dep-alpha'], factory) :
+  (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory((global.lib = {{}}), global.V,global.M,global.A));
+}})(this, function(exports, dep_view, dep_memo, dep_alpha) {{
+{ROLLDOWN_HELPERS}
+dep_view = __toESM(dep_view);
+dep_memo = __toESM(dep_memo);
+dep_alpha = __toESM(dep_alpha);
+{ROLLDOWN_NAMESPACE_MODULES}
+}});"#
+    ));
+}
+
+#[test]
+fn external_package_the_entry_reads_stays_there_too() {
+    let pairs = expect_unpack_raw(&format!(
+        r#"{ROLLDOWN_HELPERS}
+const dep_view = __toESM(require("dep-view"));
+const dep_memo = __toESM(require("dep-memo"));
+const dep_alpha = __toESM(require("dep-alpha"));
+{ROLLDOWN_NAMESPACE_MODULES}
+exports.joined = dep_alpha.join("a", "b");"#
+    ));
+    let entry = entry_code(&pairs);
+    assert!(
+        entry.contains(r#"dep_alpha = __toESM(require("dep-alpha"))"#),
+        "{entry}"
+    );
+    assert!(!entry.contains("dep-view"), "{entry}");
+    assert!(
+        module_code(&pairs, "text_exports.js").contains(r#"require("dep-alpha")"#),
+        "{pairs:#?}"
+    );
+}
+
+#[test]
+fn external_binding_with_another_write_or_a_path_is_not_copied() {
+    // A second write means that the modules share the binding's state. A
+    // relative path is relative to the bundle, not to the emitted module.
+    for external in [
+        r#"let dep_memo = require("dep-memo"); dep_memo = wrap(dep_memo);"#,
+        r#"let dep_memo = require("dep-memo"); exports.reset = () => { dep_memo = null; };"#,
+        r#"const dep_memo = require("./dep-memo.js");"#,
+    ] {
+        let pairs = expect_unpack_raw(&format!(
+            r#"{ROLLDOWN_HELPERS}
+const dep_view = __toESM(require("dep-view"));
+{external}
+const dep_alpha = __toESM(require("dep-alpha"));
+{ROLLDOWN_NAMESPACE_MODULES}"#
+        ));
+        let shapes = module_code(&pairs, "shapes_exports.js");
+        assert!(
+            shapes.contains(r#"require("dep-view")"#) && !shapes.contains("dep-memo"),
+            "{external}\n{shapes}"
+        );
+        let entry = entry_code(&pairs);
+        assert!(
+            entry.contains("dep-memo") && !entry.contains("dep-view"),
+            "{external}\n{entry}"
+        );
+    }
+}

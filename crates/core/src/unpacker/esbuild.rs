@@ -6,6 +6,7 @@ use swc_core::ecma::ast::{Module, ModuleItem, Stmt};
 use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::{VisitMutWith, VisitWith};
 
+use crate::rules::esbuild_import_helpers;
 use crate::unpacker::{
     module_item_declared_binding_ids, BindingId, BundleFormat, SourcePositions, UnpackResult,
     UnpackedModule,
@@ -16,6 +17,7 @@ mod commonjs_groups;
 mod dynamic_require;
 mod eager_commonjs;
 mod emit;
+mod external_requires;
 mod factories;
 mod glob_import;
 pub(crate) mod imported_helpers;
@@ -43,6 +45,7 @@ use emit::{
     emit_merged_module_plan, emit_standalone_group, group_standalone_factories,
     redirect_stub_modules,
 };
+use external_requires::has_external_requires;
 use factories::{
     collect_commonjs_helper_syms, collect_error_keeping_helper_syms, collect_factories,
     collect_factories_owned, collect_factory_analysis_bindings, collect_factory_body_bindings,
@@ -575,6 +578,12 @@ fn detect_from_prepared_factories(
     // Read before the analysis AST goes: as for an eager CommonJS module, a
     // standalone group written as CommonJS ran in the bundle's strict mode.
     let bundle_strict = crate::unpacker::module_runs_strict(&analysis_module.body);
+    let to_esm_helpers =
+        if has_scope_hoisted && has_external_requires(&analysis_module.body, unresolved_mark) {
+            esbuild_import_helpers(&analysis_module, unresolved_mark).to_esm
+        } else {
+            HashSet::default()
+        };
     drop(analysis_module);
     if !eager_calls.is_empty() {
         rewrite_eager_calls(&mut entry_items, &eager_calls, None);
@@ -633,6 +642,8 @@ fn detect_from_prepared_factories(
                 factory_importable_bindings: &factory_importable_bindings,
                 drop_unowned_helper_sibling_indices: &drop_unowned_helper_sibling_indices,
                 lazy_modules: &lazy_modules,
+                to_esm_helpers: &to_esm_helpers,
+                unresolved_mark,
                 positions,
             },
         )

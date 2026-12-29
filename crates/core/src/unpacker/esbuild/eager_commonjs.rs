@@ -529,6 +529,32 @@ pub(super) fn drop_unused_to_esm_helpers(
     removed_items
 }
 
+/// `require("lib")`: the global `require` called directly with one string
+/// literal that is not a relative or absolute path, so the `require` of any
+/// emitted module resolves it as the host's did.
+pub(super) fn is_package_require(call: &CallExpr, unresolved_mark: Mark) -> bool {
+    let Some(callee) = ident_callee(call) else {
+        return false;
+    };
+    if callee.sym != "require" || callee.ctxt.outer() != unresolved_mark {
+        return false;
+    }
+    let [ExprOrSpread { spread: None, expr }] = call.args.as_slice() else {
+        return false;
+    };
+    let Expr::Lit(Lit::Str(specifier)) = &**expr else {
+        return false;
+    };
+    let Some(specifier) = specifier.value.as_str() else {
+        return false;
+    };
+    !(specifier == "."
+        || specifier == ".."
+        || specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || specifier.starts_with('/'))
+}
+
 /// Where a factory is called from.
 enum Caller {
     /// The body of a CommonJS factory, at any depth.
@@ -1290,7 +1316,7 @@ impl Visit for BodyNames<'_> {
     }
 
     fn visit_call_expr(&mut self, call: &CallExpr) {
-        if self.is_package_require(call) {
+        if is_package_require(call, self.unresolved_mark) {
             return;
         }
         call.visit_children_with(self);
@@ -1358,32 +1384,6 @@ impl BodyNames<'_> {
                 other.visit_with(self);
             }
         }
-    }
-
-    /// `require("lib")`: the global `require` called directly with one
-    /// string literal that is not a relative or absolute path, so the
-    /// module's own `require` resolves it as the host's did.
-    fn is_package_require(&self, call: &CallExpr) -> bool {
-        let Some(callee) = ident_callee(call) else {
-            return false;
-        };
-        if callee.sym != "require" || callee.ctxt.outer() != self.unresolved_mark {
-            return false;
-        }
-        let [ExprOrSpread { spread: None, expr }] = call.args.as_slice() else {
-            return false;
-        };
-        let Expr::Lit(Lit::Str(specifier)) = &**expr else {
-            return false;
-        };
-        let Some(specifier) = specifier.value.as_str() else {
-            return false;
-        };
-        !(specifier == "."
-            || specifier == ".."
-            || specifier.starts_with("./")
-            || specifier.starts_with("../")
-            || specifier.starts_with('/'))
     }
 
     fn reject_renamed_shorthand(&mut self, ident: &Ident) {

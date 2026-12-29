@@ -110,6 +110,7 @@ crates/
           glob_import.rs            — `__glob` maps of lazy-only modules collapsed back into `import()` of the template
           lazy_import.rs            — modules reached only through a lowered `import()`: inlined as plain modules, loaders rewritten
           scope.rs                  — scope-hoisted module extraction
+          external_requires.rs      — a CommonJS/UMD bundle's top-level package `require`s, copied into the scope modules that read them
           scope_boundaries.rs       — `__export(ns, {...})` boundary detection
           ownership.rs              — factory ownership planning (groups, writers, demotion, merges)
           commonjs_groups.rs        — standalone groups named `.cjs`/`.cts`: written as CommonJS, or demoted

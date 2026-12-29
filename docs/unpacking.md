@@ -219,7 +219,15 @@ attempted in order — first match wins:
    `require("./x")`, `require(name)`, or `require.resolve`) still becomes a
    plain CommonJS module above: its own `require` resolves a package name
    as the host's did, and always exists, so the call that could throw in
-   the bundle loads the package. Bindings that stay in the synthetic entry (a
+   the bundle loads the package. A scope module that reads a top-level
+   `x = require("pkg")` or `x = __toESM(require("pkg"))` of a CommonJS or
+   UMD bundle gets its own copy of the declaration and of the helpers it
+   calls, as its source had its own import of the package: the module may read
+   `x` while it loads, before the entry that it would import `x` from.
+   The entry drops its declaration when nothing there reads it and a module
+   the entry imports has a copy. A relative path, or a binding with a write
+   other than `x = __toESM(x)`, is not copied
+   (`unpacker/esbuild/external_requires.rs`). Other bindings that stay in the synthetic entry (a
    declaration the last-module boundary search leaves in the remainder, or a
    restored lazy-module namespace object reached through the `import()`
    lowering `then(() => (init_x(), ns_x))`) are exported from `entry.js` and

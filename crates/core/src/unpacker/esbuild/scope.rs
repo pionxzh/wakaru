@@ -2,7 +2,7 @@
 
 use swc_core::atoms::Atom;
 use swc_core::common::sync::Lrc;
-use swc_core::common::{SourceMap, Span, Spanned};
+use swc_core::common::{Mark, SourceMap, Span, Spanned};
 use swc_core::ecma::ast::{
     ArrowExpr, CallExpr, Callee, Decl, ExportDecl, ExportSpecifier, Expr, Function, Ident,
     MemberProp, ModuleDecl, ModuleExportName, ModuleItem, Pat, Stmt,
@@ -28,6 +28,7 @@ use super::bindings::{
     module_item_import_binding_ids, scope_write_atoms_for_item, unresolved_candidate_references,
     ExternalImport, ItemBindingInfo,
 };
+use super::external_requires::{without_externals, ExternalRequires};
 use super::lazy_import::LazyModule;
 use super::scope_boundaries::{
     collect_scope_hoisted_boundaries, detect_export_helper, find_last_module_end,
@@ -53,6 +54,10 @@ struct ScopeModuleMeta {
     namespaces: Vec<ScopeNamespaceExport>,
     body_indices: Vec<usize>,
     owned_support_bindings: HashSet<BindingId>,
+    /// The module's own copies of the bundle's external `require`s and
+    /// their helpers (see `external_requires`), also in
+    /// `declared_bindings`.
+    external_items: Vec<ModuleItem>,
     pub(super) exported_bindings: HashSet<BindingId>,
     exported_atoms: HashSet<Atom>,
     pub(super) declared_bindings: HashSet<BindingId>,
@@ -86,6 +91,9 @@ pub(super) struct ScopeExtractionRefs<'a> {
     pub(super) factory_importable_bindings: &'a HashMap<BindingId, String>,
     pub(super) drop_unowned_helper_sibling_indices: &'a HashSet<usize>,
     pub(super) lazy_modules: &'a [LazyModule],
+    /// The bundle's `__toESM`.
+    pub(super) to_esm_helpers: &'a HashSet<BindingId>,
+    pub(super) unresolved_mark: Mark,
     pub(super) positions: SourcePositions,
 }
 
@@ -451,6 +459,13 @@ pub(super) fn extract_scope_hoisted_modules(
         };
     };
 
+    let external_requires = ExternalRequires::collect(
+        analysis_items,
+        &source_items,
+        &metadata.item_infos,
+        refs.to_esm_helpers,
+        refs.unresolved_mark,
+    );
     let mut partition =
         partition_scope_modules(analysis_items, source_items, seen_lower, &metadata, &refs);
     let mut maps = build_scope_binding_maps(&mut partition.metas, &metadata, &refs);
@@ -464,6 +479,14 @@ pub(super) fn extract_scope_hoisted_modules(
     maps.binding_to_module = scope_binding_to_module(&partition.metas);
     maps.initializer_namespaces =
         initializer_owned_namespaces(&metadata.boundaries, &partition.metas, &maps, &refs);
+    copy_external_requires(
+        analysis_items,
+        &metadata,
+        &external_requires,
+        &mut partition,
+        &maps,
+        &refs,
+    );
     let ie = compute_scope_imports_exports(analysis_items, &metadata, &partition, &maps, &refs);
     let emitted = emit_scope_modules(
         cm,
@@ -727,6 +750,7 @@ fn partition_scope_modules<'b>(
             }],
             body_indices,
             owned_support_bindings: HashSet::default(),
+            external_items: Vec::new(),
             exported_bindings: boundary.exported_bindings.clone(),
             exported_atoms,
             declared_bindings,
@@ -1258,6 +1282,124 @@ fn adopt_scope_support_decls(
     }
 
     owned_support_source_items
+}
+
+/// Gives each module its own copy of the external `require`s it reads, and
+/// drops from the entry those that nothing reads there any more, with their
+/// helpers.
+fn copy_external_requires(
+    analysis_items: &[ModuleItem],
+    metadata: &ScopeMetadata,
+    externals: &ExternalRequires,
+    partition: &mut ScopePartition<'_>,
+    maps: &ScopeBindingMaps,
+    refs: &ScopeExtractionRefs<'_>,
+) {
+    if externals.is_empty() {
+        return;
+    }
+    let ScopePartition {
+        source_slots,
+        metas,
+        consumed,
+        consumed_ns,
+        ..
+    } = partition;
+    // What entry code reads through the namespaces it may restore counts as
+    // read by the entry.
+    let entry_items: Vec<usize> = (0..analysis_items.len())
+        .filter(|index| !consumed.contains(index))
+        .chain(consumed_ns.iter().map(|&(_, call_index, _)| call_index))
+        .collect();
+    let imported_modules: HashSet<usize> = entry_items
+        .iter()
+        .filter(|index| !consumed.contains(index))
+        .flat_map(|&index| &metadata.item_infos[index].references)
+        .filter_map(|binding| maps.binding_to_module.get(binding).copied())
+        .collect();
+
+    // A dropped `require` still has to load its package, so only a copy in a
+    // module that the entry imports replaces it.
+    let mut dropped: HashSet<BindingId> = HashSet::default();
+    for (mi, meta) in metas.iter_mut().enumerate() {
+        let module_start = meta
+            .body_indices
+            .iter()
+            .min()
+            .copied()
+            .unwrap_or(usize::MAX);
+        let copies = externals.copies_for(
+            meta.referenced_bindings
+                .iter()
+                .chain(&meta.exported_bindings)
+                .filter(|binding| {
+                    !maps.binding_to_module.contains_key(*binding)
+                        && !refs.factory_preassigned_bindings.contains_key(*binding)
+                        && !refs.factory_importable_bindings.contains_key(*binding)
+                }),
+            module_start,
+            &meta.declared_bindings,
+        );
+        meta.external_items = copies.items;
+        meta.declared_bindings.extend(copies.declared);
+        if imported_modules.contains(&mi) && meta.public_exports.is_none() {
+            dropped.extend(copies.externals);
+        }
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    dropped.extend(externals.helpers_of(&dropped));
+    // A module without a copy imports the binding from the entry.
+    let imported: HashSet<BindingId> = metas
+        .iter()
+        .flat_map(|meta| {
+            meta.referenced_bindings
+                .iter()
+                .chain(&meta.exported_bindings)
+                .filter(|binding| !meta.declared_bindings.contains(*binding))
+        })
+        .cloned()
+        .collect();
+    dropped.retain(|binding| {
+        !refs.factory_referenced.contains(binding) && !imported.contains(binding)
+    });
+
+    loop {
+        if dropped.is_empty() {
+            return;
+        }
+        let mut read: HashSet<BindingId> = HashSet::default();
+        let own_items: HashSet<usize> = dropped
+            .iter()
+            .flat_map(|binding| externals.own_items(binding))
+            .collect();
+        for &index in &entry_items {
+            if own_items.contains(&index) {
+                if let Some(rest) = without_externals(&analysis_items[index], &dropped) {
+                    read.extend(
+                        item_binding_info_for(&rest, &metadata.top_level_bindings).references,
+                    );
+                }
+            } else {
+                read.extend(metadata.item_infos[index].references.iter().cloned());
+            }
+        }
+        let before = dropped.len();
+        dropped.retain(|binding| !read.contains(binding));
+        if dropped.len() == before {
+            for index in own_items {
+                let Some(item) = source_slots[index].take() else {
+                    continue;
+                };
+                source_slots[index] = without_externals(&item, &dropped);
+                if source_slots[index].is_none() {
+                    consumed.insert(index);
+                }
+            }
+            return;
+        }
+    }
 }
 
 /// Collect bindings read while a module body evaluates: everything outside
@@ -2206,6 +2348,7 @@ fn emit_scope_modules(
         // Body items with export promotion for exported bindings.
         let body_start = module_items.len();
         let mut remaining_exports = exports;
+        module_items.extend(meta.external_items.iter().cloned());
         for item in scope_owned_support_decl_items(
             &meta.owned_support_bindings,
             decl_index_by_binding,
