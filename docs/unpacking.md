@@ -266,7 +266,11 @@ attempted in order — first match wins:
    import. Any other entry writer either relocates as a statement or cancels
    the split: the group demotes back into entry, a CommonJS factory as a
    synthesized cached callable and a lazy ESM initializer as a guarded init
-   function. Compatibility forwarding files are discarded with a demoted
+   function. A factory declared beside other variables in one statement
+   (`var state, init = __esm(...)`) is not part of that statement's entry
+   code, so its body's writes are the factory's and do not count as entry
+   writes. State declared beside a demoted factory is declared in entry
+   again. Compatibility forwarding files are discarded with a demoted
    owner; entry imports of factory-owned bindings are synthesized only after
    final ownership is known, so no link to a cancelled split survives.
    When a scope module or merged factory still references the

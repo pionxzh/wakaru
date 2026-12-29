@@ -8707,3 +8707,54 @@ const dep_alpha = __toESM(require("dep-alpha"));
         );
     }
 }
+
+#[test]
+fn factory_with_a_sibling_the_entry_writes_keeps_its_module() {
+    // producer esbuild@0.28.0 `--bundle --format=esm --minify`: `p` writes
+    // `g`, and only an entry function writes `c`. The entry keeps `var c`
+    // and writes nothing that `p`'s module owns.
+    let bundle = r#"
+var s=Object.defineProperty;var S=Object.getOwnPropertyDescriptor;var h=Object.getOwnPropertyNames;var q=Object.prototype.hasOwnProperty;var n=(o,t)=>()=>(o&&(t=o(o=0)),t);var f=(o,t)=>{for(var r in t)s(o,r,{get:t[r],enumerable:!0})},v=(o,t,r,u)=>{if(t&&typeof t=="object"||typeof t=="function")for(let e of h(t))!q.call(o,e)&&e!==r&&s(o,e,{get:()=>t[e],enumerable:!(u=S(t,e))||u.enumerable});return o};var z=o=>v(s({},"__esModule",{value:!0}),o);function i(o,t){l[o]=t}var l,d=n(()=>{l={};window.table=l});function E(){return window.localStorage.getItem(g)==="true"}function x(){return c===void 0&&(c=E()),c}var g,c,p=n(()=>{d();g="dev_tool";i("toggle",()=>window.localStorage.setItem(g,"true"))});var k,y,m,b=n(()=>{d();({a:k,b:y}=window.settings),m=class{get[y](){return k}};i("feature",m)});var A={};var I=n(()=>{p();b();window.booted=!0});p();var w={};f(w,{one:()=>K,uno:()=>Y});var K=1,Y=()=>1;var a={};f(a,{deux:()=>_,zwei:()=>j});var _=2,j=()=>2;x()&&(window.ns=[w,a]);window.boot=()=>{I()};
+"#;
+    let pairs = expect_unpack_raw(bundle);
+    let mut names = module_names(&pairs);
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["I.js", "a.js", "b.js", "d.js", "entry.js", "p.js", "w.js"]
+    );
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("var c;"), "{entry}");
+    assert!(
+        entry.contains(r#"import { g, p } from "./p.js";"#),
+        "{entry}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+    assert_eq!(
+        validate_output_modules(&expect_unpack(bundle, "bundle.js")),
+        vec![]
+    );
+}
+
+#[test]
+fn demoted_factory_keeps_the_state_declared_beside_it() {
+    // The entry writes `x` together with its own `seen`, so `a` and the
+    // factories that call it return to the entry. `y`, `A` and `r` are
+    // declared beside `b`, and no entry code reads them.
+    let bundle = r#"
+var i=(o,t)=>()=>(o&&(t=o(o=0)),t);var d=(o,t)=>{for(var n in t)Object.defineProperty(o,n,{get:t[n],enumerable:!0})};
+var x,a=i(()=>{x="dev"});var y,A,r,b=i(()=>{a();({a:y,b:A}=window.settings),r=class{get[A](){return y+x}}});var S=i(()=>{a();b();window.booted=!0});
+var f={};d(f,{one:()=>Y,uno:()=>_});var Y=1,_=()=>1;var m={};d(m,{deux:()=>j,zwei:()=>k});var j=2,k=()=>2;
+var seen=0;a();if(window.reset){x=null;seen++}window.ns=[f,m,seen];window.boot=()=>{S()};
+"#;
+    let pairs = expect_unpack_raw(bundle);
+    let entry = entry_code(&pairs);
+    assert!(entry.contains("function b()"), "{entry}");
+    assert_eq!(entry.matches("var y, A, r;").count(), 1, "{entry}");
+    assert_eq!(entry.matches("var x;").count(), 1, "{entry}");
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+    assert_eq!(
+        validate_output_modules(&expect_unpack(bundle, "bundle.js")),
+        vec![]
+    );
+}

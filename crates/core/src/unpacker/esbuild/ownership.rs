@@ -289,6 +289,8 @@ pub(super) struct FactoryOwnership {
     pub(super) relocated_writers: HashMap<String, Vec<TopLevelWriterItem>>,
     /// Declarations a merged scope module adopted; the entry drops its copy.
     pub(super) entry_duplicate_declarations: HashSet<BindingId>,
+    /// What demoted groups declared. The entry declares it again.
+    pub(super) demoted_bindings: HashSet<BindingId>,
     /// Entry bindings whose atom the entry's own export list already uses for
     /// another binding, mapped to the name importers use instead.
     pub(super) entry_link_export_names: HashMap<Atom, Atom>,
@@ -307,6 +309,7 @@ impl FactoryOwnership {
             affected: HashSet::default(),
             relocated_writers: HashMap::default(),
             entry_duplicate_declarations: HashSet::default(),
+            demoted_bindings: HashSet::default(),
             entry_link_export_names: HashMap::default(),
             namespace_getters: HashMap::default(),
         }
@@ -848,9 +851,14 @@ pub(super) fn apply_demotion(
             .into_iter()
             .partition(|factory| demoted.contains(&factory.filename));
     *standalone_factories = kept_factories;
-    ownership
-        .binding_to_filename
-        .retain(|_, filename| !demoted.contains(filename));
+    let demoted_bindings = &mut ownership.demoted_bindings;
+    ownership.binding_to_filename.retain(|binding, filename| {
+        let kept = !demoted.contains(filename);
+        if !kept {
+            demoted_bindings.insert(binding.clone());
+        }
+        kept
+    });
     for filename in demoted {
         ownership.factory_owned_bindings.remove(filename);
         ownership.affected.remove(filename);

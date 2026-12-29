@@ -43,7 +43,7 @@ use eager_commonjs::{
 use emit::{
     emit_commonjs_standalone_group, emit_eager_commonjs_module, emit_entry,
     emit_merged_module_plan, emit_standalone_group, group_standalone_factories,
-    redirect_stub_modules,
+    redirect_stub_modules, restore_demoted_declarations,
 };
 use external_requires::has_external_requires;
 use factories::{
@@ -393,15 +393,33 @@ fn detect_from_prepared_factories(
         external_imports: collect_external_imports(&analysis_module.body, &module.body),
     };
 
+    // A code-splitting chunk can export its runtime helpers to other chunks
+    // (`export { __commonJS as a }`); those declarations stay in the entry so
+    // the export keeps a binding.
+    let exported_helper_syms = locally_exported_atoms(&module.body);
+    let entry_dropped_syms: HashSet<Atom> = helper_factory_syms
+        .iter()
+        .filter(|sym| factory_syms.contains(*sym) || !exported_helper_syms.contains(*sym))
+        .cloned()
+        .collect();
+
     // Inventory every top-level statement that writes a top-level binding, at
     // any depth. A later ownership pass may move a written binding's
     // declaration into a standalone lazy factory; every such writer must
     // follow the same mutable binding — or the split must be cancelled.
+    // A factory in a mixed declaration (`var state, init = __esm(...)`) is
+    // not part of the statement the entry keeps: its writes are the factory's.
     let top_level_writer_items: Vec<TopLevelWriterItem> = analysis_module
         .body
         .iter()
         .enumerate()
         .filter_map(|(source_index, item)| {
+            let filtered = item_has_helper_factory_declarator(item, &entry_dropped_syms)
+                .then(|| filter_helper_factory_declarators(item, &entry_dropped_syms));
+            let item = match &filtered {
+                Some(filtered) => filtered.as_ref()?,
+                None => item,
+            };
             let ModuleItem::Stmt(stmt) = item else {
                 return None;
             };
@@ -544,15 +562,6 @@ fn detect_from_prepared_factories(
     // Phase 4: everything that is not a helper decl or factory decl becomes the entry.
     // Mixed declarations can contain useful sibling helpers, for example
     // `var wrap = ..., __esm = ...`; filter at declarator granularity.
-    // A code-splitting chunk can export its runtime helpers to other chunks
-    // (`export { __commonJS as a }`); those declarations stay in the entry so
-    // the export keeps a binding.
-    let exported_helper_syms = locally_exported_atoms(&module.body);
-    let entry_dropped_syms: HashSet<Atom> = helper_factory_syms
-        .iter()
-        .filter(|sym| factory_syms.contains(*sym) || !exported_helper_syms.contains(*sym))
-        .cloned()
-        .collect();
     let mut drop_unowned_helper_sibling_indices = HashSet::default();
     let mut entry_items = Vec::new();
     let mut analysis_entry_items = Vec::new();
@@ -619,7 +628,7 @@ fn detect_from_prepared_factories(
     // and return binding→module mapping for factory import synthesis.
     let ScopeExtractionResult {
         modules: scope_hoisted_modules,
-        remaining_entry,
+        mut remaining_entry,
         binding_to_filename,
         module_already_imports,
         module_local_atoms,
@@ -808,6 +817,13 @@ fn detect_from_prepared_factories(
         modules.push(emit_eager_commonjs_module(factory, cm.clone(), positions));
     }
     modules.extend(redirect_stub_modules(&ownership.redirects));
+    restore_demoted_declarations(
+        &mut remaining_entry,
+        &module.body,
+        &entry_dropped_syms,
+        &index.decl_indices,
+        &ownership.demoted_bindings,
+    );
     if !remaining_entry.is_empty() || !demoted_factories.is_empty() {
         modules.push(emit_entry(
             remaining_entry,

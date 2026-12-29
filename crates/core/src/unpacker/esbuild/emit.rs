@@ -25,7 +25,7 @@ use super::bindings::{
     module_item_import_binding_ids, unresolved_candidate_references, ExternalImport,
 };
 use super::commonjs_groups::CommonJsGroups;
-use super::factories::CjsFactoryParams;
+use super::factories::{filter_helper_factory_declarators, CjsFactoryParams};
 use super::lazy_import::resolve_lazy_import_placeholders;
 use super::ownership::{
     relocated_entry_bindings, FactoryOwnership, MergedModulePlan, PendingFactory, TopLevelIndex,
@@ -94,11 +94,55 @@ pub(super) fn restore_demoted_factories(
         });
     }
     for (position, item) in restored_items {
-        let index = remaining_entry
-            .iter()
-            .position(|existing| existing.span().lo.0 > position)
-            .unwrap_or(remaining_entry.len());
-        remaining_entry.insert(index, item);
+        insert_at_source_position(remaining_entry, position, item);
+    }
+}
+
+fn insert_at_source_position(items: &mut Vec<ModuleItem>, position: u32, item: ModuleItem) {
+    let index = items
+        .iter()
+        .position(|existing| existing.span().lo.0 > position)
+        .unwrap_or(items.len());
+    items.insert(index, item);
+}
+
+/// Declares the state of demoted groups in the entry again. A declaration of
+/// its own never left the entry, but one that shares a statement with a
+/// factory (`var state, init = __esm(...)`) did when no entry code reads it.
+pub(super) fn restore_demoted_declarations(
+    remaining_entry: &mut Vec<ModuleItem>,
+    source_items: &[ModuleItem],
+    entry_dropped_syms: &HashSet<Atom>,
+    decl_indices: &HashMap<BindingId, usize>,
+    demoted_bindings: &HashSet<BindingId>,
+) {
+    if demoted_bindings.is_empty() {
+        return;
+    }
+    let declared: HashSet<Atom> = remaining_entry
+        .iter()
+        .flat_map(module_item_declared_binding_ids)
+        .map(|(atom, _)| atom)
+        .collect();
+    let mut missing: HashMap<usize, HashSet<Atom>> = HashMap::default();
+    for binding in demoted_bindings {
+        if declared.contains(&binding.0) || entry_dropped_syms.contains(&binding.0) {
+            continue;
+        }
+        if let Some(index) = decl_indices.get(binding) {
+            missing.entry(*index).or_default().insert(binding.0.clone());
+        }
+    }
+    let mut missing: Vec<(usize, HashSet<Atom>)> = missing.into_iter().collect();
+    missing.sort_unstable_by_key(|(index, _)| *index);
+    for (index, atoms) in missing {
+        let Some(item) =
+            filter_helper_factory_declarators(&source_items[index], entry_dropped_syms)
+                .and_then(|item| filter_item_to_owned_bindings(&item, &atoms))
+        else {
+            continue;
+        };
+        insert_at_source_position(remaining_entry, item.span().lo.0, item);
     }
 }
 
