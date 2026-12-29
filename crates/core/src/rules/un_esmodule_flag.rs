@@ -1,3 +1,4 @@
+use crate::rules::expr_utils::string_lit_value;
 use crate::utils::matchers::{global_member, global_method_call, MemberForm};
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
@@ -138,7 +139,7 @@ fn is_value_descriptor(expr: &Expr, expected: impl Fn(&Expr) -> bool) -> bool {
 }
 
 fn is_module_tag_value(expr: &Expr) -> bool {
-    matches!(expr, Expr::Lit(Lit::Str(s)) if &*s.value == "Module")
+    string_lit_value(expr).is_some_and(|value| value == "Module")
 }
 
 /// rollup's `Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })`.

@@ -116,10 +116,25 @@ exports.a = 1;
     assert_eq_normalized(&apply(input), expected);
 }
 
+// rolldown 1.6 with `minify: true` prints strings as template literals.
+#[test]
+fn removes_to_string_tag_markers_written_with_template_literals() {
+    let input = r#"
+Object.defineProperty(exports, Symbol.toStringTag, { value: `Module` });
+Object.defineProperties(exports, { __esModule: { value: true }, [Symbol.toStringTag]: { value: `Module` } });
+exports.a = 1;
+"#;
+    let expected = r#"
+exports.a = 1;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
 #[test]
 fn keeps_to_string_tag_definitions_that_are_not_the_marker() {
     let input = r#"
 Object.defineProperty(exports, Symbol.toStringTag, { value: 'Custom' });
+Object.defineProperty(exports, Symbol.toStringTag, { value: `Mod${ule}` });
 Object.defineProperty(exports, Symbol.toStringTag, { get: tag });
 Object.defineProperties(exports, { __esModule: { value: true }, extra: { value: 1 } });
 Object.defineProperty(other, Symbol.toStringTag, { value: 'Module' });
