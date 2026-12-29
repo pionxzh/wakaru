@@ -1894,12 +1894,15 @@ export function format(value) { return "<" + value + ">"; }
 r.d(t, { G: () => function (e) { return "<" + e + ">"; } });
 ```
 
+For an ES5 target the getter is `function () { return format; }`, and SWC's
+minifier inlines the declaration there.
+
 At `standard` and above, `UnEsm` moves such a function expression into a
 function declaration before the call (`function G(e) { … }`) and makes the
 getter return it, so the module exports one function, as the source did.
 The declaration takes the export name when no identifier in the module is
 spelled that way, and a fresh `_name` otherwise. A named function
-expression's own name, which UglifyJS keeps for a recursive function, is
+expression's own name, which the minifier keeps for a recursive function, is
 renamed to the declaration's name inside the body. The function keeps its
 own `this`, `arguments`, `new.target`, and async or generator kind, which a
 function expression and a declaration bind the same way.
@@ -1914,15 +1917,13 @@ The result follows the source where the bundle differs:
 - The declaration is hoisted, so in an import cycle the export can be called
   before the module body runs, as the source's declaration could.
 
-The rewrite applies only to an arrow getter with no parameters whose body is
-a function expression, in a `require.d(exports, …)` call at the top level of
+The rewrite applies only to a getter with no parameters that does nothing but
+return a function expression, in a `require.d(exports, …)` call at the top level of
 a module that refers to `exports` only as the target of those calls and
 `require.r`, so the getter is the export's only definition. An arrow, a
 class, or any other value stays in the getter. So does a function expression
 whose body assigns its own name: that write does nothing to a function
-expression's name and would rebind a declaration. webpack's ES5 getter
-(`function () { return … }`) is not rewritten: UglifyJS does not inline a
-declaration into it.
+expression's name and would rebind a declaration.
 
 A getter of a function expression left in a webpack module that would
 otherwise become ESM keeps the module CommonJS, with the getters defined on

@@ -14,6 +14,10 @@
 //! r.d(t, { G: () => function (e) { return "<" + e + ">"; } });
 //! ```
 //!
+//! For an ES5 target webpack writes the getter as
+//! `function () { return format; }`, and SWC's minifier inlines the
+//! declaration there the same way.
+//!
 //! [`hoist_inlined_getter_functions`] restores the declaration before the
 //! `require.d` call and makes the getter return it, so the getter recovery
 //! exports it like any other getter of a local binding. Each access of the
@@ -29,7 +33,7 @@ use super::export_storage::identifier_base;
 use super::*;
 use crate::utils::matchers::global_member_of;
 
-/// Move each function expression returned by an arrow getter of a top-level
+/// Move each function expression returned by a getter of a top-level
 /// `require.d(exports, …)` call into a function declaration before the call,
 /// and make the getter return the declared binding. Returns whether any
 /// getter changed.
@@ -237,20 +241,48 @@ fn getter_slots_mut(call: &mut CallExpr) -> Vec<(Atom, &mut Box<Expr>)> {
     slots
 }
 
-/// The function expression an arrow getter `() => function … {}` returns.
-/// An async or generator arrow returns something else.
+/// The function expression a getter `() => function … {}` or
+/// `function () { return function … {}; }` returns.
 fn inlined_function(getter: &Expr) -> Option<&FnExpr> {
-    let Expr::Arrow(arrow) = getter else {
-        return None;
-    };
-    if !arrow.params.is_empty() || arrow.is_async || arrow.is_generator {
-        return None;
-    }
-    let ArrowFunctionBody::Expr(body) = &*arrow.body else {
-        return None;
-    };
-    match strip_parens(body) {
+    match strip_parens(getter_value(getter)?) {
         Expr::Fn(function) if !writes_own_name(function) => Some(function),
+        _ => None,
+    }
+}
+
+/// The expression a getter that does nothing else returns. An async or
+/// generator function returns something else.
+fn getter_value(getter: &Expr) -> Option<&Expr> {
+    match getter {
+        Expr::Arrow(arrow) if arrow.params.is_empty() && !arrow.is_async && !arrow.is_generator => {
+            match &*arrow.body {
+                ArrowFunctionBody::Expr(value) => Some(value),
+                _ => None,
+            }
+        }
+        Expr::Fn(FnExpr { function, .. })
+            if function.params.is_empty() && !function.is_async && !function.is_generator =>
+        {
+            match function.body.as_ref()?.stmts.as_slice() {
+                [Stmt::Return(statement)] => statement.arg.as_deref(),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// [`getter_value`] of a getter it accepted.
+fn getter_value_mut(getter: &mut Expr) -> Option<&mut Box<Expr>> {
+    match getter {
+        Expr::Arrow(arrow) => match &mut *arrow.body {
+            ArrowFunctionBody::Expr(value) => Some(value),
+            _ => None,
+        },
+        Expr::Fn(FnExpr { function, .. }) => match function.body.as_mut()?.stmts.as_mut_slice() {
+            [Stmt::Return(statement)] => statement.arg.as_mut(),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -290,12 +322,7 @@ fn hoist_getter_function(
     used_names: &mut HashSet<Atom>,
 ) -> Option<FnDecl> {
     inlined_function(getter)?;
-    let Expr::Arrow(arrow) = &mut **getter else {
-        return None;
-    };
-    let ArrowFunctionBody::Expr(body) = &mut *arrow.body else {
-        return None;
-    };
+    let body = getter_value_mut(getter)?;
     let local_name = if is_valid_identifier_name(name)
         && !is_reserved_binding_name(name)
         && name.as_ref() != "default"

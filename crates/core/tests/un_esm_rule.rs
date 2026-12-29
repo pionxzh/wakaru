@@ -4442,6 +4442,45 @@ globalThis.sink = [
 }
 
 #[test]
+fn webpack_es5_getter_of_an_inlined_function_exports_the_declaration() {
+    // shape: producer webpack@5.114.5 production target=[web,es5]
+    // concatenateModules=false + @swc/core@1.16.32 minify, from a recursive
+    // `export function flat` beside an export another statement declares.
+    let input = r#"
+require.d(exports, { B: function() { return function t(r) { return r > 1 ? t(r - 1) : r; }; }, K: function() { return s; } });
+function s(t) { return new Set(t); }
+"#;
+    let expected = r#"
+function B(r) {
+    if (r > 1) {
+        return B(r - 1);
+    }
+    return r;
+}
+export { B };
+export function K(t) {
+    return new Set(t);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn webpack_es5_getter_that_does_more_than_return_a_function_stays() {
+    // shape: hypothetical. An async getter returns a promise, and a getter
+    // with another statement runs it on each access.
+    for getter in [
+        "async function() { return function() { return 1; }; }",
+        "function() { count(); return function() { return 1; }; }",
+    ] {
+        let input =
+            format!("require.d(exports, {{ G: {getter} }});\nrequire.d(exports, [\"f\", 0, 1]);\n");
+        let output = apply(&input);
+        assert!(!output.contains("function G"), "{getter}: {output}");
+    }
+}
+
+#[test]
 fn webpack_getter_of_an_inlined_function_that_writes_its_own_name_stays_commonjs() {
     // shape: hypothetical. Assigning a function expression's own name does
     // nothing; on a declaration it would rebind the export.
