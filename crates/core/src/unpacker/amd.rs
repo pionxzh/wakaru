@@ -24,6 +24,9 @@ use crate::utils::swc_safety::apply_fixer;
 struct AmdDefine<'a> {
     id: String,
     deps: Vec<String>,
+    /// Without a dependency array the loader passes `require`, `exports`
+    /// and `module`.
+    lists_deps: bool,
     factory: &'a Expr,
     is_anonymous: bool,
     span: Span,
@@ -95,9 +98,11 @@ fn parse_define_call(expr: &Expr) -> Option<AmdDefine<'_>> {
         "module".to_string()
     };
 
+    let mut lists_deps = false;
     let deps = if let Some(arg) = call.args.get(index) {
         if let Expr::Array(array) = strip_parens(&arg.expr) {
             index += 1;
+            lists_deps = true;
             array
                 .elems
                 .iter()
@@ -120,6 +125,7 @@ fn parse_define_call(expr: &Expr) -> Option<AmdDefine<'_>> {
     Some(AmdDefine {
         id,
         deps,
+        lists_deps,
         factory,
         is_anonymous,
         span: call.span,
@@ -197,25 +203,9 @@ fn emit_plain_umd_module(
     cm: Lrc<SourceMap>,
     positions: SourcePositions,
 ) -> Option<UnpackResult> {
-    let mut node_call = None;
-    for item in &module.body {
-        match item {
-            ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) => {
-                if is_directive_expr(expr) {
-                    continue;
-                }
-                if node_call.is_some() {
-                    return None;
-                }
-                node_call = Some((umd_node_call(expr)?, expr.span()));
-            }
-            ModuleItem::Stmt(Stmt::Empty(_)) => {}
-            _ => return None,
-        }
-    }
-    let (node_call, wrapper_span) = node_call?;
-
-    let synthetic = umd_factory_to_module(&node_call)?;
+    let expr = sole_statement_expr(module)?;
+    let wrapper_span = expr.span();
+    let synthetic = umd_factory_to_module(&umd_node_call(expr)?)?;
     let emitted = emit_module(synthetic, cm.clone(), positions).ok()?;
     Some(UnpackResult::new(
         vec![UnpackedModule {
@@ -233,6 +223,119 @@ fn emit_plain_umd_module(
         }],
         BundleFormat::Amd,
     ))
+}
+
+/// The factory body of a file that is one UMD wrapper call or one `define`
+/// call, at module scope with its parameters bound, for a detector that
+/// splits the bundle inside. `None` when a parameter cannot be bound.
+///
+/// Like a parsed module, the result is unresolved and its statements have
+/// source positions; the module itself has the factory's span.
+pub(super) fn lifted_factory_module(module: &Module) -> Option<Module> {
+    let expr = sole_statement_expr(module)?;
+    let call = match umd_node_call(expr) {
+        Some(call) => call,
+        None => define_factory_call(&parse_define_call(expr)?),
+    };
+    let mut lifted = umd_factory_to_module(&call)?;
+    super::clear_syntax_contexts(&mut lifted);
+    lifted.span = call.factory.span();
+    place_synthetic_statements(&mut lifted, call.factory);
+    Some(lifted)
+}
+
+/// Gives the statements the lift made the position of the source they stand
+/// for: a parameter's binding that of the parameter, and `module.exports = x`
+/// that of the returned `x`.
+fn place_synthetic_statements(module: &mut Module, factory: &Expr) {
+    let params: Vec<&Pat> = match factory {
+        Expr::Fn(FnExpr { function, .. }) => function.params.iter().map(|p| &p.pat).collect(),
+        Expr::Arrow(arrow) => arrow.params.iter().collect(),
+        _ => Vec::new(),
+    };
+    let mut previous_end = factory.span().lo;
+    for item in &mut module.body {
+        if item.span().is_dummy() {
+            let empty = Span::new(previous_end, previous_end);
+            match item {
+                ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => {
+                    let name = var.decls.first().and_then(|decl| pat_name(&decl.name));
+                    var.span = params
+                        .iter()
+                        .find(|param| pat_name(param) == name)
+                        .map_or(empty, |param| param.span());
+                }
+                ModuleItem::Stmt(Stmt::Expr(stmt)) => {
+                    stmt.span = match &*stmt.expr {
+                        Expr::Assign(assign) if !assign.right.span().is_dummy() => {
+                            assign.right.span()
+                        }
+                        _ => empty,
+                    };
+                }
+                _ => {}
+            }
+        }
+        previous_end = item.span().hi;
+    }
+}
+
+/// The expression of a file's only statement, directives aside.
+fn sole_statement_expr(module: &Module) -> Option<&Expr> {
+    let mut sole = None;
+    for item in &module.body {
+        match item {
+            ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) if is_directive_expr(expr) => {}
+            ModuleItem::Stmt(Stmt::Empty(_)) => {}
+            ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) if sole.is_none() => {
+                sole = Some(&**expr);
+            }
+            _ => return None,
+        }
+    }
+    sole
+}
+
+/// The factory call an AMD loader makes for `define`, with the loader's own
+/// objects as the CommonJS ones.
+fn define_factory_call<'a>(define: &AmdDefine<'a>) -> UmdNodeCall<'a> {
+    let factory = strip_parens(define.factory);
+    let args = if define.lists_deps {
+        define
+            .deps
+            .iter()
+            .map(|dep| match dep.as_str() {
+                "exports" => UmdArg::Exports,
+                "module" => UmdArg::Module,
+                "require" => UmdArg::Require,
+                _ => UmdArg::RequireCall(dep.as_str().into()),
+            })
+            .collect()
+    } else {
+        vec![UmdArg::Require, UmdArg::Exports, UmdArg::Module]
+    };
+    // A returned value replaces the module's exports; a factory that returns
+    // nothing leaves them alone.
+    let returns_value = match factory {
+        Expr::Fn(FnExpr { function, .. }) => function
+            .body
+            .as_ref()
+            .is_some_and(|body| function_level_returns(&body.stmts).1),
+        Expr::Arrow(arrow) => match &*arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => function_level_returns(&body.stmts).1,
+            ArrowFunctionBody::Expr(_) => true,
+        },
+        _ => false,
+    };
+    UmdNodeCall {
+        factory,
+        args,
+        result: if returns_value {
+            UmdResult::ModuleExports
+        } else {
+            UmdResult::Discarded
+        },
+    }
 }
 
 fn is_directive_expr(expr: &Expr) -> bool {

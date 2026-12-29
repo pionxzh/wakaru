@@ -65,6 +65,14 @@ use scope_boundaries::{
 };
 use synthesis::dedup_filename;
 
+/// Whether the top level has a helper esbuild or rolldown emits. Cheap: it
+/// scans the statements without cloning or resolving the module.
+pub(super) fn has_bundle_helpers(module: &Module) -> bool {
+    !collect_helper_syms(module).is_empty()
+        || !imported_helper_syms(module).all.is_empty()
+        || detect_export_helper(&module.body).is_some()
+}
+
 pub(super) fn detect_from_module_with_source(
     module: &Module,
     source: Option<&str>,

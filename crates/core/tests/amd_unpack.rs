@@ -1127,3 +1127,197 @@ fn umd_wrapper_that_redeclares_the_factory_name_is_kept_whole() {
 "#;
     assert_kept_whole(source, "swapped");
 }
+
+// --- UMD and AMD libraries whose factory holds a split bundle ---------------
+//
+// A bundled CommonJS dependency makes the factory body a splittable
+// esbuild/rolldown bundle. Its entry keeps the library's own code, so the
+// factory parameters have to be bound there too.
+
+// shape: producer rolldown@1.6.0 format: "umd", external imports and one
+// CommonJS dependency
+const ROLLDOWN_UMD: &str = r#"(function(global, factory) {
+  typeof exports === 'object' && typeof module !== 'undefined' ?  factory(exports, require("dep-view"), require("dep-alpha")) :
+  typeof define === 'function' && define.amd ? define(['exports', "dep-view", "dep-alpha"], factory) :
+  (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory((global.lib = {}), global.V,global.A));
+})(this, function(exports, dep_view, dep_alpha) {
+Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+// \0rolldown/runtime.js
+	var __create = Object.create;
+	var __defProp = Object.defineProperty;
+	var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+	var __getOwnPropNames = Object.getOwnPropertyNames;
+	var __getProtoOf = Object.getPrototypeOf;
+	var __hasOwnProp = Object.prototype.hasOwnProperty;
+	var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
+	var __copyProps = (to, from, except, desc) => {
+		if (from && typeof from === "object" || typeof from === "function") {
+			for (let key of __getOwnPropNames(from)) {
+				if (!__hasOwnProp.call(to, key) && key !== except) {
+					desc = __getOwnPropDesc(from, key);
+					__defProp(to, key, {
+						get: desc && desc.get && !desc.configurable ? desc.get : () => from[key],
+						enumerable: !desc || desc.enumerable
+					});
+				}
+			}
+		}
+		return to;
+	};
+	var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(isNodeMode || !mod || !mod.__esModule || !__hasOwnProp.call(mod, "default") ? __defProp(target, "default", {
+		value: mod,
+		enumerable: true
+	}) : target, mod));
+
+dep_view = __toESM(dep_view);
+
+// src/tokens.cjs
+	var require_tokens = /* @__PURE__ */ __commonJSMin(((exports) => {
+		exports.parse = function(text) {
+			return text.split(";");
+		};
+	}));
+
+// src/index.js
+	var import_tokens = /* @__PURE__ */ __toESM(require_tokens());
+	const Empty = (props) => dep_view.default.createElement("div", null, props.title);
+	function List(props) {
+		const [value] = (0, dep_view.useState)(0);
+		return dep_view.default.createElement(Empty, { title: (0, dep_alpha.join)(import_tokens.default.parse(props.text), value) });
+	}
+
+exports.Empty = Empty;
+exports.List = List;
+});
+"#;
+
+// The same library with `minify: true`.
+const ROLLDOWN_UMD_MINIFIED: &str = r#"(function(e,t){typeof exports==`object`&&typeof module<`u`?t(exports,require("dep-view"),require("dep-alpha")):typeof define==`function`&&define.amd?define([`exports`,`dep-view`,`dep-alpha`],t):(e=typeof globalThis<`u`?globalThis:e||self,t(e.lib={},e.V,e.A))})(this,function(e,t,n){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`});var r=Object.create,i=Object.defineProperty,a=Object.getOwnPropertyDescriptor,o=Object.getOwnPropertyNames,s=Object.getPrototypeOf,c=Object.prototype.hasOwnProperty,l=(e,t)=>()=>(t||(e((t={exports:{}}).exports,t,t.exports),e=null),t.exports),u=(e,t,n,r)=>{if(t&&typeof t==`object`||typeof t==`function`)for(let s of o(t))!c.call(e,s)&&s!==n&&(r=a(t,s),i(e,s,{get:r&&r.get&&!r.configurable?r.get:()=>t[s],enumerable:!r||r.enumerable}));return e},d=(e,t,n)=>(n=e==null?{}:r(s(e)),u(t||!e||!e.__esModule||!c.call(e,`default`)?i(n,`default`,{value:e,enumerable:!0}):n,e));t=d(t);var f=/* @__PURE__ */ d((/* @__PURE__ */ l((e=>{e.parse=function(e){return e.split(`;`)}})))());let p=e=>t.default.createElement(`div`,null,e.title);e.Empty=p,e.List=function(e){let[r]=(0,t.useState)(0);return t.default.createElement(p,{title:(0,n.join)(f.default.parse(e.text),r)})}});
+"#;
+
+// The same library through rollup@5.2.1 format: "amd".
+const ROLLDOWN_AMD: &str = r#"define(['exports', 'dep-view', 'dep-alpha'], (function (exports, React, depAlpha) { 'use strict';
+
+	// \0rolldown/runtime.js
+	var __create = Object.create;
+	var __defProp = Object.defineProperty;
+	var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+	var __getOwnPropNames = Object.getOwnPropertyNames;
+	var __getProtoOf = Object.getPrototypeOf;
+	var __hasOwnProp = Object.prototype.hasOwnProperty;
+	var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
+	var __copyProps = (to, from, except, desc) => {
+		if (from && typeof from === "object" || typeof from === "function") {
+			for (let key of __getOwnPropNames(from)) {
+				if (!__hasOwnProp.call(to, key) && key !== except) {
+					desc = __getOwnPropDesc(from, key);
+					__defProp(to, key, {
+						get: desc && desc.get && !desc.configurable ? desc.get : () => from[key],
+						enumerable: !desc || desc.enumerable
+					});
+				}
+			}
+		}
+		return to;
+	};
+	var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(!mod || !mod.__esModule || !__hasOwnProp.call(mod, "default") ? __defProp(target, "default", {
+		value: mod,
+		enumerable: true
+	}) : target, mod));
+
+	// src/tokens.cjs
+	var require_tokens = /* @__PURE__ */ __commonJSMin(((exports) => {
+		exports.parse = function(text) {
+			return text.split(";");
+		};
+	}));
+
+	// src/index.js
+	var import_tokens = /* @__PURE__ */ __toESM(require_tokens());
+	const Empty = (props) => React.createElement("div", null, props.title);
+	function List(props) {
+		const [value] = React.useState(0);
+		return React.createElement(Empty, { title: depAlpha.join(import_tokens.default.parse(props.text), value) });
+	}
+
+	exports.Empty = Empty;
+	exports.List = List;
+
+}));
+"#;
+
+fn entry_module(modules: &[(String, String)]) -> &str {
+    assert_eq!(modules.len(), 2, "expected a split: {modules:?}");
+    modules
+        .iter()
+        .find(|(name, _)| name == "entry.js")
+        .map(|(_, code)| code.as_str())
+        .expect("entry.js should be emitted")
+}
+
+#[test]
+fn split_umd_library_imports_its_external_parameters() {
+    let raw = raw_pairs(ROLLDOWN_UMD);
+    let code = entry_module(&raw);
+    assert!(
+        code.contains(r#"var dep_view = require("dep-view");"#)
+            && code.contains(r#"var dep_alpha = require("dep-alpha");"#),
+        "each external parameter should be bound to its require:\n{code}"
+    );
+    assert!(
+        code.find("var dep_view") < code.find("dep_view = __toESM(dep_view)"),
+        "the binding should precede the factory's write to it:\n{code}"
+    );
+
+    for source in [ROLLDOWN_UMD, ROLLDOWN_UMD_MINIFIED, ROLLDOWN_AMD] {
+        let decompiled = pairs(source);
+        let code = entry_module(&decompiled);
+        assert!(
+            code.contains(r#"from "dep-view""#) && code.contains(r#"from "dep-alpha""#),
+            "the external dependencies should be imported:\n{code}"
+        );
+        for name in ["Empty", "List"] {
+            assert!(
+                code.contains(&format!("export {{ {name} }}"))
+                    || code.contains(&format!("export const {name}"))
+                    || code.contains(&format!("export let {name}"))
+                    || code.contains(&format!("export function {name}")),
+                "`{name}` should be exported:\n{code}"
+            );
+        }
+        assert_valid(&decompiled);
+    }
+}
+
+#[test]
+fn amd_factory_without_a_dependency_array_gets_the_loader_objects() {
+    // shape: hypothetical (the bundle above in the `define(factory)` form)
+    let (_, body) = ROLLDOWN_UMD_MINIFIED
+        .split_once("function(e,t,n){")
+        .expect("the minified factory should start here");
+    let source = format!("define(function(q,e,m){{var t=q(\"dep-view\"),n=q(\"dep-alpha\");{body}");
+
+    let decompiled = pairs(&source);
+    let code = entry_module(&decompiled);
+    assert!(
+        code.contains(r#"from "dep-view""#) && code.contains(r#"from "dep-alpha""#),
+        "the loader's `require` should become imports:\n{code}"
+    );
+    assert_valid(&decompiled);
+}
+
+#[test]
+fn umd_library_with_unbindable_parameters_is_not_split() {
+    // The entry would read names that nothing declares. shape: hypothetical
+    let conditional = ROLLDOWN_UMD.replacen(
+        r#"factory(exports, require("dep-view"), require("dep-alpha"))"#,
+        r#"factory(exports, pick(), require("dep-alpha"))"#,
+        1,
+    );
+    assert_ne!(conditional, ROLLDOWN_UMD);
+    assert_kept_whole(&conditional, "pick()");
+
+    // Code beside the wrapper can change what the factory receives.
+    let with_sibling = format!("{ROLLDOWN_UMD}console.log(\"ready\");\n");
+    assert_kept_whole(&with_sibling, "console.log(\"ready\")");
+}

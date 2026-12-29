@@ -1,15 +1,63 @@
 use swc_core::atoms::Atom;
-use swc_core::common::{Span, Spanned, DUMMY_SP};
+use swc_core::common::{Mark, Span, Spanned, SyntaxContext, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, AssignOp, AssignTarget, CallExpr, Callee, Decl, Expr, ExprStmt,
     FnExpr, Function, FunctionBody, Ident, Module, ModuleItem, ParenExpr, Pat, ReturnStmt, SeqExpr,
     SimpleAssignTarget, Stmt, UnaryOp, VarDecl, VarDeclKind, VarDeclarator,
 };
-use swc_core::ecma::visit::{Visit, VisitWith};
+use swc_core::ecma::transforms::base::resolver;
+use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
 
+use crate::collections::HashSet;
+use crate::rules::decl_utils::collect_pat_names;
 use crate::utils::paren::{strip_parens, strip_parens_mut};
 
-pub(super) fn collect_unwrap_candidates(module: &Module) -> Vec<Module> {
+/// The body of a bundle wrapper, as a module of its own.
+pub(super) struct UnwrapCandidate {
+    pub module: Module,
+    /// Names the wrapper's factory took as parameters. The body lost their
+    /// values, so a detector that keeps the body's code needs them bound.
+    factory_params: Vec<Atom>,
+}
+
+impl UnwrapCandidate {
+    /// Whether the body reads a factory parameter that nothing binds any
+    /// more. A parameter named like a CommonJS global reads that global.
+    pub(super) fn reads_lost_params(&self) -> bool {
+        let params: HashSet<&Atom> = self
+            .factory_params
+            .iter()
+            .filter(|name| !matches!(name.as_ref(), "exports" | "module" | "require"))
+            .collect();
+        if params.is_empty() {
+            return false;
+        }
+        let mut module = self.module.clone();
+        let unresolved_mark = Mark::new();
+        module.visit_mut_with(&mut resolver(unresolved_mark, Mark::new(), false));
+        let mut finder = FreeNameFinder {
+            names: params,
+            unresolved: SyntaxContext::empty().apply_mark(unresolved_mark),
+            found: false,
+        };
+        module.visit_with(&mut finder);
+        finder.found
+    }
+}
+
+struct FreeNameFinder<'a> {
+    names: HashSet<&'a Atom>,
+    unresolved: SyntaxContext,
+    found: bool,
+}
+
+impl Visit for FreeNameFinder<'_> {
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.found |= ident.ctxt == self.unresolved && self.names.contains(&ident.sym);
+    }
+}
+
+pub(super) fn collect_unwrap_candidates(module: &Module) -> Vec<UnwrapCandidate> {
     let mut candidates = Vec::new();
 
     for (idx, item) in module.body.iter().enumerate() {
@@ -17,21 +65,53 @@ pub(super) fn collect_unwrap_candidates(module: &Module) -> Vec<Module> {
             continue;
         };
         let start = candidates.len();
-        collect_umd_factory_candidates(expr, &mut candidates);
-        collect_amd_define_candidates(expr, &mut candidates);
+        for factory in [umd_factory(expr), amd_define_factory(expr)]
+            .into_iter()
+            .flatten()
+        {
+            let mut bodies = Vec::new();
+            collect_factory_expr_candidates(factory, &mut bodies);
+            candidates.extend(bodies.into_iter().map(|module| UnwrapCandidate {
+                module,
+                factory_params: factory_param_names(factory),
+            }));
+        }
         // The code beside the wrapper (a raw banner or footer) runs with the
         // bundle; the candidate keeps it where the wrapper stood, so a
         // detector sees it as the code around the bundle instead of dropping
         // it.
         if module.body.len() > 1 {
             for candidate in &mut candidates[start..] {
-                splice_wrapper_siblings(candidate, &module.body, idx);
+                splice_wrapper_siblings(&mut candidate.module, &module.body, idx);
             }
         }
     }
-    collect_plain_iife_module_candidate(module, &mut candidates);
+    let mut plain = Vec::new();
+    collect_plain_iife_module_candidate(module, &mut plain);
+    candidates.extend(plain.into_iter().map(|module| UnwrapCandidate {
+        module,
+        factory_params: Vec::new(),
+    }));
 
     candidates
+}
+
+fn factory_param_names(factory: &Expr) -> Vec<Atom> {
+    let mut names = HashSet::default();
+    match factory {
+        Expr::Fn(FnExpr { function, .. }) => {
+            for param in &function.params {
+                collect_pat_names(&param.pat, &mut names);
+            }
+        }
+        Expr::Arrow(arrow) => {
+            for param in &arrow.params {
+                collect_pat_names(param, &mut names);
+            }
+        }
+        _ => {}
+    }
+    names.into_iter().collect()
 }
 
 // Plain IIFEs are much broader than UMD/AMD wrapper shapes, so only accept one
@@ -182,53 +262,41 @@ fn bun_compile_body_mut(expr: &mut Box<Expr>) -> Option<&mut FunctionBody> {
     function.body.as_mut()
 }
 
-fn collect_umd_factory_candidates(expr: &Expr, candidates: &mut Vec<Module>) {
-    let Some(call) = top_level_call(expr) else {
-        return;
-    };
-    let Some((wrapper_params, wrapper_body)) = wrapper_callee_parts(&call.callee) else {
-        return;
-    };
-    let Some(factory_sym) = wrapper_params.get(1) else {
-        return;
-    };
+fn umd_factory(expr: &Expr) -> Option<&Expr> {
+    let call = top_level_call(expr)?;
+    let (wrapper_params, wrapper_body) = wrapper_callee_parts(&call.callee)?;
+    let factory_sym = wrapper_params.get(1)?;
     if !body_looks_like_umd_wrapper(wrapper_body, factory_sym) {
-        return;
+        return None;
     }
 
-    let Some(factory_arg) = call.args.get(1) else {
-        return;
-    };
+    let factory_arg = call.args.get(1)?;
     if factory_arg.spread.is_some() {
-        return;
+        return None;
     }
-    collect_factory_expr_candidates(strip_parens(&factory_arg.expr), candidates);
+    Some(strip_parens(&factory_arg.expr))
 }
 
-fn collect_amd_define_candidates(expr: &Expr, candidates: &mut Vec<Module>) {
-    let Some(call) = top_level_call(expr) else {
-        return;
-    };
+fn amd_define_factory(expr: &Expr) -> Option<&Expr> {
+    let call = top_level_call(expr)?;
     let Callee::Expr(callee_expr) = &call.callee else {
-        return;
+        return None;
     };
     let Expr::Ident(callee_ident) = strip_parens(callee_expr) else {
-        return;
+        return None;
     };
     if callee_ident.sym.as_ref() != "define" {
-        return;
+        return None;
     }
 
-    let Some(factory_arg) = call.args.iter().rev().find(|arg| {
+    let factory_arg = call.args.iter().rev().find(|arg| {
         arg.spread.is_none()
             && matches!(
                 strip_parens(&arg.expr),
                 Expr::Fn(_) | Expr::Arrow(_) | Expr::Call(_) | Expr::Unary(_)
             )
-    }) else {
-        return;
-    };
-    collect_factory_expr_candidates(strip_parens(&factory_arg.expr), candidates);
+    })?;
+    Some(strip_parens(&factory_arg.expr))
 }
 
 fn top_level_call(expr: &Expr) -> Option<&CallExpr> {

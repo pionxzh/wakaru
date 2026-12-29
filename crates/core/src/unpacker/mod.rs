@@ -1135,6 +1135,15 @@ impl From<UnpackResult> for DetectedBundle {
 /// would have, so the detector's conventions never reach a rule. Must run
 /// inside the module's `Globals`.
 pub(crate) fn resolve_prepared_module(module: &mut Module) -> Mark {
+    clear_syntax_contexts(module);
+    let unresolved_mark = Mark::new();
+    let top_level_mark = Mark::new();
+    module.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
+    unresolved_mark
+}
+
+/// Puts a module back in the unresolved form the parser returns.
+fn clear_syntax_contexts(module: &mut Module) {
     struct ClearContexts;
 
     impl VisitMut for ClearContexts {
@@ -1144,10 +1153,6 @@ pub(crate) fn resolve_prepared_module(module: &mut Module) -> Mark {
     }
 
     module.visit_mut_with(&mut ClearContexts);
-    let unresolved_mark = Mark::new();
-    let top_level_mark = Mark::new();
-    module.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
-    unresolved_mark
 }
 
 impl PreparedModuleAst {
@@ -1507,10 +1512,11 @@ fn detect_parsed_module(
     }
 
     let unwrapped_candidates = wrappers::collect_unwrap_candidates(module);
-    for mut candidate in unwrapped_candidates {
+    for unwrapped in unwrapped_candidates {
         if let Some(mut result) =
-            detect_bundle_candidate(&candidate, cm.clone(), source, false, positions)
+            detect_unwrapped_candidate(module, &unwrapped, cm.clone(), source, positions)
         {
+            let mut candidate = unwrapped.module;
             result.chunk_ids = chunk_ids;
             // The unwrapped body holds the chunk push a wrapper hid from the top level.
             result.chunk_loading_globals = chunk_loading_global::chunk_loading_globals(&candidate);
@@ -1541,6 +1547,34 @@ fn detect_parsed_module(
         detected.input_has_esm_declarations = input_has_esm_declarations;
         detected
     })
+}
+
+/// Detects the bundle inside a wrapper of `module`.
+///
+/// Most detectors take modules out of the body and need only its shape. The
+/// esbuild splitter keeps the body's own code as the entry, which can read
+/// the factory's parameters (`exports`, an external dependency), so it gets
+/// the body with those bound. When they cannot be bound the wrapper stays
+/// whole: a split entry would read undeclared names.
+fn detect_unwrapped_candidate(
+    module: &Module,
+    unwrapped: &wrappers::UnwrapCandidate,
+    cm: Lrc<SourceMap>,
+    source: &str,
+    positions: SourcePositions,
+) -> Option<DetectedBundle> {
+    let candidate = &unwrapped.module;
+    if !esbuild::has_bundle_helpers(candidate) || !unwrapped.reads_lost_params() {
+        return detect_bundle_candidate(candidate, cm, source, false, positions);
+    }
+    if let Some(result) =
+        detect_bundle_candidate_before_esbuild(candidate, cm.clone(), source, false, positions)
+    {
+        return Some(result);
+    }
+    let lifted = amd::lifted_factory_module(module)?;
+    esbuild::detect_from_module_with_source(&lifted, Some(source), cm, positions)
+        .map(DetectedBundle::from_result)
 }
 
 fn resolve_chunk_enumeration_module(module: &mut Module) -> Mark {
