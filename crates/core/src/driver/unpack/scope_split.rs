@@ -432,6 +432,7 @@ fn with_recovered_module<R>(
                 export_rename: false,
                 arrow_functions: true,
                 interface_plan: None,
+                module_facts: None,
                 keep_commonjs: false,
             },
         );

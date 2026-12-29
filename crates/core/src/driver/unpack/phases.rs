@@ -388,6 +388,71 @@ fn run_un_esm_range(
     import_tags.into_inner()
 }
 
+/// Gives each import `UnEsm` made from a require the form its provider's
+/// facts call for. The getter repair runs first: the namespace repair would
+/// take a getter read for a use of the whole required value.
+fn repair_un_esm_imports(
+    module: &mut Module,
+    module_facts: &ModuleFactsMap,
+    filename: &str,
+    unresolved_mark: Mark,
+    import_tags: &ImportTags,
+) {
+    run_default_getter_repair(
+        module,
+        module_facts,
+        Some(filename),
+        unresolved_mark,
+        import_tags,
+    );
+    run_provider_namespace_repair(
+        module,
+        module_facts,
+        Some(filename),
+        unresolved_mark,
+        true,
+        import_tags,
+    );
+    run_whole_value_wildcard_repair(module, module_facts, Some(filename));
+    run_commonjs_namespace_object_repair(
+        module,
+        module_facts,
+        Some(filename),
+        unresolved_mark,
+        import_tags,
+    );
+}
+
+/// The barrier's import passes for the imports the late ESM recovery made. A
+/// module whose exports take a shape only that recovery reads keeps its
+/// requires through the barrier.
+pub(super) fn link_late_imports(
+    module: &mut Module,
+    module_facts: &ModuleFactsMap,
+    filename: &str,
+    unresolved_mark: Mark,
+    mut import_tags: ImportTags,
+) {
+    if import_tags.is_empty() {
+        return;
+    }
+    repair_un_esm_imports(
+        module,
+        module_facts,
+        filename,
+        unresolved_mark,
+        &import_tags,
+    );
+    run_namespace_decomposition_with_tags(
+        module,
+        module_facts,
+        Some(filename),
+        unresolved_mark,
+        &mut import_tags,
+    );
+    downgrade_unused_synthetic_imports(module, &import_tags);
+}
+
 /// Whether a statement at module level, exported or not, is a `var`
 /// declaration.
 fn has_module_level_var(module: &Module) -> bool {
@@ -1485,33 +1550,11 @@ pub(super) fn unpack_multi_module_with_plan(
                 )
             });
             let barrier = ranged.as_ref().map(|_| module.clone());
-            // Late pass at the barrier. The getter repair runs first: the
-            // namespace repair would take a getter read for a use of the
-            // whole required value.
-            run_default_getter_repair(
+            // Late pass at the barrier.
+            repair_un_esm_imports(
                 &mut module,
                 facts_ref,
-                Some(&unpacked.module.filename),
-                unresolved_mark,
-                &import_tags,
-            );
-            run_provider_namespace_repair(
-                &mut module,
-                facts_ref,
-                Some(&unpacked.module.filename),
-                unresolved_mark,
-                true,
-                &import_tags,
-            );
-            run_whole_value_wildcard_repair(
-                &mut module,
-                facts_ref,
-                Some(&unpacked.module.filename),
-            );
-            run_commonjs_namespace_object_repair(
-                &mut module,
-                facts_ref,
-                Some(&unpacked.module.filename),
+                &unpacked.module.filename,
                 unresolved_mark,
                 &import_tags,
             );
@@ -1616,6 +1659,7 @@ pub(super) fn unpack_multi_module_with_plan(
                 PipelineMode::UnpackPhase2,
                 LateEsmRecoveryOptions::default()
                     .with_interface_plan(plan_ref)
+                    .with_module_facts(facts_ref)
                     .with_keep_commonjs(
                         plan_ref.is_written(&unpacked.module.filename)
                             && facts_ref

@@ -754,6 +754,10 @@ Neither proof creates a default-object fact available to consumers.
   its `exports` and its namespace both read `undefined`. A computed
   read (`ns[key]`) is accepted like a namespace passed on whole; a self-require
   keeps refusing both, because its fallback is CommonJS.
+  A module that only the late ESM recovery converts has no such import at
+  the barrier. The recovery's `UnEsm` tags the imports it makes, and the same
+  repairs and the namespace decomposition run on them there
+  (`link_late_imports`).
   Barrier 0 does not move this decision before `UnEsm`: whether a provider
   ends with a default export is known only after its own `UnEsm`, so `UnEsm`
   still makes the default import and this pass corrects it.

@@ -1,5 +1,5 @@
 use wakaru_core::driver::test_support::{unpack, unpack_raw};
-use wakaru_core::{validate_output_modules, DceMode, DecompileOptions};
+use wakaru_core::{validate_output_modules, DceMode, DecompileOptions, OutputFindingKind};
 
 fn expect_unpack(source: &str, filename: &str) -> Vec<(String, String)> {
     let output = unpack(
@@ -1549,4 +1549,31 @@ fn reused_require_variable_still_gets_a_namespace_import() {
     );
     assert!(code.contains("(o = window.context)"), "{code}");
     assert_eq!(validate_output_modules(&modules), vec![]);
+}
+
+#[test]
+fn imports_made_by_the_late_recovery_follow_the_provider_exports() {
+    // producer next@15.3 `dist/client/components/react-dev-overlay/app/
+    // hot-reloader-client.js` + webpack@5.114.5 production + terser@5.51.4,
+    // reduced: the default-object tail and `module.hot` in a nested function
+    // keep the module CommonJS until the late ESM recovery.
+    let source = r#"
+(self.webpackChunkx=self.webpackChunkx||[]).push([[1],{10:function(e,t,r){"use strict";Object.defineProperty(t,"__esModule",{value:!0}),!function(e,t){for(var r in t)Object.defineProperty(e,r,{enumerable:!0,get:t[r]})}(t,{default:function(){return w},wait:function(){return T}});var n=r(20);function T(){return n.alpha()}function w(o){(function t(n){if(o===r.h()||"idle"!==e.hot.status())return 1})(o);return n.alpha(o)+T()};("function"==typeof t.default||"object"==typeof t.default&&null!==t.default)&&void 0===t.default.__esModule&&(Object.defineProperty(t.default,"__esModule",{value:!0}),Object.assign(t.default,t),e.exports=t.default)},20:function(e,t,r){"use strict";Object.defineProperty(t,"__esModule",{value:!0}),t.alpha=function(e){return e||1},t.beta=2}}]);
+"#;
+    let modules = expect_unpack(source, "chunk.js");
+    let (_, code) = modules
+        .iter()
+        .find(|(name, _)| name == "module-10.js")
+        .expect("module-10.js should exist");
+    assert!(
+        code.starts_with("import { alpha } from \"./module-20.js\";"),
+        "{code}"
+    );
+    // `module.hot` stays, as in any module that uses it.
+    assert!(
+        validate_output_modules(&modules)
+            .iter()
+            .all(|finding| finding.kind != OutputFindingKind::MissingImportedName),
+        "{code}"
+    );
 }
