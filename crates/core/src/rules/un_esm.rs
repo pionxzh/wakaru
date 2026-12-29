@@ -7355,6 +7355,10 @@ fn try_classify_cjs_require_declarator(
                             }
                         }
                     }
+                    // var {} = require('foo') binds nothing but still loads
+                    if specifiers.is_empty() {
+                        return Some(CjsRequireKind::Bare { source });
+                    }
                     return Some(CjsRequireKind::Named {
                         specifiers,
                         source,

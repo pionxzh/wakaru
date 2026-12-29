@@ -240,6 +240,38 @@ fn destructure_require_to_named_import() {
 }
 
 #[test]
+fn empty_destructure_require_keeps_the_load() {
+    let input = r#"
+var {} = require("./setup.js");
+var x = 1, {} = require("./polyfill.js");
+use(x);
+"#;
+    let expected = r#"
+import "./setup.js";
+import "./polyfill.js";
+const x = 1;
+use(x);
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn empty_destructure_require_joins_the_import_of_its_source() {
+    let input = r#"
+var {} = require("foo");
+var { bar } = require("foo");
+use(bar);
+"#;
+    let expected = r#"
+import { bar } from "foo";
+use(bar);
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn property_require_to_named_import() {
     // UnEsm produces: import { baz as foo } from "bar"
     // UnImportRename then renames `foo` to `baz` (the imported name)
