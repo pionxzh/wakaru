@@ -3109,7 +3109,7 @@ module.exports = provider.alpha;
     }
 
     #[test]
-    fn named_only_provider_keeps_conditional_alias_replacement_fail_closed() {
+    fn named_only_provider_repairs_a_conditionally_replaced_alias() {
         let modules = vec![
             UnpackedModule {
                 id: "provider".to_string(),
@@ -3133,12 +3133,19 @@ module.exports = provider.alpha;
         ];
 
         let output = unpack_multi_module(modules, DecompileOptions::default())
-            .expect("a conditional alias replacement should remain printable");
-        let findings = validate_prepared_output(&output);
-        assert!(findings.iter().any(|finding| {
-            finding.kind == OutputFindingKind::MissingImportedName
-                && finding.filename == "consumer.js"
-        }));
+            .expect("replacing the alias variable does not change the namespace");
+        assert_eq!(validate_prepared_output(&output), vec![]);
+        let consumer = output
+            .modules
+            .iter()
+            .find(|module| module.filename == "consumer.js")
+            .map(|module| module.code.as_str())
+            .expect("expected consumer module");
+        assert!(
+            consumer.contains("import * as imported from \"./provider.js\";"),
+            "{consumer}"
+        );
+        assert!(consumer.contains("provider = {"), "{consumer}");
     }
 
     #[test]

@@ -743,10 +743,13 @@ Neither proof creates a default-object fact available to consumers.
   used as `Object.assign` sources, and a namespace passed on as a value
   (`use(ns)`): the default import it replaces cannot link. Simple local aliases preserve that proof; an
   exact, unconditional top-level replacement assignment ends an alias's
-  namespace lifetime after its right-hand side is evaluated. Hoisted function
+  namespace lifetime after its right-hand side is evaluated. A conditional or
+  nested replacement (`flag && (alias = value)`, which UglifyJS's
+  `merge_vars` produces) is accepted too, but the alias may still hold the
+  namespace, so its other uses stay checked. Hoisted function
   declarations are always checked against the original lifetime regardless of
-  textual position. Authored imports, namespace mutation, conditional/nested
-  alias replacement and `__esModule` observation remain unchanged, except that
+  textual position. Authored imports, namespace mutation
+  and `__esModule` observation remain unchanged, except that
   a `__esModule` read of a provider that never names the marker is accepted:
   its `exports` and its namespace both read `undefined`. A computed
   read (`ns[key]`) is accepted like a namespace passed on whole; a self-require

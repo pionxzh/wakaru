@@ -885,6 +885,13 @@ impl NamespaceCompatibleUsage {
         }
     }
 
+    fn replaces_alias(&self, assign: &AssignExpr) -> bool {
+        assign.op == AssignOp::Assign
+            && matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Ident(alias))
+                if self.is_target(&alias.id)
+                    && self.resettable_aliases.contains(&binding_id(&alias.id)))
+    }
+
     fn top_level_alias_reset<'a>(&self, item: &'a ModuleItem) -> Option<(BindingId, &'a Expr)> {
         let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
             return None;
@@ -981,6 +988,13 @@ impl Visit for NamespaceCompatibleUsage {
     }
 
     fn visit_assign_expr(&mut self, assign: &AssignExpr) {
+        if self.replaces_alias(assign) {
+            // The alias variable gets another value; the namespace does not
+            // change. The alias may still hold the namespace afterwards, so
+            // its other uses are checked as before.
+            assign.right.visit_with(self);
+            return;
+        }
         if self.assignment_targets_binding(&assign.left) {
             self.compatible = false;
             assign.right.visit_with(self);

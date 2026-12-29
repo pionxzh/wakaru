@@ -1528,3 +1528,25 @@ fn a_require_in_a_for_header_becomes_a_named_import() {
         assert_eq!(validate_output_modules(&modules), vec![], "{consumer}");
     }
 }
+
+#[test]
+fn reused_require_variable_still_gets_a_namespace_import() {
+    // producer typescript@5.9.3 (module=commonjs, target=es5) +
+    // webpack@5.114.5 production target=[web,es5] + uglify-js@3.19.3:
+    // `merge_vars` puts the temporary of `window.context?.location` into
+    // `o`, which holds the provider of `memoize`.
+    let source = r##"
+(()=>{var e,r={236:function(e,n){Object.defineProperty(n,"__esModule",{value:!0}),n.isAMP=void 0,n.getWin=function(){return window},n.isAMP=!!window.amp},740:function(e,n,r){Object.defineProperty(n,"__esModule",{value:!0}),n.debug=n.upper=void 0,n.readFlag=c;var t=r(236),o=r(353),i=r(263),u=(0,o.memoize)(function(e){return{search:(0,i.parseQuery)(e.search),hash:(0,i.parseQuery)(e.hash)}}),r=(n.upper=(0,o.memoize)(function(e){return e.toUpperCase()}),(0,t.getWin)()),a=t.isAMP&&(null==(o=window.context)?void 0:o.location)||r.location;function c(e,n){n=u(n=void 0===n?a:n);return n.search.includes(e)||n.hash.includes(e)}n.debug=c("debug")},353:function(e,n){Object.defineProperty(n,"__esModule",{value:!0}),n.memoize=n.ObjectCache=void 0;r.prototype.get=function(e){return this.map[e]},r.prototype.set=function(e,n){this.map[e]=n};var i=r;function r(){this.map={}}n.ObjectCache=i;n.memoize=function(r,t){void 0===t&&(t=function(e){return String(e)});var o=new i;return function(e){var n=t(e);return void 0===o.get(n)&&o.set(n,r(e)),o.get(n)}}},263:function(e,n){Object.defineProperty(n,"__esModule",{value:!0}),n.joinQuery=n.parseQuery=void 0;n.parseQuery=function(e){return e.replace(/^[?#]/,"").split("&")};n.joinQuery=function(e){return e.join("&")}}},t={};function o(e){var n=t[e];return void 0!==n||(n=t[e]={exports:{}},r[e](n,n.exports,o)),n.exports}e=o(740),window.app={debug:e.debug,readFlag:e.readFlag}})();
+"##;
+    let modules = expect_unpack(source, "main.js");
+    let (_, code) = modules
+        .iter()
+        .find(|(_, code)| code.contains("export function readFlag"))
+        .expect("the flags module should be ES");
+    assert!(
+        code.contains("import * as module353 from \"./module-353.js\";"),
+        "{code}"
+    );
+    assert!(code.contains("(o = window.context)"), "{code}");
+    assert_eq!(validate_output_modules(&modules), vec![]);
+}
