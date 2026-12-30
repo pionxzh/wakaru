@@ -61,7 +61,7 @@ fn typeof_eq_non_string_unchanged() {
 fn typeof_loose_eq_template_string_becomes_strict() {
     // A minifier may print the string operand as a template literal.
     let input = r#"const x = typeof e == `function`; const y = `object` != typeof e"#;
-    let expected = r#"const x = typeof e === `function`; const y = typeof e !== `object`"#;
+    let expected = r#"const x = typeof e === "function"; const y = typeof e !== "object""#;
     assert_eq_normalized(&render(input), expected);
 }
 

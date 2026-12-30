@@ -228,7 +228,7 @@ var o=typeof Symbol==`function`&&typeof Symbol.iterator==`symbol`?function(e){re
 var x = o(y) === `object`;
 "#;
     let expected = r#"
-const x = typeof y === `object`;
+const x = typeof y === "object";
 "#;
     assert_eq_normalized(&render(input), expected);
 }

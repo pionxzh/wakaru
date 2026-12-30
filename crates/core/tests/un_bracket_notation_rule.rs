@@ -1,4 +1,4 @@
-use crate::common::{assert_eq_normalized, render_rule};
+use crate::common::{assert_eq_normalized, render_pipeline, render_rule};
 use wakaru_core::rules::UnBracketNotation;
 
 fn apply(input: &str) -> String {
@@ -276,4 +276,23 @@ class A { static() {} }
 
     let output = apply(input);
     assert_eq_normalized(&output, expected);
+}
+
+#[test]
+fn transforms_keys_written_as_template_literals() {
+    // Rolldown's minifier prints every string literal as a template literal.
+    // The input parser turns them into strings, so this runs the pipeline.
+    let input = r#"
+obj[`bar`];
+obj[`1`];
+obj[`b-c`];
+({ [`a`]: 1, [`__proto__`]: 2 });
+"#;
+    let expected = r#"
+obj.bar;
+obj[1];
+obj["b-c"];
+({ a: 1, ["__proto__"]: 2 });
+"#;
+    assert_eq_normalized(&render_pipeline(input), expected);
 }

@@ -9,6 +9,7 @@ use swc_core::ecma::codegen::{text_writer::JsWriter, Config, Emitter};
 use swc_core::ecma::parser::{lexer::Lexer, EsSyntax, Parser, StringInput, Syntax, TsSyntax};
 
 use crate::utils::paren::unwrap_parenthesized_function_args;
+use crate::utils::plain_template::quote_plain_templates;
 pub(crate) use crate::utils::swc_safety::apply_fixer;
 
 use super::line_index::LineIndex;
@@ -74,12 +75,13 @@ pub(super) fn parse_js_with_recovery_owned(
         }
     };
     unwrap_parenthesized_function_args(&mut parsed.module);
+    quote_plain_templates(&mut parsed.module);
     Ok(parsed)
 }
 
 /// Parse as a script. Output diagnostics use this to re-read emitted text
 /// that is not a module; it is never an input parse, so it skips
-/// [`unwrap_parenthesized_function_args`].
+/// [`unwrap_parenthesized_function_args`] and [`quote_plain_templates`].
 pub(super) fn parse_script_with_recovery(
     source: &str,
     filename: &str,
@@ -152,7 +154,7 @@ fn parse_source_file(
     }
 }
 
-pub(super) fn print_js(module: &Module, cm: Lrc<SourceMap>) -> Result<String> {
+pub(crate) fn print_js(module: &Module, cm: Lrc<SourceMap>) -> Result<String> {
     let mut output = Vec::new();
 
     {

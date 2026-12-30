@@ -124,6 +124,14 @@ carry meaning (`(a?.b).c`, `("use strict");`), and a matcher that reads
 another position, such as an IIFE callee, strips them itself. See
 `unwrap_parenthesized_function_args` in `crates/core/src/utils/paren.rs`.
 
+The same parses turn a template literal that is a plain string into a string
+literal (`` o[`id`] `` becomes `o["id"]`), because Rolldown's minifier prints
+every string that way and detectors and rules match `Lit::Str`. Tagged
+templates, templates with a line break, and templates that are a whole
+statement keep their form. See `quote_plain_templates` in
+`crates/core/src/utils/plain_template.rs`. The output therefore quotes these
+strings with `"` whichever form the input used.
+
 Input parses use the module goal. `parse_js*` reads an input the module goal
 rejects outright as a script when a script parse accepts it: a sloppy script
 may name a binding `yield`, `static`, or `await`, which fails a module parse

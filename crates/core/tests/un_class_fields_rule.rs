@@ -2063,3 +2063,50 @@ _Meter_gap = new WeakMap();
         assert!(!output.contains("#gap"), "{case}: {output}");
     }
 }
+
+#[test]
+fn define_property_fields_with_template_literal_keys_become_class_fields() {
+    // Babel's or Oxc's lowered fields after Rolldown's minifier, which prints
+    // every string literal as a template literal.
+    let input = r#"
+function D(e, t, n) {
+    return t in e ? Object.defineProperty(e, t, { value: n, enumerable: !0, configurable: !0, writable: !0 }) : e[t] = n, e;
+}
+export class Store {
+    constructor() {
+        D(this, `name`, `store`);
+        D(this, `data-id`, 1);
+    }
+}
+"#;
+    let expected = r#"
+export class Store {
+    name = "store";
+    "data-id" = 1;
+}
+"#;
+    assert_eq_normalized(&render(input), expected.trim());
+}
+
+#[test]
+fn public_field_helper_with_template_literal_keys_becomes_class_fields() {
+    // esbuild's `__publicField` output minified by Rolldown.
+    let input = r#"
+var d = Object.defineProperty;
+var n = (e, t, r) => t in e ? d(e, t, { enumerable: !0, configurable: !0, writable: !0, value: r }) : e[t] = r;
+var p = (e, t, r) => n(e, typeof t == `symbol` ? t : t + ``, r);
+export class Store {
+    constructor() {
+        p(this, `name`, `store`);
+        p(this, `size`, 1);
+    }
+}
+"#;
+    let expected = r#"
+export class Store {
+    name = "store";
+    size = 1;
+}
+"#;
+    assert_eq_normalized(&render(input), expected.trim());
+}

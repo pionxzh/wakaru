@@ -2045,3 +2045,25 @@ fn first_assign_target_context(module: &swc_core::ecma::ast::Module) -> SyntaxCo
     };
     id.ctxt
 }
+
+#[test]
+fn enum_iife_with_template_literal_strings_becomes_object() {
+    // Rolldown's minifier prints every string literal as a template literal.
+    let input = r#"
+var Mode;
+(function(e) {
+    e[e.Off = 0] = `Off`;
+    e.Dark = `dark`;
+})(Mode || (Mode = {}));
+use(Mode);
+"#;
+    let expected = r#"
+const Mode = {
+    Off: 0,
+    0: "Off",
+    Dark: "dark"
+};
+use(Mode);
+"#;
+    assert_eq_normalized(&crate::common::render(input), expected);
+}

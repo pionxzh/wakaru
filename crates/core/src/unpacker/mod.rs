@@ -1826,6 +1826,7 @@ fn parse_es_module_with_recovery(
     match (parsed, parser_errors.is_empty()) {
         (Ok(mut module), _) => {
             crate::utils::paren::unwrap_parenthesized_function_args(&mut module);
+            crate::utils::plain_template::quote_plain_templates(&mut module);
             Ok((module, parser_errors))
         }
         (Err(error), true) => Err(anyhow::anyhow!("failed to parse {filename}: {error:?}")),

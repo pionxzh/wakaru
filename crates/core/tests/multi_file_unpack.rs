@@ -6724,6 +6724,48 @@ fn exported_factory_that_only_other_chunks_call_splits_with_its_runtime() {
 }
 
 #[test]
+fn require_specifier_written_as_a_template_literal_unpacks_like_a_string() {
+    // Some Rolldown releases print `require` specifiers as template literals.
+    let unpack = |specifier: &str| {
+        let output = unpack_files(
+            vec![
+                UnpackInput {
+                    filename: "consumer.js".to_string(),
+                    source: format!(
+                        r#""use strict";
+Object.defineProperty(exports, "__esModule", {{ value: true }});
+var lib = require("./lib.js");
+var wrapped = lib.wrap(require({specifier}));
+exports.run = function () {{ return wrapped; }};
+"#
+                    ),
+                },
+                UnpackInput {
+                    filename: "lib.js".to_string(),
+                    source: "exports.wrap = function (m) { return [m]; };\n".to_string(),
+                },
+                UnpackInput {
+                    filename: "beta.js".to_string(),
+                    source: "exports.value = 1;\n".to_string(),
+                },
+            ],
+            DecompileOptions::default(),
+        )
+        .expect("plain multi-file inputs should decompile through unpack barrier");
+        assert_valid_module_graph(&output.modules);
+        (output.modules, format!("{:?}", output.warnings))
+    };
+    let (modules, warnings) = unpack("`./beta.js`");
+    let consumer = &modules
+        .iter()
+        .find(|(name, _)| name == "consumer.js")
+        .expect("consumer module should exist")
+        .1;
+    assert!(consumer.contains(r#"from "./beta.js""#), "{consumer}");
+    assert_eq!((modules, warnings), unpack(r#""./beta.js""#));
+}
+
+#[test]
 fn imported_helper_require_without_a_literal_source_keeps_the_module_commonjs() {
     // shape: hypothetical. An imported function wraps a require whose
     // argument is not one string literal. The Phase 2 stage that hoists
@@ -6731,7 +6773,6 @@ fn imported_helper_require_without_a_literal_source_keeps_the_module_commonjs() 
     // consumer must not become ESM around the require; a literal source
     // still becomes an import.
     for (arg, recovered) in [
-        ("`./beta.js`", false),
         (r#""./be" + "ta.js""#, false),
         ("lib.name", false),
         (r#"("./beta.js")"#, true),

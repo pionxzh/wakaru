@@ -9707,3 +9707,19 @@ fn a_guarded_getter_of_another_name_is_not_an_export_star() {
         assert!(!output.contains("export *"), "{source}\n{output}");
     }
 }
+
+#[test]
+fn commonjs_strings_written_as_template_literals_recover() {
+    // Some Rolldown releases print `require` specifiers and the `__esModule`
+    // name of a minified CommonJS chunk as template literals.
+    let input = r#"
+"use strict";
+Object.defineProperty(exports, `__esModule`, { value: true });
+var a = require(`dep-view`);
+exports.run = () => a.view(`x`);
+"#;
+    let output = crate::common::render(input);
+    assert!(output.contains(r#"from "dep-view""#), "{output}");
+    assert!(output.contains("export const run"), "{output}");
+    assert!(!output.contains("__esModule"), "{output}");
+}

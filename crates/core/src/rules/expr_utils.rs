@@ -5,11 +5,12 @@ pub(crate) use crate::utils::matchers::{is_unresolved_ident, is_unresolved_undef
 
 /// The string value of a string literal, whichever quote it is printed with.
 ///
-/// Some minifiers (the oxc printer behind Rolldown, for one) print every
-/// string literal as a template literal with no substitutions: `"id"` comes
-/// out as `` `id` ``. At runtime the two are the same string, so a rule that
-/// *reads* a string literal (a helper's key list, a `typeof` comparand, a
-/// name) should accept both. Returns the value of a `Lit::Str`, or the cooked
+/// The input parsers turn most templates with no substitutions into string
+/// literals (`quote_plain_templates` in `utils/plain_template.rs`). The ones
+/// they keep, such as a template with a line break, are still plain strings at
+/// runtime, so a rule that *reads* a string literal (a helper's key list, a
+/// `typeof` comparand, a name) should accept both. Returns the value of a
+/// `Lit::Str`, or the cooked
 /// value of a template with exactly one quasi and no expressions. A tagged
 /// template is a different node (`Expr::TaggedTpl`) and never matches, and a
 /// template whose segment has no cooked value (an invalid escape) returns
