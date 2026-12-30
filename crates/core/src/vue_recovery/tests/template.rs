@@ -1248,6 +1248,40 @@ export function render(_ctx, _cache) {{
 }
 
 #[test]
+fn recovers_show_directive_that_unpacking_split_off_the_runtime() {
+    let output = recover_source_with_imports(
+        r#"
+import { v } from "../assets/vendor-vue.js";
+import { withDirectives, openBlock, createElementBlock } from "vue";
+export function render(_ctx, _cache) {
+  return withDirectives((openBlock(), createElementBlock("p", null, "text", 512)), [[v, _ctx.open]]);
+}
+"#,
+        |specifier| {
+            let source = match specifier {
+                "../assets/vendor-vue.js" => {
+                    r#"
+import { S as s_1 } from "./vendor-vue/chunk_S.js";
+export { s_1 as v };
+"#
+                }
+                "../assets/vendor-vue/chunk_S.js" => {
+                    r#"
+export const S = { name: "show", beforeMount(e) {} };
+"#
+                }
+                _ => return None,
+            };
+            Some(source.to_string())
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    assert!(output.contains("<p v-show=\"open\">text</p>"), "{output}");
+}
+
+#[test]
 fn recovers_component_created_with_the_element_helper() {
     // Vue 3.0 and 3.1 have one `createVNode` for elements and components.
     let output = recover_vue_sfc_source_from_js(

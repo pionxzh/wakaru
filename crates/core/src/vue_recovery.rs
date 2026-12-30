@@ -633,7 +633,11 @@ fn collect_imported_vue_metadata(
             let resolved = resolve_import(&source).unwrap_or_default();
             let source_metadata = ResolvedImportMetadata {
                 component_exports: component_exports_from_source(&resolved).unwrap_or_default(),
-                directive_exports: directive_exports_from_source(&resolved),
+                directive_exports: directive_exports_from_source(
+                    &resolved,
+                    &source,
+                    resolve_import,
+                ),
                 composable_ref_props: imports::composable_ref_props_from_source(&resolved),
                 vue_helper_exports: vue_helper_exports_from_source(&resolved),
             };
@@ -709,12 +713,19 @@ fn collect_imported_vue_metadata(
     Ok(metadata)
 }
 
-fn directive_exports_from_source(source: &str) -> HashMap<String, String> {
+/// The directives that the module `source`, which is imported as `specifier`,
+/// exports under each name.
+fn directive_exports_from_source(
+    source: &str,
+    specifier: &str,
+    resolve_import: &mut dyn FnMut(&str) -> Option<String>,
+) -> HashMap<String, String> {
     let cm: Lrc<SourceMap> = Default::default();
     let Ok(module) = parse_module(source, cm) else {
         return HashMap::default();
     };
-    let local_directives = local_directive_bindings(&module);
+    let mut local_directives = local_directive_bindings(&module);
+    local_directives.extend(split_directive_bindings(&module, specifier, resolve_import));
     let mut exported = HashMap::default();
 
     for item in &module.body {
@@ -761,6 +772,49 @@ fn directive_exports_from_source(source: &str) -> HashMap<String, String> {
     }
 
     exported
+}
+
+/// The directives that a module imports from the files that unpacking split off it,
+/// which are `<module>/chunk_*.js`.
+fn split_directive_bindings(
+    module: &Module,
+    specifier: &str,
+    resolve_import: &mut dyn FnMut(&str) -> Option<String>,
+) -> HashMap<String, String> {
+    let mut bindings = HashMap::default();
+    let (directory, file) = specifier.rsplit_once('/').unwrap_or((".", specifier));
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let split_prefix = format!("./{stem}/chunk_");
+    for item in &module.body {
+        let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
+            continue;
+        };
+        let source = wtf8_to_string(&import.src.value);
+        if !source.starts_with(&split_prefix) {
+            continue;
+        }
+        let split = format!("{directory}/{}", source.trim_start_matches("./"));
+        let Some(split_module) = resolve_import(&split)
+            .and_then(|source| parse_module(&source, Default::default()).ok())
+        else {
+            continue;
+        };
+        // These files export each binding under its own name.
+        let directives = local_directive_bindings(&split_module);
+        for specifier in &import.specifiers {
+            let ImportSpecifier::Named(named) = specifier else {
+                continue;
+            };
+            let imported = named
+                .imported
+                .as_ref()
+                .map_or_else(|| named.local.sym.to_string(), module_export_name);
+            if let Some(name) = directives.get(&imported) {
+                bindings.insert(named.local.sym.to_string(), name.clone());
+            }
+        }
+    }
+    bindings
 }
 
 fn local_directive_bindings(module: &Module) -> HashMap<String, String> {
