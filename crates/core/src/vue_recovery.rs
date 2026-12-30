@@ -31,6 +31,7 @@ mod imports;
 mod js_refs;
 mod locals;
 mod nodes;
+mod runtime_apis;
 mod script;
 mod script_imports;
 mod selection;
@@ -83,6 +84,10 @@ struct VueRecoveryContext {
     /// Whether the module contains the Vue runtime, so that helpers can be local
     /// functions.
     has_local_runtime: bool,
+    /// Bindings of Vue's `h` in a module that contains the Vue runtime. What a
+    /// call of `h` in a render function creates depends on its arguments, so its
+    /// helper is inferred like that of an unknown function.
+    render_functions: HashSet<Atom>,
     script_imports: HashMap<Atom, VueScriptImport>,
     setup_script_import_refs: HashSet<Atom>,
     object_bindings: HashMap<Atom, ObjectLit>,
@@ -412,7 +417,10 @@ fn recover_vue_sfcs_from_js_inner(
             ImportedVueMetadata::default()
         };
         let has_local_runtime = defines_vue_runtime(&module);
+        let unresolved_ctxt = SyntaxContext::empty().apply_mark(unresolved_mark);
         if has_local_runtime {
+            let (_, builtins) = runtime_component_bindings(&module);
+            runtime_apis::import_runtime_apis(&mut module, &builtins, unresolved_ctxt);
             imported_metadata.record_local_runtime(&module);
         }
         let mut composable_ref_props = imported_metadata.composable_ref_props;
@@ -423,8 +431,13 @@ fn recover_vue_sfcs_from_js_inner(
             imported_metadata.component_bindings,
             composable_ref_props,
         );
-        ctx.unresolved_ctxt = SyntaxContext::empty().apply_mark(unresolved_mark);
+        ctx.unresolved_ctxt = unresolved_ctxt;
         ctx.has_local_runtime = has_local_runtime;
+        if has_local_runtime {
+            ctx.render_functions = take_render_functions(&mut ctx.vue_helpers);
+            ctx.vue_helper_candidates
+                .extend(ctx.render_functions.iter().cloned());
+        }
         ctx.directive_bindings
             .extend(imported_metadata.directive_bindings);
         ctx.vue_helper_candidates
@@ -445,6 +458,16 @@ fn recover_vue_sfcs_from_js_inner(
         }
         Ok(recovered)
     })
+}
+
+fn take_render_functions(vue_helpers: &mut HashMap<Atom, VueHelper>) -> HashSet<Atom> {
+    let locals = vue_helpers
+        .iter()
+        .filter(|(_, helper)| matches!(helper, VueHelper::Other(name) if name == "h"))
+        .map(|(local, _)| local.clone())
+        .collect::<HashSet<_>>();
+    vue_helpers.retain(|local, _| !locals.contains(local));
+    locals
 }
 
 fn recover_vue_sfc_from_render(

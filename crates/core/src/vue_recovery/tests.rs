@@ -11,6 +11,7 @@ mod hoisted_vnodes;
 mod local_runtime;
 mod recognition;
 mod ref_values;
+mod runtime_apis;
 mod script_setup;
 mod selection;
 mod single_arg_vnodes;

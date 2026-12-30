@@ -1,5 +1,7 @@
 use anyhow::Result;
+use swc_core::atoms::Atom;
 
+use crate::collections::HashSet;
 use crate::js_names::is_valid_identifier_name;
 
 use super::components::component_script_imports;
@@ -194,20 +196,27 @@ fn vue_script_import_line(
     for (_, _, helper) in ref_declarations {
         imports.push((helper.clone(), helper.clone()));
     }
+    // A helper can be a local function that the script includes.
+    let declared = local_declarations
+        .iter()
+        .flat_map(|declaration| &declaration.emitted_bindings)
+        .collect::<HashSet<_>>();
     for declaration in local_declarations {
         for local in super::stmt_ident_refs(&declaration.stmt) {
             if ctx.script_imports.contains_key(&local) {
                 continue;
             }
-            let Some(helper) = ctx.vue_helpers.get(&local) else {
+            let imported = if ctx.render_functions.contains(&local) {
+                "h"
+            } else if let Some(helper) = ctx.vue_helpers.get(&local) {
+                super::vue_helper_import_name(helper)
+            } else {
                 continue;
             };
-            imports.push((
-                super::vue_helper_import_name(helper).to_string(),
-                local.as_ref().to_string(),
-            ));
+            imports.push((imported.to_string(), local.as_ref().to_string()));
         }
     }
+    imports.retain(|(_, local)| !declared.contains(&Atom::from(local.as_str())));
     imports.sort();
     imports.dedup();
     if imports.is_empty() {

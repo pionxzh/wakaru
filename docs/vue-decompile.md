@@ -99,7 +99,9 @@ Supported shapes:
   transitions do. They are written without an import.
 - Components in the same file as the Vue runtime, as in an app that is bundled into
   one file. Hand-written render functions there, such as those of `RouterLink`,
-  are not recovered.
+  are not recovered. Their `<script setup>` imports Vue's public functions from
+  `vue`. The definitions identify them, by the internal classes and property names
+  that they use.
 - Component names from the file name of an imported chunk, such as `UserCard` from
   `./UserCard-AbCdEfGh.js`, when the component does not name itself. A file name
   that is only a hash, or a chunk that several components come from, gives no
@@ -117,7 +119,10 @@ Known gaps:
   handles common relative component imports, but unresolved or heavily rewritten
   dependencies are left as local bindings instead of fabricated imports.
 - The `<script setup>` of a component in the same file as the Vue runtime includes
-  the runtime functions that it uses, instead of imports from `vue`.
+  the runtime functions that recovery does not identify. These are some less common
+  functions, such as `withModifiers` and `normalizeClass`, and functions that a Vue
+  version defines in a form that recovery does not know. Runtime functions that
+  unpacking moves to a file of their own are imported from that file.
 - Dynamic component model arguments.
 - Multiple roots and advanced slot scopes beyond the covered fallback case.
 - Strong source-name recovery after aggressive minification/mangling when the

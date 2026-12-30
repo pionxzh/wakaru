@@ -1348,7 +1348,12 @@ fn recover_component_tag(
                 attrs: vec![is],
             }))
         }
-        Expr::Call(call) if is_vue_helper_candidate_call(call, ctx) => {
+        // The compiler wraps an imported component in `unref`, because the import
+        // can be a ref.
+        Expr::Call(call)
+            if helper_name(&call.callee, ctx) == Some(VueHelper::Unref)
+                || is_vue_helper_candidate_call(call, ctx) =>
+        {
             let Some(target) = call.args.first() else {
                 return Ok(None);
             };
