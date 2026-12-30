@@ -97,6 +97,9 @@ Supported shapes:
   `KeepAlive`, `Suspense`) imported from a bundled runtime chunk. The runtime
   chunk's source names them; without it, only props that are specific to
   transitions do. They are written without an import.
+- Components in the same file as the Vue runtime, as in an app that is bundled into
+  one file. Hand-written render functions there, such as those of `RouterLink`,
+  are not recovered.
 - Component names from the file name of an imported chunk, such as `UserCard` from
   `./UserCard-AbCdEfGh.js`, when the component does not name itself. A file name
   that is only a hash, or a chunk that several components come from, gives no
@@ -113,6 +116,8 @@ Known gaps:
 - Import reconstruction for recovered component dependencies is heuristic. It
   handles common relative component imports, but unresolved or heavily rewritten
   dependencies are left as local bindings instead of fabricated imports.
+- The `<script setup>` of a component in the same file as the Vue runtime includes
+  the runtime functions that it uses, instead of imports from `vue`.
 - Dynamic component model arguments.
 - Multiple roots and advanced slot scopes beyond the covered fallback case.
 - Strong source-name recovery after aggressive minification/mangling when the

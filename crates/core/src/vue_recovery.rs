@@ -8,7 +8,7 @@ use swc_core::ecma::ast::{
     ArrayLit, ArrowExpr, ArrowFunctionBody, AssignOp, AssignTarget, CallExpr, Callee, Decl,
     DefaultDecl, ExportDecl, ExportSpecifier, Expr, ExprStmt, FnDecl, Function, Ident,
     ImportSpecifier, Lit, MemberExpr, MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit,
-    ObjectPatProp, Pat, Prop, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt,
+    ObjectPatProp, Pat, Prop, PropName, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt,
 };
 use swc_core::ecma::parser::{lexer::Lexer, EsSyntax, Parser, StringInput, Syntax};
 use swc_core::ecma::transforms::base::resolver;
@@ -80,6 +80,9 @@ struct VueRecoveryContext {
     vue_helpers: HashMap<Atom, VueHelper>,
     vue_namespaces: HashSet<Atom>,
     vue_helper_candidates: HashSet<Atom>,
+    /// Whether the module contains the Vue runtime, so that helpers can be local
+    /// functions.
+    has_local_runtime: bool,
     script_imports: HashMap<Atom, VueScriptImport>,
     setup_script_import_refs: HashSet<Atom>,
     object_bindings: HashMap<Atom, ObjectLit>,
@@ -403,11 +406,15 @@ fn recover_vue_sfcs_from_js_inner(
         let unresolved_mark = Mark::new();
         let top_level_mark = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
-        let imported_metadata = if let Some(resolver) = import_resolver.as_deref_mut() {
+        let mut imported_metadata = if let Some(resolver) = import_resolver.as_deref_mut() {
             collect_imported_vue_metadata(&module, resolver)?
         } else {
             ImportedVueMetadata::default()
         };
+        let has_local_runtime = defines_vue_runtime(&module);
+        if has_local_runtime {
+            imported_metadata.record_local_runtime(&module);
+        }
         let mut composable_ref_props = imported_metadata.composable_ref_props;
         composable_ref_props.extend(imports::local_composable_ref_props_from_module(&module));
         let mut ctx = collect_context(
@@ -417,6 +424,7 @@ fn recover_vue_sfcs_from_js_inner(
             composable_ref_props,
         );
         ctx.unresolved_ctxt = SyntaxContext::empty().apply_mark(unresolved_mark);
+        ctx.has_local_runtime = has_local_runtime;
         ctx.directive_bindings
             .extend(imported_metadata.directive_bindings);
         ctx.vue_helper_candidates
@@ -546,6 +554,23 @@ struct ImportedVueMetadata {
     directive_bindings: HashMap<Atom, String>,
     composable_ref_props: HashMap<Atom, HashSet<Atom>>,
     vue_helper_candidates: HashSet<Atom>,
+}
+
+impl ImportedVueMetadata {
+    /// Record what a module that contains the Vue runtime itself offers to its own
+    /// components, which refer to it by local names instead of imports.
+    fn record_local_runtime(&mut self, module: &Module) {
+        self.vue_helper_candidates
+            .extend(local_runtime_function_names(module));
+        let (components, builtins) = runtime_component_bindings(module);
+        for (local, component) in components {
+            self.component_bindings.entry(local).or_insert(component);
+        }
+        self.builtin_components.extend(builtins);
+        for (local, directive) in local_directive_bindings(module) {
+            self.directive_bindings.insert(local.into(), directive);
+        }
+    }
 }
 
 struct ResolvedImportMetadata {
@@ -877,6 +902,28 @@ fn is_imported_block_helper_call(call: &CallExpr, imported: &HashSet<Atom>) -> b
         )
 }
 
+/// Whether `module` contains the function that creates Vue's vnodes, which are
+/// objects with a `__v_isVNode` property.
+fn defines_vue_runtime(module: &Module) -> bool {
+    let mut finder = VNodeObjectFinder { found: false };
+    module.visit_with(&mut finder);
+    finder.found
+}
+
+struct VNodeObjectFinder {
+    found: bool,
+}
+
+impl Visit for VNodeObjectFinder {
+    fn visit_prop_name(&mut self, name: &PropName) {
+        if prop_name(name).as_deref() == Some("__v_isVNode") {
+            self.found = true;
+            return;
+        }
+        name.visit_children_with(self);
+    }
+}
+
 fn is_likely_vue_runtime_module(module: &Module) -> bool {
     let mut detector = VueRuntimeMarkerDetector { found: false };
     module.visit_with(&mut detector);
@@ -1066,22 +1113,76 @@ fn component_exports_from_source(source: &str) -> Result<ComponentExports> {
 }
 
 fn component_exports_from_module(module: &Module) -> ComponentExports {
-    let mut component_bindings = collect_local_component_bindings(module);
-    let mut builtin_bindings = HashMap::default();
-    if is_likely_vue_runtime_module(module) {
-        component_bindings.retain(|local, name| {
-            if is_builtin_component(name) {
-                builtin_bindings.insert(local.clone(), name.clone());
-                return false;
-            }
-            true
-        });
-        collect_transition_bindings(module, &mut builtin_bindings);
-    }
+    let (component_bindings, builtin_bindings) = if is_likely_vue_runtime_module(module) {
+        runtime_component_bindings(module)
+    } else {
+        (collect_local_component_bindings(module), HashMap::default())
+    };
     ComponentExports {
         components: collect_component_exports(module, &component_bindings),
         builtins: collect_component_exports(module, &builtin_bindings),
     }
+}
+
+/// The component bindings of a module with the Vue runtime in it: those of the
+/// app and its packages, and those of Vue's own components.
+fn runtime_component_bindings(module: &Module) -> (HashMap<Atom, String>, HashMap<Atom, String>) {
+    let mut component_bindings = collect_local_component_bindings(module);
+    let mut builtin_bindings = HashMap::default();
+    component_bindings.retain(|local, name| {
+        if is_builtin_component(name) {
+            builtin_bindings.insert(local.clone(), name.clone());
+            return false;
+        }
+        true
+    });
+    collect_transition_bindings(module, &mut builtin_bindings);
+    (component_bindings, builtin_bindings)
+}
+
+/// The bindings of a module with the Vue runtime in it that can be helpers:
+/// top-level functions, their aliases, symbols such as `Fragment`, and imports of
+/// the parts that unpacking split off.
+fn local_runtime_function_names(module: &Module) -> HashSet<Atom> {
+    let mut names = HashSet::default();
+    for item in &module.body {
+        if let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item {
+            if wtf8_to_string(&import.src.value).starts_with('.') {
+                names.extend(import.specifiers.iter().filter_map(|specifier| {
+                    let ImportSpecifier::Named(named) = specifier else {
+                        return None;
+                    };
+                    Some(named.local.sym.clone())
+                }));
+            }
+            continue;
+        }
+        let (ModuleItem::Stmt(Stmt::Decl(decl))
+        | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { decl, .. }))) = item
+        else {
+            continue;
+        };
+        match decl {
+            Decl::Fn(function) => {
+                names.insert(function.ident.sym.clone());
+            }
+            Decl::Var(var) => {
+                for decl in &var.decls {
+                    let (Pat::Ident(binding), Some(init)) = (&decl.name, &decl.init) else {
+                        continue;
+                    };
+                    if matches!(
+                        context::unwrap_paren_expr(init),
+                        Expr::Fn(_) | Expr::Arrow(_) | Expr::Ident(_) | Expr::Call(_)
+                    ) {
+                        names.insert(binding.id.sym.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// Bindings of `Transition` in a Vue runtime module. It is a function component,
@@ -2049,7 +2150,14 @@ fn render_uses_vue_helper(render: RenderSource<'_>, ctx: &VueRecoveryContext) ->
 
     impl Visit for Finder<'_> {
         fn visit_call_expr(&mut self, call: &CallExpr) {
-            if helper_name(&call.callee, self.ctx).is_some() {
+            let is_evidence = |helper: VueHelper| {
+                // Next to the runtime, hand-written render functions of Vue and its
+                // packages call the same helpers. Only compiled templates open
+                // blocks and render slots with a helper.
+                !self.ctx.has_local_runtime
+                    || matches!(helper, VueHelper::OpenBlock | VueHelper::RenderSlot)
+            };
+            if helper_name(&call.callee, self.ctx).is_some_and(is_evidence) {
                 self.found = true;
                 return;
             }
