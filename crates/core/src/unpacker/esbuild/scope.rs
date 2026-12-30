@@ -4,8 +4,9 @@ use swc_core::atoms::Atom;
 use swc_core::common::sync::Lrc;
 use swc_core::common::{Mark, SourceMap, Span, Spanned};
 use swc_core::ecma::ast::{
-    ArrowExpr, CallExpr, Callee, Decl, ExportDecl, ExportSpecifier, Expr, Function, Ident,
-    MemberProp, ModuleDecl, ModuleExportName, ModuleItem, Pat, Stmt,
+    ArrowExpr, CallExpr, Callee, ClassDecl, Decl, ExportDecl, ExportSpecifier, Expr, FnDecl,
+    Function, Ident, MemberProp, ModuleDecl, ModuleExportName, ModuleItem, Pat, Stmt,
+    VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
@@ -1458,6 +1459,21 @@ impl EagerRefCollector {
 impl Visit for EagerRefCollector {
     fn visit_ident(&mut self, ident: &Ident) {
         self.references.insert((ident.sym.clone(), ident.ctxt));
+    }
+
+    // Declaring a name does not read it. Counting the name as read would make every
+    // function that calls itself look called while the module evaluates.
+    fn visit_fn_decl(&mut self, _: &FnDecl) {}
+
+    fn visit_class_decl(&mut self, class: &ClassDecl) {
+        class.class.visit_with(self);
+    }
+
+    fn visit_var_declarator(&mut self, declarator: &VarDeclarator) {
+        if !matches!(declarator.name, Pat::Ident(_)) {
+            declarator.name.visit_with(self);
+        }
+        declarator.init.visit_with(self);
     }
 
     fn visit_function(&mut self, _: &Function) {}

@@ -5363,6 +5363,35 @@ fn recursive_guards_need_an_early_root_to_block_entry_linkage() {
     }
 }
 
+/// A reference to itself does not make a declaration run while its module
+/// evaluates.
+#[test]
+fn self_reference_is_not_an_early_root() {
+    for (declaration, call) in [
+        (
+            "function read(n) { return n ? read(n - 1) : shared; }",
+            "read(1)",
+        ),
+        ("const read = (n) => n ? read(n - 1) : shared;", "read(1)"),
+        (
+            "class Read { next() { return new Read(); } get() { return shared; } }",
+            "new Read().get()",
+        ),
+    ] {
+        for (initializer, expected_import) in [("0", true), (call, false)] {
+            let body = format!("{declaration}\nconst value = {initializer};");
+            let bundle = entry_state_bundle("null").replace("const value = null;", &body);
+            let raw_pairs = expect_unpack_raw(&bundle);
+            let ns_a = &raw_pairs.iter().find(|(n, _)| n == "ns_a.js").unwrap().1;
+            assert_eq!(
+                ns_a.contains("import { shared } from \"./entry.js\";"),
+                expected_import,
+                "{body}\n{ns_a}"
+            );
+        }
+    }
+}
+
 #[test]
 fn namespace_exposure_propagates_through_guard_calls() {
     let bundle = entry_state_bundle("null")
