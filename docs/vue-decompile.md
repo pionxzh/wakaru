@@ -97,6 +97,11 @@ Supported shapes:
   `KeepAlive`, `Suspense`) imported from a bundled runtime chunk. The runtime
   chunk's source names them; without it, only props that are specific to
   transitions do. They are written without an import.
+- Component names from the file name of an imported chunk, such as `UserCard` from
+  `./UserCard-AbCdEfGh.js`, when the component does not name itself. A file name
+  that is only a hash, or a chunk that several components come from, gives no
+  name: the import keeps its own, and `<component :is="...">` is used when that is
+  not a tag name.
 - Named slots with fallback text from `renderSlot(...)`.
 - Runtime directives from `withDirectives(...)`, including `v-model` text
   inputs, `v-show`, directive arguments, modifiers, and custom

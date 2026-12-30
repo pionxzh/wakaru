@@ -3,6 +3,7 @@ use crate::vue_template::{VueAttr, VueExpr};
 
 mod attrs_events;
 mod builtin_components;
+mod chunk_names;
 mod computed;
 mod es5_lowered;
 mod helper_aliases;

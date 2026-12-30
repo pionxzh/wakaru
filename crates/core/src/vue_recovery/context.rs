@@ -6,7 +6,7 @@ use swc_core::common::{sync::Lrc, SourceMap, SyntaxContext, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrayLit, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignTarget, BinaryOp, CallExpr, Callee,
     CatchClause, ClassDecl, CondExpr, Decl, ExportDecl, ExportSpecifier, Expr, ExprOrSpread,
-    FnDecl, Function, Ident, IfStmt, ImportSpecifier, Lit, MemberExpr, MemberProp, Module,
+    FnDecl, Function, Id, Ident, IfStmt, ImportSpecifier, Lit, MemberExpr, MemberProp, Module,
     ModuleDecl, ModuleItem, ObjectLit, ObjectPat, ObjectPatProp, Param, ParenExpr, Pat, Prop,
     PropName, PropOrSpread, ReturnStmt, SeqExpr, SimpleAssignTarget, Stmt, UnaryOp, UpdateExpr,
     VarDecl, VarDeclKind, VarDeclarator,
@@ -452,21 +452,26 @@ pub(super) fn collect_context(
         ..Default::default()
     };
     ctx.top_level_binding_ctxts = top_level_binding_ctxts(module);
+    let shared_sources = sources_of_several_components(module, &ctx.component_bindings);
     for item in &module.body {
         match item {
             ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => {
                 let source = wtf8_to_string(&import.src.value);
                 let imported_component = vue_component_name_from_source(&source);
+                let named_component = imported_component
+                    .as_ref()
+                    .filter(|_| !shared_sources.contains(&source));
                 for specifier in &import.specifiers {
                     match specifier {
                         ImportSpecifier::Named(named) => {
-                            if let Some(component) = &imported_component {
+                            if let Some(component) = named_component {
                                 ctx.component_bindings
                                     .entry(named.local.sym.clone())
                                     .or_insert_with(|| {
                                         preferred_imported_component_name(
                                             &named.local.sym,
                                             component,
+                                            &source,
                                         )
                                     });
                             }
@@ -516,6 +521,7 @@ pub(super) fn collect_context(
                                         preferred_imported_component_name(
                                             &default.local.sym,
                                             component,
+                                            &source,
                                         )
                                     });
                             }
@@ -539,6 +545,7 @@ pub(super) fn collect_context(
                                         preferred_imported_component_name(
                                             &namespace.local.sym,
                                             component,
+                                            &source,
                                         )
                                     });
                             }
@@ -1285,20 +1292,75 @@ pub(super) fn component_name_from_options(object: &ObjectLit) -> Option<String> 
     })
 }
 
+/// Sources that more than one component may come from, so that the file name
+/// cannot tell which of them it names. An import the module calls is a function
+/// and not a component.
+fn sources_of_several_components(
+    module: &Module,
+    component_bindings: &HashMap<Atom, String>,
+) -> HashSet<String> {
+    let mut called = CalledIdentCollector::default();
+    module.visit_with(&mut called);
+
+    let mut seen = HashSet::default();
+    let mut shared = HashSet::default();
+    for item in &module.body {
+        let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
+            continue;
+        };
+        let source = wtf8_to_string(&import.src.value);
+        let file_component = vue_component_name_from_source(&source);
+        for specifier in &import.specifiers {
+            let ImportSpecifier::Named(named) = specifier else {
+                continue;
+            };
+            let takes_file_name = match component_bindings.get(&named.local.sym) {
+                Some(component) => Some(component) == file_component.as_ref(),
+                None => !called.idents.contains(&named.local.to_id()),
+            };
+            if takes_file_name && !seen.insert(source.clone()) {
+                shared.insert(source.clone());
+            }
+        }
+    }
+    shared
+}
+
+#[derive(Default)]
+struct CalledIdentCollector {
+    idents: HashSet<Id>,
+}
+
+impl Visit for CalledIdentCollector {
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        if let Some(callee) = call_callee_ident(call) {
+            self.idents.insert(callee.to_id());
+        }
+        call.visit_children_with(self);
+    }
+}
+
+fn source_file_name(source: &str) -> &str {
+    source.rsplit(['/', '\\']).next().unwrap_or(source)
+}
+
+fn source_file_stem(source: &str) -> Option<&str> {
+    let file = source_file_name(source);
+    file.strip_suffix(".mjs")
+        .or_else(|| file.strip_suffix(".js"))
+}
+
 fn vue_component_name_from_source(source: &str) -> Option<String> {
-    let file = source
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(source)
-        .trim_start_matches("./");
+    let file = source_file_name(source);
     if source.contains(".vue") {
         let name = file.split(".vue").next()?;
         return (!name.is_empty()).then(|| name.to_string());
     }
 
-    let stem = file
-        .strip_suffix(".mjs")
-        .or_else(|| file.strip_suffix(".js"))?;
+    let stem = source_file_stem(source)?;
+    if is_chunk_hash(stem) {
+        return None;
+    }
     let name = stem
         .split('-')
         .next()
@@ -1313,9 +1375,41 @@ fn vue_component_name_from_source(source: &str) -> Option<String> {
     (starts_with_uppercase && !name.is_empty()).then(|| name.to_string())
 }
 
-fn preferred_imported_component_name(local: &Atom, inferred: &str) -> String {
+/// Whether a file stem is only a content hash, as in Nuxt's `AbCd1234.js`.
+/// Rollup writes 8 base64url characters, and adds a number when two chunks get
+/// the same name. A stem of letters alone can also be a word, such as
+/// `Settings` or `UserCard`.
+fn is_chunk_hash(stem: &str) -> bool {
+    const HASH_LEN: usize = 8;
+    let Some((hash, number)) = stem.split_at_checked(HASH_LEN) else {
+        return false;
+    };
+    if !number.chars().all(|ch| ch.is_ascii_digit())
+        || !hash
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        return false;
+    }
+    !hash.chars().all(|ch| ch.is_ascii_alphabetic()) || !is_pascal_case_words(hash)
+}
+
+/// Whether `name` splits at its capital letters into words with a vowel each.
+fn is_pascal_case_words(name: &str) -> bool {
+    let mut has_vowel = true;
+    for ch in name.chars() {
+        if ch.is_ascii_uppercase() && !std::mem::take(&mut has_vowel) {
+            return false;
+        }
+        has_vowel |= matches!(ch.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+    }
+    has_vowel
+}
+
+fn preferred_imported_component_name(local: &Atom, inferred: &str, source: &str) -> String {
     let local = local.as_ref();
     let looks_authored = !is_likely_generated_alias(local)
+        && !is_name_with_chunk_hash(local, inferred, source)
         && local
             .chars()
             .next()
@@ -1328,6 +1422,19 @@ fn preferred_imported_component_name(local: &Atom, inferred: &str) -> String {
     } else {
         inferred.to_string()
     }
+}
+
+/// Whether `local` is the whole stem of a `Name-<hash>.js` source, as in
+/// `import BoxBcdfGhjK from "./Box-BcdfGhjK.js"`.
+fn is_name_with_chunk_hash(local: &str, inferred: &str, source: &str) -> bool {
+    let Some(stem) = source_file_stem(source) else {
+        return false;
+    };
+    local.len() > inferred.len()
+        && stem
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .eq(local.chars())
 }
 
 mod helper_inference;
