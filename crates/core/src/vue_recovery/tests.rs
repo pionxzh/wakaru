@@ -12,6 +12,7 @@ mod local_runtime;
 mod recognition;
 mod ref_values;
 mod runtime_apis;
+mod scope_ids;
 mod script_setup;
 mod selection;
 mod single_arg_vnodes;

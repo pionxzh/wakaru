@@ -16,6 +16,7 @@ use super::expressions::{
     unsupported_vnode_children_expr,
 };
 use super::helpers::{helper_name, is_fragment_tag, VueHelper};
+use super::scope_ids::remove_scope_id_attrs;
 use super::slots::{
     recover_called_slot, recover_component_children as recover_slot_component_children,
     recover_direct_slot, recover_slot, recover_slot_binding, slot_pat,
@@ -892,7 +893,7 @@ fn recover_static_vnode(args: &[ExprOrSpread], ctx: &VueRecoveryContext) -> Resu
         return Ok(unsupported_vnode_children_expr("createStaticVNode()"));
     };
     if let Some(html) = string_lit(html_arg.expr.as_ref()) {
-        return Ok(VueNode::RawHtml(html));
+        return Ok(VueNode::RawHtml(remove_scope_id_attrs(&html)));
     }
     Ok(raw_expr(clean_expr(
         &print_expr(html_arg.expr.as_ref(), ctx)?,

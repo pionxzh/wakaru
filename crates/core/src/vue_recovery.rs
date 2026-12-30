@@ -32,6 +32,7 @@ mod js_refs;
 mod locals;
 mod nodes;
 mod runtime_apis;
+mod scope_ids;
 mod script;
 mod script_imports;
 mod selection;
@@ -411,6 +412,7 @@ fn recover_vue_sfcs_from_js_inner(
         let unresolved_mark = Mark::new();
         let top_level_mark = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
+        scope_ids::unwrap_hoisted_vnodes(&mut module);
         let mut imported_metadata = if let Some(resolver) = import_resolver.as_deref_mut() {
             collect_imported_vue_metadata(&module, resolver)?
         } else {
@@ -437,6 +439,9 @@ fn recover_vue_sfcs_from_js_inner(
             ctx.render_functions = take_render_functions(&mut ctx.vue_helpers);
             ctx.vue_helper_candidates
                 .extend(ctx.render_functions.iter().cloned());
+        }
+        for wrapper in scope_ids::slot_wrappers(&module) {
+            ctx.vue_helpers.insert(wrapper, VueHelper::WithCtx);
         }
         ctx.directive_bindings
             .extend(imported_metadata.directive_bindings);
