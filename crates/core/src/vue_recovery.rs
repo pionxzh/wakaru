@@ -5,10 +5,10 @@ use anyhow::{anyhow, Result};
 use swc_core::atoms::Atom;
 use swc_core::common::{sync::Lrc, FileName, Mark, SourceMap, SyntaxContext, DUMMY_SP, GLOBALS};
 use swc_core::ecma::ast::{
-    ArrayLit, ArrowExpr, ArrowFunctionBody, CallExpr, Decl, DefaultDecl, ExportDecl,
-    ExportSpecifier, Expr, ExprStmt, FnDecl, Function, Ident, ImportSpecifier, Lit, MemberExpr,
-    MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit, ObjectPatProp, Pat, Prop, PropOrSpread,
-    ReturnStmt, Stmt,
+    ArrayLit, ArrowExpr, ArrowFunctionBody, AssignOp, AssignTarget, CallExpr, Callee, Decl,
+    DefaultDecl, ExportDecl, ExportSpecifier, Expr, ExprStmt, FnDecl, Function, Ident,
+    ImportSpecifier, Lit, MemberExpr, MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit,
+    ObjectPatProp, Pat, Prop, PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt,
 };
 use swc_core::ecma::parser::{lexer::Lexer, EsSyntax, Parser, StringInput, Syntax};
 use swc_core::ecma::transforms::base::resolver;
@@ -54,7 +54,7 @@ use locals::{
     unique_script_local_binding, VueSetupLocalBinding, VueSetupRefBinding, VueSetupScriptBinding,
     VueSetupValueBinding,
 };
-use nodes::recover_render_root;
+use nodes::{is_builtin_component, recover_render_root};
 use script::VueSetupScriptPlan;
 use script_imports::VueScriptImport;
 #[cfg(test)]
@@ -421,6 +421,10 @@ fn recover_vue_sfcs_from_js_inner(
             .extend(imported_metadata.directive_bindings);
         ctx.vue_helper_candidates
             .extend(imported_metadata.vue_helper_candidates);
+        for (local, name) in imported_metadata.builtin_components {
+            ctx.component_bindings.remove(&local);
+            ctx.vue_helpers.insert(local, VueHelper::Other(name));
+        }
         let renders = find_render_sources(&module, preferred_component_name);
         let mut recovered = Vec::new();
         for render in renders {
@@ -536,6 +540,8 @@ fn has_recovered_template_structure(node: &VueNode) -> bool {
 
 #[derive(Default)]
 struct ImportedVueMetadata {
+    /// Imports of the components Vue itself provides, such as `Transition`.
+    builtin_components: HashMap<Atom, String>,
     component_bindings: HashMap<Atom, String>,
     directive_bindings: HashMap<Atom, String>,
     composable_ref_props: HashMap<Atom, HashSet<Atom>>,
@@ -543,7 +549,7 @@ struct ImportedVueMetadata {
 }
 
 struct ResolvedImportMetadata {
-    component_exports: HashMap<String, String>,
+    component_exports: ComponentExports,
     directive_exports: HashMap<String, String>,
     composable_ref_props: HashMap<String, HashSet<Atom>>,
     vue_helper_exports: HashSet<String>,
@@ -599,11 +605,11 @@ fn collect_imported_vue_metadata(
                         .as_ref()
                         .map(module_export_name)
                         .unwrap_or_else(|| named.local.sym.to_string());
-                    if let Some(component) = source_metadata.component_exports.get(&imported) {
-                        metadata
-                            .component_bindings
-                            .insert(named.local.sym.clone(), component.clone());
-                    }
+                    source_metadata.component_exports.record_import(
+                        &imported,
+                        &named.local.sym,
+                        &mut metadata,
+                    );
                     if let Some(directive) = source_metadata.directive_exports.get(&imported) {
                         metadata
                             .directive_bindings
@@ -621,11 +627,11 @@ fn collect_imported_vue_metadata(
                     }
                 }
                 ImportSpecifier::Default(default) => {
-                    if let Some(component) = source_metadata.component_exports.get("default") {
-                        metadata
-                            .component_bindings
-                            .insert(default.local.sym.clone(), component.clone());
-                    }
+                    source_metadata.component_exports.record_import(
+                        "default",
+                        &default.local.sym,
+                        &mut metadata,
+                    );
                     if let Some(directive) = source_metadata.directive_exports.get("default") {
                         metadata
                             .directive_bindings
@@ -1010,7 +1016,33 @@ fn collect_exported_pat_names(pat: &Pat, names: &mut HashSet<String>) {
     }
 }
 
-fn component_exports_from_source(source: &str) -> Result<HashMap<String, String>> {
+/// Component names by export name.
+#[derive(Default)]
+struct ComponentExports {
+    components: HashMap<String, String>,
+    /// Components of the Vue runtime, which a template names without an import.
+    builtins: HashMap<String, String>,
+}
+
+impl ComponentExports {
+    fn is_empty(&self) -> bool {
+        self.components.is_empty() && self.builtins.is_empty()
+    }
+
+    fn record_import(&self, imported: &str, local: &Atom, metadata: &mut ImportedVueMetadata) {
+        if let Some(builtin) = self.builtins.get(imported) {
+            metadata
+                .builtin_components
+                .insert(local.clone(), builtin.clone());
+        } else if let Some(component) = self.components.get(imported) {
+            metadata
+                .component_bindings
+                .insert(local.clone(), component.clone());
+        }
+    }
+}
+
+fn component_exports_from_source(source: &str) -> Result<ComponentExports> {
     let cm: Lrc<SourceMap> = Default::default();
     let exports = parse_module(source, cm)
         .map(|module| component_exports_from_module(&module))
@@ -1033,9 +1065,149 @@ fn component_exports_from_source(source: &str) -> Result<HashMap<String, String>
     Ok(component_exports_from_module(&module))
 }
 
-fn component_exports_from_module(module: &Module) -> HashMap<String, String> {
-    let component_bindings = collect_local_component_bindings(module);
-    collect_component_exports(module, &component_bindings)
+fn component_exports_from_module(module: &Module) -> ComponentExports {
+    let mut component_bindings = collect_local_component_bindings(module);
+    let mut builtin_bindings = HashMap::default();
+    if is_likely_vue_runtime_module(module) {
+        component_bindings.retain(|local, name| {
+            if is_builtin_component(name) {
+                builtin_bindings.insert(local.clone(), name.clone());
+                return false;
+            }
+            true
+        });
+        collect_transition_bindings(module, &mut builtin_bindings);
+    }
+    ComponentExports {
+        components: collect_component_exports(module, &component_bindings),
+        builtins: collect_component_exports(module, &builtin_bindings),
+    }
+}
+
+/// Bindings of `Transition` in a Vue runtime module. It is a function component,
+/// so only its `displayName` names it. Vue sets that on the binding itself
+/// (`T.displayName = "Transition"`) or in a function the component is passed to
+/// (`const T = decorate((props, { slots }) => …)`).
+fn collect_transition_bindings(module: &Module, bindings: &mut HashMap<Atom, String>) {
+    let mut decorators = HashSet::default();
+    for item in &module.body {
+        match item {
+            ModuleItem::Stmt(Stmt::Expr(stmt)) => {
+                if let Some(target) = transition_display_name_target(stmt.expr.as_ref()) {
+                    bindings.insert(target.sym.clone(), "Transition".to_string());
+                }
+            }
+            ModuleItem::Stmt(Stmt::Decl(Decl::Fn(function))) => {
+                let param = function.function.params.first().map(|param| &param.pat);
+                if names_param_transition(param, &function.function.body) {
+                    decorators.insert(function.ident.sym.clone());
+                }
+            }
+            ModuleItem::Stmt(Stmt::Decl(Decl::Var(var)))
+            | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {
+                decl: Decl::Var(var),
+                ..
+            })) => {
+                for decl in &var.decls {
+                    let (Pat::Ident(binding), Some(init)) = (&decl.name, decl.init.as_deref())
+                    else {
+                        continue;
+                    };
+                    match context::unwrap_paren_expr(init) {
+                        init if is_transition_decorator(init) => {
+                            decorators.insert(binding.id.sym.clone());
+                        }
+                        Expr::Ident(alias) if bindings.contains_key(&alias.sym) => {
+                            let name = bindings[&alias.sym].clone();
+                            bindings.insert(binding.id.sym.clone(), name);
+                        }
+                        Expr::Call(call) => {
+                            let Callee::Expr(callee) = &call.callee else {
+                                continue;
+                            };
+                            let is_decorator = match context::unwrap_paren_expr(callee) {
+                                Expr::Ident(ident) => decorators.contains(&ident.sym),
+                                callee => is_transition_decorator(callee),
+                            };
+                            if is_decorator {
+                                bindings.insert(binding.id.sym.clone(), "Transition".to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_transition_decorator(expr: &Expr) -> bool {
+    match expr {
+        Expr::Arrow(arrow) => names_param_transition(arrow.params.first(), &arrow.body),
+        Expr::Fn(function) => names_param_transition(
+            function.function.params.first().map(|param| &param.pat),
+            &function.function.body,
+        ),
+        _ => false,
+    }
+}
+
+/// Whether `body` sets the `displayName` of its first parameter to `Transition`.
+fn names_param_transition<N>(param: Option<&Pat>, body: &N) -> bool
+where
+    N: for<'a> VisitWith<TransitionNameFinder<'a>>,
+{
+    let Some(Pat::Ident(param)) = param else {
+        return false;
+    };
+    let mut finder = TransitionNameFinder {
+        param: &param.id.sym,
+        found: false,
+    };
+    body.visit_with(&mut finder);
+    finder.found
+}
+
+struct TransitionNameFinder<'a> {
+    param: &'a Atom,
+    found: bool,
+}
+
+impl Visit for TransitionNameFinder<'_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if transition_display_name_target(expr).is_some_and(|target| &target.sym == self.param) {
+            self.found = true;
+            return;
+        }
+        expr.visit_children_with(self);
+    }
+
+    fn visit_function(&mut self, _function: &Function) {}
+
+    fn visit_arrow_expr(&mut self, _arrow: &ArrowExpr) {}
+}
+
+/// The `T` of `T.displayName = "Transition"`.
+fn transition_display_name_target(expr: &Expr) -> Option<&Ident> {
+    let Expr::Assign(assign) = context::unwrap_paren_expr(expr) else {
+        return None;
+    };
+    let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &assign.left else {
+        return None;
+    };
+    let is_display_name =
+        matches!(&member.prop, MemberProp::Ident(prop) if prop.sym.as_ref() == "displayName");
+    if assign.op != AssignOp::Assign
+        || !is_display_name
+        || string_lit(assign.right.as_ref()).as_deref() != Some("Transition")
+    {
+        return None;
+    }
+    match member.obj.as_ref() {
+        Expr::Ident(target) => Some(target),
+        _ => None,
+    }
 }
 
 fn collect_local_component_bindings(module: &Module) -> HashMap<Atom, String> {
@@ -1058,7 +1230,11 @@ fn collect_local_component_bindings(module: &Module) -> HashMap<Atom, String> {
             let Some(init) = decl.init.as_deref() else {
                 continue;
             };
-            if let Some(component) = component_name_from_init(init, &component_bindings) {
+            let component = match context::unwrap_paren_expr(init) {
+                Expr::Ident(alias) => component_bindings.get(&alias.sym).cloned(),
+                init => component_name_from_init(init, &component_bindings),
+            };
+            if let Some(component) = component {
                 component_bindings.insert(binding.id.sym.clone(), component);
             }
         }

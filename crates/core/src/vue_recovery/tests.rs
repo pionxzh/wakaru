@@ -2,6 +2,7 @@ use super::*;
 use crate::vue_template::{VueAttr, VueExpr};
 
 mod attrs_events;
+mod builtin_components;
 mod computed;
 mod es5_lowered;
 mod helper_aliases;

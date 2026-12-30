@@ -1509,7 +1509,7 @@ fn is_pascal_case(value: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn is_builtin_component(name: &str) -> bool {
+pub(super) fn is_builtin_component(name: &str) -> bool {
     matches!(
         name,
         "KeepAlive" | "Suspense" | "Teleport" | "Transition" | "TransitionGroup"

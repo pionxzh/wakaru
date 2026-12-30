@@ -90,6 +90,10 @@ Supported shapes:
   `modelModifiers`.
 - Dynamic component vnodes from `resolveDynamicComponent(...)` as
   `<component :is="...">`.
+- Vue's own components (`Transition`, `TransitionGroup`, `Teleport`,
+  `KeepAlive`, `Suspense`) imported from a bundled runtime chunk. The runtime
+  chunk's source names them; without it, only props that are specific to
+  transitions do. They are written without an import.
 - Named slots with fallback text from `renderSlot(...)`.
 - Runtime directives from `withDirectives(...)`, including `v-model` text
   inputs, `v-show`, directive arguments, modifiers, and custom

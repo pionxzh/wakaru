@@ -404,9 +404,14 @@ impl HelperInference<'_> {
             return;
         };
         if is_transition_component_props(props) {
+            let name = if has_transition_group_prop(props) {
+                "TransitionGroup"
+            } else {
+                "Transition"
+            };
             self.inferred
                 .entry(component.sym.clone())
-                .or_insert(VueHelper::Other("Transition".to_string()));
+                .or_insert(VueHelper::Other(name.to_string()));
         }
     }
 }
@@ -429,6 +434,13 @@ fn is_transition_component_props(object: &ObjectLit) -> bool {
         let Prop::KeyValue(key_value) = prop.as_ref() else {
             return false;
         };
+        let value = string_lit(key_value.value.as_ref());
+        match prop_name(&key_value.key).as_deref() {
+            // The compiler adds `persisted` to a `<Transition>` around `v-show`.
+            Some("persisted") => return value.as_deref() == Some(""),
+            Some("mode") => return matches!(value.as_deref(), Some("out-in" | "in-out")),
+            _ => {}
+        }
         matches!(
             prop_name(&key_value.key).as_deref(),
             Some(
@@ -441,6 +453,24 @@ fn is_transition_component_props(object: &ObjectLit) -> bool {
                     | "onAfterLeave"
                     | "onLeaveCancelled"
             )
+        )
+    })
+}
+
+/// Props that `<TransitionGroup>` has and `<Transition>` does not.
+fn has_transition_group_prop(object: &ObjectLit) -> bool {
+    object.props.iter().any(|prop| {
+        matches!(
+            prop,
+            PropOrSpread::Prop(prop)
+                if matches!(
+                    prop.as_ref(),
+                    Prop::KeyValue(key_value)
+                        if matches!(
+                            prop_name(&key_value.key).as_deref(),
+                            Some("tag" | "moveClass" | "move-class")
+                        )
+                )
         )
     })
 }
