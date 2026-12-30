@@ -76,6 +76,8 @@ Supported shapes:
 - Static content the compiler lifts out of the render path: vnodes and children
   lists hoisted to module constants (Vue 3.4 and earlier), vnodes cached in the
   render function (Vue 3.5), and `createStaticVNode(...)` markup in either place.
+  This includes components with `<style scoped>`. The scope id (`data-v-...`) that
+  the compiler adds is left out.
 - `toDisplayString(...)` text interpolation.
 - Basic static attributes, dynamic `:class` / `:style`, and `@event`
   attributes, including cached compound-assignment handlers, destructured
