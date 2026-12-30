@@ -90,6 +90,9 @@ Supported shapes:
   `modelModifiers`.
 - Dynamic component vnodes from `resolveDynamicComponent(...)` as
   `<component :is="...">`.
+- Vnode calls with a single argument from a runtime chunk, such as
+  `createVNode(Component)`. Their shape matches `toDisplayString(value)`, so the
+  position decides: after `openBlock()`, or as an item of a children list.
 - Vue's own components (`Transition`, `TransitionGroup`, `Teleport`,
   `KeepAlive`, `Suspense`) imported from a bundled runtime chunk. The runtime
   chunk's source names them; without it, only props that are specific to

@@ -12,10 +12,15 @@ pub(in crate::vue_recovery) fn infer_render_helpers(
         candidates: &ctx.vue_helper_candidates,
         known_helpers: &ctx.vue_helpers,
         import_ctxts: &ctx.top_level_binding_ctxts,
+        script_imports: &ctx.script_imports,
+        component_bindings: &ctx.component_bindings,
+        object_bindings: &ctx.object_bindings,
         hoisted_vnodes: &ctx.hoisted_vnodes,
         visited_hoisted_vnodes: HashSet::default(),
         unresolved_ctxt: ctx.unresolved_ctxt,
         inferred: HashMap::default(),
+        single_arg_guesses: HashMap::default(),
+        nested_child_calls: Vec::new(),
         prop_value_depth: 0,
         vnode_child_depth: 0,
     };
@@ -28,7 +33,7 @@ pub(in crate::vue_recovery) fn infer_render_helpers(
         RenderSource::SetupArrow { render, .. } => render.body.visit_with(&mut inference),
     }
 
-    for (local, helper) in inference.inferred {
+    for (local, helper) in inference.finish() {
         ctx.vue_helpers.entry(local).or_insert(helper);
     }
 }
@@ -37,10 +42,19 @@ struct HelperInference<'a> {
     candidates: &'a crate::collections::HashSet<Atom>,
     known_helpers: &'a HashMap<Atom, VueHelper>,
     import_ctxts: &'a HashMap<Atom, SyntaxContext>,
+    script_imports: &'a HashMap<Atom, VueScriptImport>,
+    component_bindings: &'a HashMap<Atom, String>,
+    object_bindings: &'a HashMap<Atom, ObjectLit>,
     hoisted_vnodes: &'a HashMap<Atom, Box<Expr>>,
     visited_hoisted_vnodes: HashSet<Atom>,
     unresolved_ctxt: SyntaxContext,
     inferred: HashMap<Atom, VueHelper>,
+    /// `ToDisplayString` or `ResolveComponent` for callees seen with a single
+    /// argument. Many helpers can be called that way, so these apply only to a
+    /// callee that no other call identifies.
+    single_arg_guesses: HashMap<Atom, VueHelper>,
+    /// The callees of `outer(inner(value))` items of children lists.
+    nested_child_calls: Vec<(Atom, Atom)>,
     prop_value_depth: usize,
     vnode_child_depth: usize,
 }
@@ -63,6 +77,25 @@ impl HelperInference<'_> {
 }
 
 impl Visit for HelperInference<'_> {
+    fn visit_seq_expr(&mut self, seq: &SeqExpr) {
+        if let [.., open, block] = seq.exprs.as_slice() {
+            self.infer_opened_block(open.as_ref(), block.as_ref());
+        }
+        seq.visit_children_with(self);
+    }
+
+    fn visit_stmts(&mut self, stmts: &[Stmt]) {
+        for pair in stmts.windows(2) {
+            if let [Stmt::Expr(open), Stmt::Return(ReturnStmt {
+                arg: Some(block), ..
+            })] = pair
+            {
+                self.infer_opened_block(open.expr.as_ref(), block.as_ref());
+            }
+        }
+        stmts.visit_children_with(self);
+    }
+
     fn visit_if_stmt(&mut self, if_stmt: &IfStmt) {
         self.infer_condition_unref_expr(if_stmt.test.as_ref());
         if_stmt.visit_children_with(self);
@@ -107,8 +140,21 @@ impl Visit for HelperInference<'_> {
 
         if let Some(callee) = call_callee_ident(call) {
             if self.is_candidate(callee) {
-                if let Some(helper) = infer_call_helper(call) {
-                    self.inferred.entry(callee.sym.clone()).or_insert(helper);
+                match infer_call_helper(call) {
+                    // `resolveComponent` only ever takes a name.
+                    Some(VueHelper::ToDisplayString) => {
+                        self.single_arg_guesses
+                            .insert(callee.sym.clone(), VueHelper::ToDisplayString);
+                    }
+                    Some(VueHelper::ResolveComponent) => {
+                        self.single_arg_guesses
+                            .entry(callee.sym.clone())
+                            .or_insert(VueHelper::ResolveComponent);
+                    }
+                    Some(helper) => {
+                        self.inferred.entry(callee.sym.clone()).or_insert(helper);
+                    }
+                    None => {}
                 }
             }
         }
@@ -161,7 +207,7 @@ impl Visit for HelperInference<'_> {
         };
         if let Some(Expr::Arrow(content)) = slot_content.map(|arg| arg.expr.as_ref()) {
             if let Some(children) = arrow_return_expr(&content.body) {
-                self.infer_hoisted_children(children);
+                self.infer_children(children);
             }
         }
 
@@ -170,6 +216,26 @@ impl Visit for HelperInference<'_> {
 }
 
 impl HelperInference<'_> {
+    /// Settle the callees that only single-argument calls identify.
+    fn finish(mut self) -> HashMap<Atom, VueHelper> {
+        for (outer, inner) in std::mem::take(&mut self.nested_child_calls) {
+            let inner = self
+                .inferred
+                .get(&inner)
+                .or_else(|| self.single_arg_guesses.get(&inner));
+            let helper = match inner {
+                Some(VueHelper::ToDisplayString) => VueHelper::CreateTextVNode,
+                Some(VueHelper::ResolveComponent | VueHelper::Unref) => VueHelper::CreateVNode,
+                _ => continue,
+            };
+            self.inferred.entry(outer).or_insert(helper);
+        }
+        for (local, helper) in self.single_arg_guesses {
+            self.inferred.entry(local).or_insert(helper);
+        }
+        self.inferred
+    }
+
     fn call_helper(&self, call: &CallExpr) -> Option<VueHelper> {
         call_callee_ident(call).and_then(|callee| {
             self.inferred
@@ -333,20 +399,112 @@ impl HelperInference<'_> {
         let Some(children) = call.args.get(2) else {
             return;
         };
+        self.infer_children(children.expr.as_ref());
         self.vnode_child_depth += 1;
         children.expr.visit_with(self);
         self.vnode_child_depth -= 1;
-        self.infer_hoisted_children(children.expr.as_ref());
     }
 
-    /// Infer helpers from the static vnodes the compiler hoisted out of the
-    /// render function. Only a direct child position proves that a module-level
-    /// constant holds a vnode, so other references do not lead here.
-    fn infer_hoisted_children(&mut self, children: &Expr) {
-        match unwrap_paren_expr(children) {
+    /// `openBlock(), createBlock(Component)`: the call after `openBlock()` creates
+    /// the block. With a single argument its own shape says nothing, since
+    /// `toDisplayString(value)` looks the same.
+    fn infer_opened_block(&mut self, open: &Expr, block: &Expr) {
+        let (Expr::Call(open), Expr::Call(block)) =
+            (unwrap_paren_expr(open), unwrap_paren_expr(block))
+        else {
+            return;
+        };
+        let opens_block = is_open_block_call(&open.args)
+            && call_callee_ident(open).is_some_and(|callee| self.is_candidate(callee));
+        if !opens_block || !is_single_arg_call(block) {
+            return;
+        }
+        let Some(callee) = call_callee_ident(block).filter(|callee| self.is_candidate(callee))
+        else {
+            return;
+        };
+        let tag = unwrap_paren_expr(block.args[0].expr.as_ref());
+        let helper = if string_lit(tag).is_some() {
+            VueHelper::CreateElementBlock
+        } else {
+            VueHelper::CreateBlock
+        };
+        self.inferred.insert(callee.sym.clone(), helper);
+
+        // The tag of a block is `resolveDynamicComponent(value)`, or
+        // `unref(Component)` for an import that may be a ref.
+        let Expr::Call(resolve) = tag else {
+            return;
+        };
+        if is_single_arg_call(resolve) && !self.is_component_ref(resolve.args[0].expr.as_ref()) {
+            self.infer_callee(resolve, VueHelper::ResolveDynamicComponent);
+        }
+    }
+
+    /// Infer a helper from a single-argument call that is an item of a children
+    /// list. The items are vnodes: `createVNode(Component)`, or interpolated text,
+    /// which is wrapped in `createTextVNode(toDisplayString(value))`.
+    fn infer_child_vnode_call(&mut self, child: &Expr) {
+        let Expr::Call(child) = unwrap_paren_expr(child) else {
+            return;
+        };
+        if !is_single_arg_call(child) {
+            return;
+        }
+        match unwrap_paren_expr(child.args[0].expr.as_ref()) {
+            Expr::Ident(_) => self.infer_callee(child, VueHelper::CreateVNode),
+            text if string_lit(text).is_some() => {
+                self.infer_callee(child, VueHelper::CreateTextVNode);
+            }
+            Expr::Call(inner) if is_single_arg_call(inner) => {
+                if self.is_component_ref(inner.args[0].expr.as_ref()) {
+                    self.infer_callee(child, VueHelper::CreateVNode);
+                    self.infer_callee(inner, VueHelper::Unref);
+                } else if let (Some(outer), Some(inner)) =
+                    (call_callee_ident(child), call_callee_ident(inner))
+                {
+                    if self.is_candidate(outer) && self.is_candidate(inner) {
+                        self.nested_child_calls
+                            .push((outer.sym.clone(), inner.sym.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn infer_callee(&mut self, call: &CallExpr, helper: VueHelper) {
+        if let Some(callee) = call_callee_ident(call).filter(|callee| self.is_candidate(callee)) {
+            self.inferred.entry(callee.sym.clone()).or_insert(helper);
+        }
+    }
+
+    /// Whether `expr` refers to an import or to a component of this module. An
+    /// object literal counts as one: a component can lack a name, and a template
+    /// has no reason to print an object.
+    fn is_component_ref(&self, expr: &Expr) -> bool {
+        matches!(
+            unwrap_paren_expr(expr),
+            Expr::Ident(ident)
+                if self.import_resolves(ident)
+                    && (self.script_imports.contains_key(&ident.sym)
+                        || self.component_bindings.contains_key(&ident.sym)
+                        || self.object_bindings.contains_key(&ident.sym))
+        )
+    }
+
+    /// Infer helpers from the items of a children list, and from the static
+    /// vnodes the compiler hoisted out of the render function. Only a direct child
+    /// position proves that a module-level constant holds a vnode, so other
+    /// references do not lead here.
+    fn infer_children(&mut self, children: &Expr) {
+        // The compiler caches a single item or the whole list.
+        match uncached_expr(children) {
             Expr::Array(array) => {
                 for elem in array.elems.iter().flatten() {
-                    self.infer_hoisted_children(elem.expr.as_ref());
+                    let item = uncached_expr(elem.expr.as_ref());
+                    self.infer_child_vnode_call(item);
+                    self.infer_children(item);
                 }
             }
             Expr::Ident(ident) if self.import_resolves(ident) => {
@@ -357,17 +515,20 @@ impl HelperInference<'_> {
                 if !self.visited_hoisted_vnodes.insert(ident.sym.clone()) {
                     return;
                 }
+                self.infer_child_vnode_call(init);
                 self.vnode_child_depth += 1;
                 init.visit_with(self);
                 self.vnode_child_depth -= 1;
-                self.infer_hoisted_children(init);
+                self.infer_children(init);
             }
             _ => {}
         }
     }
 
     fn infer_vnode_child_helper_call(&mut self, call: &CallExpr) {
-        if !is_static_text_vnode_call(&call.args) {
+        // A single string argument says nothing at this depth: the call can also
+        // be `toDisplayString("text")` inside a vnode call.
+        if call.args.len() != 2 || !is_static_text_vnode_call(&call.args) {
             return;
         }
         let Some(callee) = call_callee_ident(call) else {
@@ -414,6 +575,24 @@ impl HelperInference<'_> {
                 .or_insert(VueHelper::Other(name.to_string()));
         }
     }
+}
+
+/// The value of `cache[n] || (cache[n] = value)` or `cache[n] ||= value`.
+fn uncached_expr(expr: &Expr) -> &Expr {
+    match unwrap_paren_expr(expr) {
+        Expr::Bin(bin) if bin.op == BinaryOp::LogicalOr => {
+            match unwrap_paren_expr(bin.right.as_ref()) {
+                Expr::Assign(assign) => unwrap_paren_expr(assign.right.as_ref()),
+                _ => expr,
+            }
+        }
+        Expr::Assign(assign) => unwrap_paren_expr(assign.right.as_ref()),
+        expr => expr,
+    }
+}
+
+fn is_single_arg_call(call: &CallExpr) -> bool {
+    matches!(call.args.as_slice(), [arg] if arg.spread.is_none())
 }
 
 fn is_render_prop_unref_call(args: &[ExprOrSpread]) -> bool {

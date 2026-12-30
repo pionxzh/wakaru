@@ -1327,16 +1327,25 @@ fn recover_component_tag(
             let Some(target) = call.args.first() else {
                 return Ok(None);
             };
-            if let Some(component) = recover_static_component_tag(target.expr.as_ref(), ctx) {
-                return Ok(Some(component));
+            if !is_template_local(target.expr.as_ref(), ctx) {
+                if let Some(component) = recover_static_component_tag(target.expr.as_ref(), ctx) {
+                    return Ok(Some(component));
+                }
             }
+            let is = match string_lit(target.expr.as_ref()) {
+                Some(name) => VueAttr::Static {
+                    name: "is".to_string(),
+                    value: Some(name),
+                },
+                None => VueAttr::Bind {
+                    name: "is".to_string(),
+                    expr: printed_vue_expr(target.expr.as_ref(), ctx)?,
+                },
+            };
             Ok(Some(RecoveredComponentTag {
                 tag: "component".to_string(),
                 import_ref: None,
-                attrs: vec![VueAttr::Bind {
-                    name: "is".to_string(),
-                    expr: printed_vue_expr(target.expr.as_ref(), ctx)?,
-                }],
+                attrs: vec![is],
             }))
         }
         Expr::Call(call) if is_vue_helper_candidate_call(call, ctx) => {
@@ -1349,6 +1358,22 @@ fn recover_component_tag(
             recover_dynamic_component_tag(target.expr.as_ref(), ctx)
         }
         _ => recover_dynamic_component_tag(expr, ctx),
+    }
+}
+
+/// Whether `expr` is a variable that only the template knows, such as a slot
+/// prop. A template resolves a tag name from the script, so such a variable can
+/// be the value of `:is` but not a tag.
+fn is_template_local(expr: &Expr, ctx: &VueRecoveryContext) -> bool {
+    let Expr::Ident(ident) = unwrap_paren_expr(expr) else {
+        return false;
+    };
+    match ctx.top_level_binding_ctxts.get(&ident.sym) {
+        Some(ctxt) => *ctxt != ident.ctxt,
+        None => {
+            !ctx.component_bindings.contains_key(&ident.sym)
+                && !ctx.vue_helpers.contains_key(&ident.sym)
+        }
     }
 }
 

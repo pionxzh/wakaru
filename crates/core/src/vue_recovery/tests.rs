@@ -11,6 +11,7 @@ mod recognition;
 mod ref_values;
 mod script_setup;
 mod selection;
+mod single_arg_vnodes;
 mod template;
 
 fn test_stmt(source: &str) -> Stmt {
