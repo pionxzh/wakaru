@@ -12,6 +12,8 @@ pub(in crate::vue_recovery) fn infer_render_helpers(
         candidates: &ctx.vue_helper_candidates,
         known_helpers: &ctx.vue_helpers,
         import_ctxts: &ctx.top_level_binding_ctxts,
+        hoisted_vnodes: &ctx.hoisted_vnodes,
+        visited_hoisted_vnodes: HashSet::default(),
         unresolved_ctxt: ctx.unresolved_ctxt,
         inferred: HashMap::default(),
         prop_value_depth: 0,
@@ -35,6 +37,8 @@ struct HelperInference<'a> {
     candidates: &'a crate::collections::HashSet<Atom>,
     known_helpers: &'a HashMap<Atom, VueHelper>,
     import_ctxts: &'a HashMap<Atom, SyntaxContext>,
+    hoisted_vnodes: &'a HashMap<Atom, Box<Expr>>,
+    visited_hoisted_vnodes: HashSet<Atom>,
     unresolved_ctxt: SyntaxContext,
     inferred: HashMap<Atom, VueHelper>,
     prop_value_depth: usize,
@@ -148,6 +152,17 @@ impl Visit for HelperInference<'_> {
         ) {
             self.infer_render_prop_unrefs(call);
             self.infer_render_child_helpers(call);
+        }
+
+        let slot_content = match self.call_helper(call) {
+            Some(VueHelper::WithCtx) => call.args.first(),
+            Some(VueHelper::RenderSlot) => call.args.get(3),
+            _ => None,
+        };
+        if let Some(Expr::Arrow(content)) = slot_content.map(|arg| arg.expr.as_ref()) {
+            if let Some(children) = arrow_return_expr(&content.body) {
+                self.infer_hoisted_children(children);
+            }
         }
 
         call.visit_children_with(self);
@@ -321,6 +336,34 @@ impl HelperInference<'_> {
         self.vnode_child_depth += 1;
         children.expr.visit_with(self);
         self.vnode_child_depth -= 1;
+        self.infer_hoisted_children(children.expr.as_ref());
+    }
+
+    /// Infer helpers from the static vnodes the compiler hoisted out of the
+    /// render function. Only a direct child position proves that a module-level
+    /// constant holds a vnode, so other references do not lead here.
+    fn infer_hoisted_children(&mut self, children: &Expr) {
+        match unwrap_paren_expr(children) {
+            Expr::Array(array) => {
+                for elem in array.elems.iter().flatten() {
+                    self.infer_hoisted_children(elem.expr.as_ref());
+                }
+            }
+            Expr::Ident(ident) if self.import_resolves(ident) => {
+                let hoisted_vnodes = self.hoisted_vnodes;
+                let Some(init) = hoisted_vnodes.get(&ident.sym) else {
+                    return;
+                };
+                if !self.visited_hoisted_vnodes.insert(ident.sym.clone()) {
+                    return;
+                }
+                self.vnode_child_depth += 1;
+                init.visit_with(self);
+                self.vnode_child_depth -= 1;
+                self.infer_hoisted_children(init);
+            }
+            _ => {}
+        }
     }
 
     fn infer_vnode_child_helper_call(&mut self, call: &CallExpr) {
@@ -574,10 +617,16 @@ fn is_with_ctx_call(args: &[ExprOrSpread]) -> bool {
     )
 }
 
-fn is_create_static_vnode_call(args: &[ExprOrSpread]) -> bool {
+/// `createStaticVNode(html, nodeCount)`. A text vnode can also hold a `<`, but
+/// its second argument is absent or the negative patch flag of a cached vnode.
+pub(super) fn is_create_static_vnode_call(args: &[ExprOrSpread]) -> bool {
     args.first()
         .and_then(|arg| string_lit(arg.expr.as_ref()))
         .is_some_and(|value| value.contains('<'))
+        && matches!(
+            args.get(1).map(|arg| unwrap_paren_expr(arg.expr.as_ref())),
+            Some(Expr::Lit(Lit::Num(count))) if count.value > 0.0
+        )
 }
 
 fn is_create_comment_vnode_call(args: &[ExprOrSpread]) -> bool {
@@ -594,8 +643,9 @@ fn is_create_text_vnode_call(args: &[ExprOrSpread]) -> bool {
         .is_some_and(|arg| is_numeric_expr(arg.expr.as_ref()))
 }
 
-fn is_static_text_vnode_call(args: &[ExprOrSpread]) -> bool {
+pub(super) fn is_static_text_vnode_call(args: &[ExprOrSpread]) -> bool {
     matches!(args.len(), 1 | 2)
+        && !is_create_static_vnode_call(args)
         && args
             .first()
             .is_some_and(|arg| string_lit(arg.expr.as_ref()).is_some())

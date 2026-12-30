@@ -2,9 +2,9 @@ use crate::collections::HashSet;
 
 use anyhow::Result;
 use swc_core::atoms::Atom;
-use swc_core::common::DUMMY_SP;
+use swc_core::common::{Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
-    ArrowFunctionBody, AssignOp, BinaryOp, Callee, Expr, ExprOrSpread, Lit, MemberProp,
+    ArrowFunctionBody, AssignOp, BinaryOp, Callee, Expr, ExprOrSpread, Ident, Lit, MemberProp,
     ObjectPatProp, Pat, ReturnStmt, Stmt, Str, Tpl, UnaryOp,
 };
 
@@ -211,6 +211,10 @@ fn recover_node(expr: &Expr, ctx: &VueRecoveryContext) -> Result<Option<VueNode>
                 .expect("checked render slot binding");
             recover_slot_binding(binding, ctx).map(Some)
         }
+        Expr::Ident(ident) if hoisted_vnode_init(ident, ctx).is_some() => {
+            let init = hoisted_vnode_init(ident, ctx).expect("checked hoisted vnode");
+            recover_cached_node(init, ctx)
+        }
         Expr::Member(member) => {
             if let Some(slot) = recover_direct_slot(member, ctx)? {
                 return Ok(Some(slot));
@@ -230,6 +234,33 @@ fn recover_unsupported_vnode_children(expr: &Expr, ctx: &VueRecoveryContext) -> 
     }
     let printed = clean_expr(&print_expr(expr, ctx)?, ctx);
     Ok(unsupported_vnode_children_expr(printed))
+}
+
+/// The initializer of the hoisted static vnode (or list of them) that `ident`
+/// refers to. The initializer must end before the reference, which is how the
+/// compiler emits them and which keeps the lookup from following a cycle.
+fn hoisted_vnode_init<'a>(ident: &Ident, ctx: &'a VueRecoveryContext) -> Option<&'a Expr> {
+    if !ctx.resolves_to_import(ident) {
+        return None;
+    }
+    let init = unwrap_paren_expr(ctx.hoisted_vnodes.get(&ident.sym)?);
+    if init.span().hi > ident.span.lo {
+        return None;
+    }
+    let is_vnode = match init {
+        Expr::Call(call) => matches!(
+            helper_name(&call.callee, ctx),
+            Some(
+                VueHelper::CreateElementBlock
+                    | VueHelper::CreateElementVNode
+                    | VueHelper::CreateStaticVNode
+                    | VueHelper::CreateTextVNode
+                    | VueHelper::CreateVNode
+            )
+        ),
+        _ => true,
+    };
+    is_vnode.then_some(init)
 }
 
 fn recover_cached_node(expr: &Expr, ctx: &VueRecoveryContext) -> Result<Option<VueNode>> {

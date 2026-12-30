@@ -22,6 +22,7 @@ use super::imports;
 use super::locals::{
     VueSetupLocalBinding, VueSetupRefBinding, VueSetupScriptBinding, VueSetupValueBinding,
 };
+use super::nodes::arrow_return_expr;
 use super::script_imports::VueScriptImport;
 use super::setup_bindings::component_prop_names;
 use super::slots::slot_call_binding;
@@ -1101,6 +1102,10 @@ fn collect_var_decl_context(
             ctx.object_bindings
                 .insert(binding.id.sym.clone(), object.clone());
         }
+        if is_hoisted_vnode_init(init, &ctx.hoisted_vnodes) {
+            ctx.hoisted_vnodes
+                .insert(binding.id.sym.clone(), Box::new(init.clone()));
+        }
         if is_vue_fragment_symbol_init(init) {
             ctx.vue_helpers
                 .insert(binding.id.sym.clone(), VueHelper::Fragment);
@@ -1124,6 +1129,55 @@ fn collect_var_decl_context(
             }
         }
     }
+}
+
+/// Whether `expr` has the shape of a static vnode that the template compiler
+/// hoists to module scope: a vnode call with static content, or a children list
+/// of such calls and of vnodes hoisted before it. The shape does not identify the
+/// callee; that is checked where the binding is used.
+fn is_hoisted_vnode_init(expr: &Expr, hoisted_vnodes: &HashMap<Atom, Box<Expr>>) -> bool {
+    match unwrap_paren_expr(expr) {
+        Expr::Array(array) => {
+            !array.elems.is_empty()
+                && array.elems.iter().all(|elem| {
+                    elem.as_ref().is_some_and(|elem| {
+                        elem.spread.is_none()
+                            && match unwrap_paren_expr(elem.expr.as_ref()) {
+                                Expr::Ident(ident) => hoisted_vnodes.contains_key(&ident.sym),
+                                expr => is_static_vnode_call(expr),
+                            }
+                    })
+                })
+        }
+        expr => is_static_vnode_call(expr),
+    }
+}
+
+fn is_static_vnode_call(expr: &Expr) -> bool {
+    let Expr::Call(call) = unwrap_paren_expr(expr) else {
+        return false;
+    };
+    if call_callee_ident(call).is_none() || call.args.iter().any(|arg| arg.spread.is_some()) {
+        return false;
+    }
+    is_create_static_vnode_call(&call.args)
+        || is_static_text_vnode_call(&call.args)
+        || is_hoisted_element_vnode_call(&call.args)
+}
+
+/// `createElementVNode(tag, props, children, -1)`: `-1` is the patch flag of a
+/// hoisted vnode.
+fn is_hoisted_element_vnode_call(args: &[ExprOrSpread]) -> bool {
+    let is_hoisted_flag = |expr: &Expr| {
+        matches!(
+            unwrap_paren_expr(expr),
+            Expr::Unary(unary)
+                if unary.op == UnaryOp::Minus && is_number_lit(unary.arg.as_ref(), 1.0)
+        )
+    };
+    args.len() == 4
+        && string_lit(args[0].expr.as_ref()).is_some()
+        && is_hoisted_flag(args[3].expr.as_ref())
 }
 
 fn is_vue_fragment_symbol_init(expr: &Expr) -> bool {

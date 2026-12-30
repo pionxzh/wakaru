@@ -83,6 +83,9 @@ struct VueRecoveryContext {
     script_imports: HashMap<Atom, VueScriptImport>,
     setup_script_import_refs: HashSet<Atom>,
     object_bindings: HashMap<Atom, ObjectLit>,
+    /// Initializers of module-level constants shaped like static vnodes that the
+    /// template compiler hoisted out of a render function.
+    hoisted_vnodes: HashMap<Atom, Box<Expr>>,
     bindings: VueBindingTable,
     setup_script_bindings: Vec<VueSetupScriptBinding>,
     script_local_bindings: Vec<VueSetupLocalBinding>,

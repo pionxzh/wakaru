@@ -73,6 +73,9 @@ Supported shapes:
   transparent `Fragment` children.
 - Hoisted object props such as `_hoisted_1 = { class: "card" }`.
 - Static string children.
+- Static content the compiler lifts out of the render path: vnodes and children
+  lists hoisted to module constants (Vue 3.4 and earlier), vnodes cached in the
+  render function (Vue 3.5), and `createStaticVNode(...)` markup in either place.
 - `toDisplayString(...)` text interpolation.
 - Basic static attributes, dynamic `:class` / `:style`, and `@event`
   attributes, including cached compound-assignment handlers, destructured

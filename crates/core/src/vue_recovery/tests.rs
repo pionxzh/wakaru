@@ -5,6 +5,7 @@ mod attrs_events;
 mod computed;
 mod es5_lowered;
 mod helper_aliases;
+mod hoisted_vnodes;
 mod recognition;
 mod ref_values;
 mod script_setup;
