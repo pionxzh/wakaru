@@ -28,6 +28,7 @@ mod directives;
 mod expressions;
 mod helpers;
 mod imports;
+mod inlined_components;
 mod js_refs;
 mod locals;
 mod nodes;
@@ -413,6 +414,7 @@ fn recover_vue_sfcs_from_js_inner(
         let top_level_mark = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
         scope_ids::unwrap_hoisted_vnodes(&mut module);
+        inlined_components::extract_inlined_components(&mut module);
         let mut imported_metadata = if let Some(resolver) = import_resolver.as_deref_mut() {
             collect_imported_vue_metadata(&module, resolver)?
         } else {

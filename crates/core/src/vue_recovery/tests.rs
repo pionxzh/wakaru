@@ -8,6 +8,7 @@ mod computed;
 mod es5_lowered;
 mod helper_aliases;
 mod hoisted_vnodes;
+mod inlined_components;
 mod local_runtime;
 mod recognition;
 mod ref_values;

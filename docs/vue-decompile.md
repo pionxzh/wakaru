@@ -104,6 +104,8 @@ Supported shapes:
   are not recovered. Their `<script setup>` imports Vue's public functions from
   `vue`. The definitions identify them, by the internal classes and property names
   that they use.
+- Components that a minifier wrote into the only place that uses them, such as
+  `createApp({ ... })` or a list of routes, when that is not inside a function.
 - Component names from the file name of an imported chunk, such as `UserCard` from
   `./UserCard-AbCdEfGh.js`, when the component does not name itself. A file name
   that is only a hash, or a chunk that several components come from, gives no
