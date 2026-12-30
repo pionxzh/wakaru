@@ -69,6 +69,16 @@ pub(super) fn import_runtime_apis(
     module.body.insert(0, vue_import(specifiers));
 }
 
+/// Whether `object` is Vue's `vShow` directive, which has a `name` only since Vue
+/// 3.5. It sets `style.display` around the calls of a transition.
+pub(super) fn is_v_show(object: &ObjectLit) -> bool {
+    let mut facts = Facts::default();
+    object.visit_with(&mut facts);
+    facts.mentions(&["beforeMount", "mounted", "updated", "beforeUnmount"])
+        && facts.mentions(&["beforeEnter", "enter", "leave", "style", "display"])
+        && facts.has_strings(&["none"])
+}
+
 fn vue_import(specifiers: Vec<(String, Atom, SyntaxContext)>) -> ModuleItem {
     ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
         span: DUMMY_SP,

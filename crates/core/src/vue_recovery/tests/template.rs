@@ -1201,3 +1201,48 @@ export function render(_ctx, _cache) {
         "<template>\n  <p>{{ \"a\\uD800\" }}{{ x }}</p>\n</template>\n"
     );
 }
+
+#[test]
+fn recovers_show_directive_that_has_no_name() {
+    // `vShow` has a `name` only since Vue 3.5.
+    let runtime = r#"
+const key = Symbol("_vod");
+const S = {
+  beforeMount(e, { value: t }, { transition: n }) {
+    e[key] = e.style.display === "none" ? "" : e.style.display;
+    if (n && t) { n.beforeEnter(e); } else { set(e, t); }
+  },
+  mounted(e, { value: t }, { transition: n }) { if (n && t) { n.enter(e); } },
+  updated(e, { value: t }, { transition: n }) { n.leave(e, () => { set(e, false); }); },
+  beforeUnmount(e, { value: t }) { set(e, t); }
+};
+const O = {
+  beforeMount(e) { observe(e); },
+  beforeUnmount(e) { stop(e); }
+};
+export { S as v, O as x };
+"#;
+    let recover = |directive: &str| {
+        recover_source_with_imports(
+            &format!(
+                r#"
+import {{ v, x }} from "./vendor-vue.js";
+import {{ withDirectives, openBlock, createElementBlock, createElementVNode }} from "vue";
+export function render(_ctx, _cache) {{
+  return (openBlock(), createElementBlock("main", null, [
+    withDirectives(createElementVNode("p", null, "text", 512), [[{directive}, _ctx.open]])
+  ]));
+}}
+"#
+            ),
+            |_| Some(runtime.to_string()),
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    let output = recover("v");
+    assert!(output.contains("<p v-show=\"open\">text</p>"), "{output}");
+    let output = recover("x");
+    assert!(!output.contains("v-show"), "{output}");
+}

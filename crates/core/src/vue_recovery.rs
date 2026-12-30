@@ -793,7 +793,7 @@ fn directive_name_from_init(expr: &Expr) -> Option<String> {
     let Expr::Object(object) = context::unwrap_paren_expr(expr) else {
         return None;
     };
-    object.props.iter().find_map(|prop| {
+    let name = object.props.iter().find_map(|prop| {
         let PropOrSpread::Prop(prop) = prop else {
             return None;
         };
@@ -803,7 +803,8 @@ fn directive_name_from_init(expr: &Expr) -> Option<String> {
         (prop_name(&key_value.key).as_deref() == Some("name"))
             .then(|| string_lit(key_value.value.as_ref()))
             .flatten()
-    })
+    });
+    name.or_else(|| runtime_apis::is_v_show(object).then(|| "show".to_string()))
 }
 
 fn vue_helper_exports_from_source(source: &str) -> HashSet<String> {
