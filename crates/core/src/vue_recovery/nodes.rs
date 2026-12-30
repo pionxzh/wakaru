@@ -169,6 +169,18 @@ fn recover_node(expr: &Expr, ctx: &VueRecoveryContext) -> Result<Option<VueNode>
                 return recover_unsupported_vnode_children(expr, ctx).map(Some);
             };
             match helper {
+                // Vue 3.0 and 3.1 create elements and components with the same
+                // function. Where its name is unknown, its calls for elements make
+                // it look like `createElementVNode`.
+                VueHelper::CreateElementBlock | VueHelper::CreateElementVNode
+                    if is_vue_helper_candidate_call(call, ctx)
+                        && call.args.first().is_some_and(|tag| {
+                            string_lit(tag.expr.as_ref()).is_none()
+                                && !is_fragment_tag(tag.expr.as_ref(), ctx)
+                        }) =>
+                {
+                    recover_component_vnode(&call.args, ctx).map(Some)
+                }
                 VueHelper::CreateElementBlock | VueHelper::CreateElementVNode => {
                     recover_element(&call.args, ctx)
                 }

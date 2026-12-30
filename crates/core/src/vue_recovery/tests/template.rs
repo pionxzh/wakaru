@@ -1246,3 +1246,30 @@ export function render(_ctx, _cache) {{
     let output = recover("x");
     assert!(!output.contains("v-show"), "{output}");
 }
+
+#[test]
+fn recovers_component_created_with_the_element_helper() {
+    // Vue 3.0 and 3.1 have one `createVNode` for elements and components.
+    let output = recover_vue_sfc_source_from_js(
+        r#"
+import { b, c, o, w } from "./vendor-vue.js";
+import Box from "./Box.js";
+const _1 = b("span", null, "In slot", -1);
+export default {
+  setup() {
+    return (_ctx, _cache) => (o(), c("main", null, [
+      b("h1", { class: "head" }, "Title"),
+      b(Box, { title: "x" }, { default: w(() => [_1]), _: 1 })
+    ]));
+  }
+};
+"#,
+        VueSfcRecoveryOptions::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(output.contains("<h1 class=\"head\">Title</h1>"), "{output}");
+    assert!(output.contains("<Box title=\"x\">"), "{output}");
+    assert!(output.contains("<span>In slot</span>"), "{output}");
+    assert!(!output.contains("create element"), "{output}");
+}
