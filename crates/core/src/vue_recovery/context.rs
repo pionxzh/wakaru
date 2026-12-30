@@ -704,64 +704,6 @@ fn default_exported_bindings(module: &Module) -> HashSet<Atom> {
     bindings
 }
 
-pub(super) fn collect_script_local_context(
-    module: &Module,
-    ctx: &mut VueRecoveryContext,
-) -> Result<()> {
-    let reserved_bindings = script_local_reserved_bindings(module, ctx);
-    let mut used_bindings = reserved_bindings.clone();
-    used_bindings.extend(ctx.script_imports.keys().cloned());
-
-    for item in &module.body {
-        match item {
-            ModuleItem::Stmt(Stmt::Decl(decl)) => {
-                collect_script_local_decl(decl, ctx, &reserved_bindings, &mut used_bindings)?
-            }
-            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export)) => {
-                collect_script_local_decl(
-                    &export.decl,
-                    ctx,
-                    &reserved_bindings,
-                    &mut used_bindings,
-                )?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn script_local_reserved_bindings(module: &Module, ctx: &VueRecoveryContext) -> HashSet<Atom> {
-    let mut reserved = HashSet::default();
-    reserved.extend(
-        ctx.setup_script_bindings
-            .iter()
-            .map(|binding| binding.binding.clone()),
-    );
-    reserved.extend(
-        ctx.setup_local_bindings
-            .iter()
-            .flat_map(|binding| binding.emitted_bindings.iter().cloned()),
-    );
-    reserved.extend(
-        ctx.setup_ref_script_bindings
-            .iter()
-            .map(|binding| binding.binding.clone()),
-    );
-    reserved.extend(ctx.bindings.values.keys().cloned());
-
-    for item in &module.body {
-        match item {
-            ModuleItem::Stmt(Stmt::Decl(decl)) => collect_decl_bindings(decl, &mut reserved),
-            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export)) => {
-                collect_decl_bindings(&export.decl, &mut reserved);
-            }
-            _ => {}
-        }
-    }
-    reserved
-}
-
 fn collect_decl_bindings(decl: &Decl, bindings: &mut HashSet<Atom>) {
     match decl {
         Decl::Fn(function) => {
@@ -808,97 +750,6 @@ fn emitted_decl_bindings(source: &str, ctx: &VueRecoveryContext) -> Vec<Atom> {
     bindings.sort_by(|left, right| left.as_ref().cmp(right.as_ref()));
     bindings.dedup();
     bindings
-}
-
-fn collect_script_local_decl(
-    decl: &Decl,
-    ctx: &mut VueRecoveryContext,
-    reserved_bindings: &HashSet<Atom>,
-    used_bindings: &mut HashSet<Atom>,
-) -> Result<()> {
-    match decl {
-        Decl::Fn(function) => push_script_local_binding(
-            ctx,
-            vec![function.ident.sym.clone()],
-            Stmt::Decl(Decl::Fn(function.clone())),
-            reserved_bindings,
-            used_bindings,
-        ),
-        Decl::Class(class) => push_script_local_binding(
-            ctx,
-            vec![class.ident.sym.clone()],
-            Stmt::Decl(Decl::Class(class.clone())),
-            reserved_bindings,
-            used_bindings,
-        ),
-        Decl::Var(var) => {
-            for declarator in &var.decls {
-                if declarator.init.as_deref().is_some_and(|init| {
-                    component_name_from_init(init, &ctx.component_bindings).is_some()
-                }) {
-                    continue;
-                }
-                let mut bindings = HashSet::default();
-                collect_pat_bindings(&declarator.name, &mut bindings);
-                if bindings.is_empty() {
-                    continue;
-                }
-                let mut single_var = var.as_ref().clone();
-                single_var.decls = vec![declarator.clone()];
-                let mut bindings = bindings.into_iter().collect::<Vec<_>>();
-                bindings.sort_by(|left, right| left.as_ref().cmp(right.as_ref()));
-                push_script_local_binding(
-                    ctx,
-                    bindings,
-                    Stmt::Decl(Decl::Var(Box::new(single_var))),
-                    reserved_bindings,
-                    used_bindings,
-                )?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn push_script_local_binding(
-    ctx: &mut VueRecoveryContext,
-    bindings: Vec<Atom>,
-    mut stmt: Stmt,
-    reserved_bindings: &HashSet<Atom>,
-    used_bindings: &mut HashSet<Atom>,
-) -> Result<()> {
-    let cleaned_stmt = clean_setup_stmt(&stmt, ctx);
-    let mut source = print_clean_setup_stmt(&cleaned_stmt, ctx)?;
-    if is_transpiler_runtime_helper_source(&source) {
-        return Ok(());
-    }
-
-    let import_aliases = colliding_import_aliases(&stmt, ctx, reserved_bindings, used_bindings);
-    if !import_aliases.is_empty() {
-        rename_bindings(&mut stmt, &binding_renames(&import_aliases, ctx));
-        let cleaned_stmt = clean_setup_stmt(&stmt, ctx);
-        source = print_clean_setup_stmt(&cleaned_stmt, ctx)?;
-    }
-
-    if !source.is_empty() {
-        let cleaned_stmt = clean_setup_stmt(&stmt, ctx);
-        let emitted_bindings = emitted_stmt_bindings(&source, ctx, &bindings);
-        ctx.script_local_bindings.push(VueSetupLocalBinding {
-            bindings,
-            emitted_bindings,
-            refs: stmt_ident_refs(&cleaned_stmt),
-            source,
-            import_refs: stmt_import_refs(&cleaned_stmt, &ctx.script_imports),
-            stmt: cleaned_stmt,
-            module_scope: true,
-            template_selectable: true,
-            setup_order: 0,
-            always_emit: false,
-            preserve_ref_values: false,
-        });
-    }
-    Ok(())
 }
 
 pub(super) fn render_local_declaration_with_aliases(
@@ -1020,12 +871,6 @@ pub(super) fn setup_alias_renames(ctx: &VueRecoveryContext) -> Vec<BindingRename
         .collect()
 }
 
-fn is_transpiler_runtime_helper_source(source: &str) -> bool {
-    source.contains("suspendedStart")
-        && source.contains("_invoke")
-        && (source.contains("@@iterator") || source.contains("__await"))
-}
-
 fn is_vue_helper_candidate_source(source: &str) -> bool {
     if source.contains("runtime-core") || source.contains("runtime-dom") {
         return true;
@@ -1057,39 +902,6 @@ fn is_bare_import_source(source: &str) -> bool {
         && !source.starts_with("https:")
 }
 
-fn colliding_import_aliases(
-    stmt: &Stmt,
-    ctx: &mut VueRecoveryContext,
-    reserved_bindings: &HashSet<Atom>,
-    used_bindings: &mut HashSet<Atom>,
-) -> HashMap<Atom, Atom> {
-    let import_refs = stmt_import_refs(stmt, &ctx.script_imports);
-    let mut aliases = HashMap::default();
-    for import_ref in import_refs {
-        if !reserved_bindings.contains(&import_ref) {
-            continue;
-        }
-        let Some(import) = ctx.script_imports.get(&import_ref).cloned() else {
-            continue;
-        };
-        let alias = unique_script_import_alias(&import_ref, used_bindings);
-        ctx.script_imports.insert(alias.clone(), import);
-        aliases.insert(import_ref, alias);
-    }
-    aliases
-}
-
-fn unique_script_import_alias(binding: &Atom, used_bindings: &mut HashSet<Atom>) -> Atom {
-    let mut index = 1;
-    loop {
-        let candidate = Atom::from(format!("{}_{index}", binding.as_ref()));
-        if used_bindings.insert(candidate.clone()) {
-            return candidate;
-        }
-        index += 1;
-    }
-}
-
 fn collect_var_decl_context(
     var: &VarDecl,
     ctx: &mut VueRecoveryContext,
@@ -1107,11 +919,11 @@ fn collect_var_decl_context(
         };
         if let Expr::Object(object) = init {
             ctx.object_bindings
-                .insert(binding.id.sym.clone(), object.clone());
+                .insert(binding.id.sym.clone(), Lrc::new(object.clone()));
         }
         if is_hoisted_vnode_init(init, &ctx.hoisted_vnodes) {
             ctx.hoisted_vnodes
-                .insert(binding.id.sym.clone(), Box::new(init.clone()));
+                .insert(binding.id.sym.clone(), Lrc::new(init.clone()));
         }
         if is_vue_fragment_symbol_init(init) {
             ctx.vue_helpers
@@ -1142,7 +954,7 @@ fn collect_var_decl_context(
 /// hoists to module scope: a vnode call with static content, or a children list
 /// of such calls and of vnodes hoisted before it. The shape does not identify the
 /// callee; that is checked where the binding is used.
-fn is_hoisted_vnode_init(expr: &Expr, hoisted_vnodes: &HashMap<Atom, Box<Expr>>) -> bool {
+fn is_hoisted_vnode_init(expr: &Expr, hoisted_vnodes: &HashMap<Atom, Lrc<Expr>>) -> bool {
     match unwrap_paren_expr(expr) {
         Expr::Array(array) => {
             !array.elems.is_empty()
@@ -1438,10 +1250,14 @@ fn is_name_with_chunk_hash(local: &str, inferred: &str, source: &str) -> bool {
 }
 
 mod helper_inference;
+mod module_declarations;
 mod setup_context;
 mod setup_values;
 
 pub(super) use helper_inference::{call_callee_ident, infer_render_helpers, unwrap_paren_expr};
+pub(super) use module_declarations::{
+    alias_colliding_script_imports, collect_script_local_bindings, ModuleDeclarations,
+};
 pub(super) use setup_context::{
     collect_render_context, collect_setup_context, is_ref_object_alias, is_ref_object_expr,
 };

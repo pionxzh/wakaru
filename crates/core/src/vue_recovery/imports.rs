@@ -1,7 +1,6 @@
 use crate::collections::{HashMap, HashSet};
 
 use swc_core::atoms::Atom;
-use swc_core::common::{sync::Lrc, SourceMap};
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, AssignExpr, AssignTarget, BlockStmt, Callee, Decl, DefaultDecl,
     ExportSpecifier, Expr, Function, FunctionBody, Lit, MemberProp, Module, ModuleDecl, ModuleItem,
@@ -11,34 +10,9 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use super::context::{call_callee_ident, unwrap_paren_expr};
-use super::parse_module;
 use super::syntax::{module_export_name, prop_name, string_lit};
 
-pub(super) fn composable_ref_props_from_source(source: &str) -> HashMap<String, HashSet<Atom>> {
-    let cm: Lrc<SourceMap> = Default::default();
-    if let Ok(module) = parse_module(source, cm) {
-        let exports = composable_ref_props_from_module(&module);
-        if !exports.is_empty() {
-            return exports;
-        }
-    }
-
-    let Some(result) = crate::unpacker::unpack_bundle(source) else {
-        return HashMap::default();
-    };
-    if result.modules.len() != 1 {
-        return HashMap::default();
-    }
-    let Some(module) = result.modules.into_iter().next() else {
-        return HashMap::default();
-    };
-    let cm: Lrc<SourceMap> = Default::default();
-    parse_module(&module.code, cm)
-        .map(|module| composable_ref_props_from_module(&module))
-        .unwrap_or_default()
-}
-
-fn composable_ref_props_from_module(module: &Module) -> HashMap<String, HashSet<Atom>> {
+pub(super) fn composable_ref_props_from_module(module: &Module) -> HashMap<String, HashSet<Atom>> {
     let (mut local_ref_props, ref_returning_functions) = local_composable_ref_prop_analysis(module);
     local_ref_props.extend(local_injected_composable_ref_props(
         module,

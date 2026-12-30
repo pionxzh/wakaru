@@ -35,6 +35,38 @@ pub(super) fn setup_local_declarations<'a>(
         .collect()
 }
 
+/// Names whose top-level declarations `setup_local_declarations` can look at.
+pub(super) struct ModuleDeclarationSeeds {
+    /// Names that can select a declaration, which then selects what it refers to.
+    pub(super) with_dependencies: HashSet<Atom>,
+    /// Names in the template that the setup scope declares too. Their top-level
+    /// declarations take part in the selection but are not selected by these names.
+    pub(super) named_only: HashSet<Atom>,
+}
+
+impl ModuleDeclarationSeeds {
+    pub(super) fn new(ctx: &VueRecoveryContext, template_usage: &VueTemplateUsage) -> Self {
+        let setup_scope_bindings =
+            setup_scope_bindings(ctx, &ctx.setup_local_bindings.iter().collect::<Vec<_>>());
+        let mut names = template_usage.event_refs.clone();
+        names.extend(template_usage.expr_refs.iter().cloned());
+        names.extend(setup_value_dependency_refs(ctx, template_usage));
+        names.extend(setup_script_binding_refs(ctx));
+        for declaration in &ctx.setup_local_bindings {
+            names.extend(declaration.refs.iter().cloned());
+        }
+        names.retain(|name| !setup_scope_bindings.contains(name));
+        Self {
+            with_dependencies: names,
+            named_only: template_usage
+                .expr_refs
+                .intersection(&setup_scope_bindings)
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 pub(super) struct VueSetupSelectionContext {
     pub(super) setup_scope_bindings: HashSet<Atom>,
     pub(super) initial_setup_refs: HashSet<Atom>,

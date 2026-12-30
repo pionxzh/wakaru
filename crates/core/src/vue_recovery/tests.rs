@@ -10,6 +10,7 @@ mod helper_aliases;
 mod hoisted_vnodes;
 mod inlined_components;
 mod local_runtime;
+mod module_declarations;
 mod recognition;
 mod ref_values;
 mod runtime_apis;

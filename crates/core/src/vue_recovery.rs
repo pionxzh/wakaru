@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use std::cell::OnceCell;
 use std::path::Path;
 
 use anyhow::{anyhow, Result};
@@ -44,11 +45,12 @@ mod usage;
 
 use components::VueComponentScriptImport;
 use context::{
-    call_callee_ident, collect_context, collect_render_context, collect_script_local_context,
-    collect_setup_context, compiled_script_setup, component_name_from_init,
-    component_name_from_options, component_options_from_init, infer_render_helpers,
-    render_context_param, render_local_declaration_with_aliases, render_props_context_param,
-    render_setup_context_param, setup_alias_renames, stmt_ident_refs,
+    alias_colliding_script_imports, call_callee_ident, collect_context, collect_render_context,
+    collect_script_local_bindings, collect_setup_context, compiled_script_setup,
+    component_name_from_init, component_name_from_options, component_options_from_init,
+    infer_render_helpers, render_context_param, render_local_declaration_with_aliases,
+    render_props_context_param, render_setup_context_param, setup_alias_renames, stmt_ident_refs,
+    ModuleDeclarations,
 };
 use expressions::print_expr;
 use helpers::{helper_name, VueHelper};
@@ -60,6 +62,7 @@ use locals::{
 use nodes::{is_builtin_component, recover_render_root};
 use script::VueSetupScriptPlan;
 use script_imports::VueScriptImport;
+use selection::ModuleDeclarationSeeds;
 #[cfg(test)]
 use selection::{setup_local_declarations, VueSetupSelectionContext};
 use syntax::{module_export_name, prop_name, string_lit, wtf8_to_string};
@@ -92,12 +95,19 @@ struct VueRecoveryContext {
     render_functions: HashSet<Atom>,
     script_imports: HashMap<Atom, VueScriptImport>,
     setup_script_import_refs: HashSet<Atom>,
-    object_bindings: HashMap<Atom, ObjectLit>,
+    object_bindings: HashMap<Atom, Lrc<ObjectLit>>,
     /// Initializers of module-level constants shaped like static vnodes that the
     /// template compiler hoisted out of a render function.
-    hoisted_vnodes: HashMap<Atom, Box<Expr>>,
+    hoisted_vnodes: HashMap<Atom, Lrc<Expr>>,
     bindings: VueBindingTable,
     setup_script_bindings: Vec<VueSetupScriptBinding>,
+    /// The top-level declarations of the module, shared by its components.
+    module_declarations: Lrc<ModuleDeclarations>,
+    /// Other names for the imports that a declaration in `module_declarations` uses,
+    /// by the position of the declaration.
+    script_import_aliases: HashMap<usize, HashMap<Atom, Atom>>,
+    /// The declarations in `module_declarations` that the component's script can
+    /// include, prepared for that component.
     script_local_bindings: Vec<VueSetupLocalBinding>,
     setup_local_bindings: Vec<VueSetupLocalBinding>,
     setup_ref_script_bindings: Vec<VueSetupRefBinding>,
@@ -454,9 +464,12 @@ fn recover_vue_sfcs_from_js_inner(
             ctx.vue_helpers.insert(local, VueHelper::Other(name));
         }
         let renders = find_render_sources(&module, preferred_component_name);
+        if !renders.is_empty() {
+            ctx.module_declarations = Lrc::new(ModuleDeclarations::new(&module, &ctx));
+        }
         let mut recovered = Vec::new();
         for render in renders {
-            if let Some(sfc) = recover_vue_sfc_from_render(&module, &ctx, render)? {
+            if let Some(sfc) = recover_vue_sfc_from_render(&ctx, render)? {
                 recovered.push(RecoveredVueSfc {
                     name: component_name_from_render(render),
                     sfc,
@@ -478,13 +491,12 @@ fn take_render_functions(vue_helpers: &mut HashMap<Atom, VueHelper>) -> HashSet<
 }
 
 fn recover_vue_sfc_from_render(
-    module: &Module,
     base_ctx: &VueRecoveryContext,
     render: RenderSource<'_>,
 ) -> Result<Option<VueSfc>> {
     let mut ctx = base_ctx.clone();
     prime_render_context(render, &mut ctx)?;
-    collect_script_local_context(module, &mut ctx)?;
+    alias_colliding_script_imports(&mut ctx)?;
     if !render_uses_vue_helper(render, &ctx) {
         return Ok(None);
     }
@@ -495,6 +507,8 @@ fn recover_vue_sfc_from_render(
         return Ok(None);
     }
 
+    let seeds = ModuleDeclarationSeeds::new(&ctx, &VueTemplateUsage::new(&root));
+    collect_script_local_bindings(&mut ctx, seeds)?;
     let script_setup = setup_script(&ctx, &mut root, render)?;
 
     let component_options = render_component_options(render).or(ctx.component_options.as_ref());
@@ -603,11 +617,55 @@ impl ImportedVueMetadata {
     }
 }
 
+#[derive(Default)]
 struct ResolvedImportMetadata {
     component_exports: ComponentExports,
     directive_exports: HashMap<String, String>,
     composable_ref_props: HashMap<String, HashSet<Atom>>,
     vue_helper_exports: HashSet<String>,
+}
+
+/// A file that the recovered module imports.
+struct ImportedModule {
+    source: String,
+    module: Module,
+    bundled: OnceCell<Option<Module>>,
+}
+
+impl ImportedModule {
+    fn parse(source: String) -> Option<Self> {
+        let module = parse_module(&source, Default::default()).ok()?;
+        Some(Self {
+            source,
+            module,
+            bundled: OnceCell::new(),
+        })
+    }
+
+    /// The module in the file when the file is a bundle of only that module.
+    fn bundled(&self) -> Option<&Module> {
+        self.bundled
+            .get_or_init(|| {
+                let [module] =
+                    <[_; 1]>::try_from(crate::unpacker::unpack_bundle(&self.source)?.modules)
+                        .ok()?;
+                parse_module(&module.code, Default::default()).ok()
+            })
+            .as_ref()
+    }
+
+    /// What `collect` finds in the file, or else in the module that it bundles.
+    fn exports<T: Default>(
+        &self,
+        collect: impl Fn(&Module) -> T,
+        is_empty: impl Fn(&T) -> bool,
+    ) -> T {
+        let exports = collect(&self.module);
+        if !is_empty(&exports) {
+            return exports;
+        }
+        self.bundled().map(collect).unwrap_or_default()
+    }
 }
 
 fn collect_imported_vue_metadata(
@@ -632,17 +690,20 @@ fn collect_imported_vue_metadata(
         let source_metadata = if let Some(metadata) = export_cache.get(&source) {
             metadata
         } else {
-            let resolved = resolve_import(&source).unwrap_or_default();
-            let source_metadata = ResolvedImportMetadata {
-                component_exports: component_exports_from_source(&resolved).unwrap_or_default(),
-                directive_exports: directive_exports_from_source(
-                    &resolved,
-                    &source,
-                    resolve_import,
-                ),
-                composable_ref_props: imports::composable_ref_props_from_source(&resolved),
-                vue_helper_exports: vue_helper_exports_from_source(&resolved),
-            };
+            let resolved = resolve_import(&source).and_then(ImportedModule::parse);
+            let source_metadata =
+                resolved.map_or_else(Default::default, |imported| ResolvedImportMetadata {
+                    component_exports: imported
+                        .exports(component_exports_from_module, ComponentExports::is_empty),
+                    directive_exports: directive_exports_from_module(
+                        &imported.module,
+                        &source,
+                        resolve_import,
+                    ),
+                    composable_ref_props: imported
+                        .exports(imports::composable_ref_props_from_module, HashMap::is_empty),
+                    vue_helper_exports: vue_helper_exports_from_module(&imported.module),
+                });
             export_cache.insert(source.clone(), source_metadata);
             export_cache
                 .get(&source)
@@ -715,19 +776,15 @@ fn collect_imported_vue_metadata(
     Ok(metadata)
 }
 
-/// The directives that the module `source`, which is imported as `specifier`,
-/// exports under each name.
-fn directive_exports_from_source(
-    source: &str,
+/// The directives that `module`, which is imported as `specifier`, exports under each
+/// name.
+fn directive_exports_from_module(
+    module: &Module,
     specifier: &str,
     resolve_import: &mut dyn FnMut(&str) -> Option<String>,
 ) -> HashMap<String, String> {
-    let cm: Lrc<SourceMap> = Default::default();
-    let Ok(module) = parse_module(source, cm) else {
-        return HashMap::default();
-    };
-    let mut local_directives = local_directive_bindings(&module);
-    local_directives.extend(split_directive_bindings(&module, specifier, resolve_import));
+    let mut local_directives = local_directive_bindings(module);
+    local_directives.extend(split_directive_bindings(module, specifier, resolve_import));
     let mut exported = HashMap::default();
 
     for item in &module.body {
@@ -863,19 +920,15 @@ fn directive_name_from_init(expr: &Expr) -> Option<String> {
     name.or_else(|| runtime_apis::is_v_show(object).then(|| "show".to_string()))
 }
 
-fn vue_helper_exports_from_source(source: &str) -> HashSet<String> {
-    let cm: Lrc<SourceMap> = Default::default();
-    let Ok(module) = parse_module(source, cm) else {
-        return HashSet::default();
-    };
-    let wrapper_exports = exported_vue_helper_wrapper_names(&module);
+fn vue_helper_exports_from_module(module: &Module) -> HashSet<String> {
+    let wrapper_exports = exported_vue_helper_wrapper_names(module);
     if !wrapper_exports.is_empty() {
         return wrapper_exports;
     }
-    if !is_likely_vue_runtime_module(&module) {
+    if !is_likely_vue_runtime_module(module) {
         return HashSet::default();
     }
-    exported_binding_names(&module)
+    exported_binding_names(module)
 }
 
 fn exported_vue_helper_wrapper_names(module: &Module) -> HashSet<String> {
@@ -1172,29 +1225,6 @@ impl ComponentExports {
                 .insert(local.clone(), component.clone());
         }
     }
-}
-
-fn component_exports_from_source(source: &str) -> Result<ComponentExports> {
-    let cm: Lrc<SourceMap> = Default::default();
-    let exports = parse_module(source, cm)
-        .map(|module| component_exports_from_module(&module))
-        .unwrap_or_default();
-    if !exports.is_empty() {
-        return Ok(exports);
-    }
-
-    let Some(result) = crate::unpacker::unpack_bundle(source) else {
-        return Ok(exports);
-    };
-    if result.modules.len() != 1 {
-        return Ok(exports);
-    }
-    let Some(module) = result.modules.into_iter().next() else {
-        return Ok(exports);
-    };
-    let cm: Lrc<SourceMap> = Default::default();
-    let module = parse_module(&module.code, cm)?;
-    Ok(component_exports_from_module(&module))
 }
 
 fn component_exports_from_module(module: &Module) -> ComponentExports {
