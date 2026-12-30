@@ -546,6 +546,24 @@ WAKARU_REPRO_REFRESH_TOOLS=1 node scripts/repro/array-spread-rest-matrix/matrix.
 node scripts/repro/parameters-matrix/matrix.mjs --dump nested-default babel-7.8-loose
 ```
 
+### Rolldown output
+
+`rolldown-report.mjs` runs the syntax matrices with `--rolldown`, which adds
+two kinds of rows: Rolldown's own lowering (plain and minified), and its
+minifier on top of every other lowerer. It lists the snippets that fail only
+for Rolldown, compared with the Terser row of the same lowerer. The rows are
+opt-in, so `stats.json` does not count them.
+
+```bash
+node scripts/repro/rolldown-report.mjs                    # every matrix
+node scripts/repro/rolldown-report.mjs enum --samples     # one, with outputs
+```
+
+The snippets use most helpers once, and Rolldown inlines a function that is
+used once. The report therefore shows more inlined helpers than a real bundle,
+which usually shares them. `ROLLDOWN_VERSION` in `lib/runner.mjs` pins the
+release.
+
 ### Writing a new matrix
 
 Producer launchers use `lib/tool-process.mjs`: `runNodeBatch` for asynchronous

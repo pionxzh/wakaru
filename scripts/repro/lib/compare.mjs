@@ -96,7 +96,7 @@ export function mangleValidator() {
         return undefined;
       }
       const forms = [snippet.source, ...(snippet.acceptForms ?? [])];
-      if (matchesAnyForm(recovered, forms)) {
+      if (matchesAnyForm(recovered, forms, { ignoreConst: losesConst(shape) })) {
         return { recovered: true, notes: "structurally equivalent to source (mangle-insensitive)" };
       }
       return undefined;
@@ -113,12 +113,43 @@ export function mangleValidator() {
 }
 
 /**
+ * Like {@link mangleValidator}, but compares every shape structurally. For
+ * snippets whose recovery is exactly the source, so no needles are needed.
+ */
+export function structuralValidator() {
+  return {
+    validateRecovered({ snippet, shape, recovered }) {
+      const forms = [snippet.source, ...(snippet.acceptForms ?? [])];
+      return matchesAnyForm(recovered, forms, { ignoreConst: losesConst(shape) })
+        ? { recovered: true, notes: "structurally equivalent to source" }
+        : { recovered: false, notes: "not structurally equivalent to source" };
+    },
+    async prewarm(rows) {
+      const codes = rows
+        .filter(({ recovered }) => recovered != null)
+        .flatMap(({ snippet, recovered }) => [recovered, snippet.source, ...(snippet.acceptForms ?? [])]);
+      await prewarmNormalize(codes, { rename: true });
+    },
+  };
+}
+
+/**
  * True when `recovered` is alpha-equivalent to any of the accepted full-program
  * `forms`. Use this for mangle shapes: the original snippet plus any genuinely
  * distinct structural variants wakaru may emit (e.g. for-loop vs for-of).
  */
-export function matchesAnyForm(recovered, forms) {
-  const target = normalizeCode(recovered, { rename: true });
+export function matchesAnyForm(recovered, forms, { ignoreConst = false } = {}) {
+  const canonical = (code) => {
+    const normalized = normalizeCode(code, { rename: true });
+    return ignoreConst ? normalized.replace(/\bconst\b/g, "let") : normalized;
+  };
+  const target = canonical(recovered);
   if (target === "") return false;
-  return forms.some((form) => normalizeCode(form, { rename: true }) === target);
+  return forms.some((form) => canonical(form) === target);
+}
+
+// Rolldown's minifier prints `const` declarations as `let`, so the output
+// cannot tell which one the source used.
+function losesConst(shape) {
+  return shape.tools.every((tool) => tool.includes("rolldown"));
 }

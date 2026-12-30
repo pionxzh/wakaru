@@ -4,7 +4,7 @@ import { runNodeBatchSync } from "../lib/tool-process.mjs";
 
 import {
   runMatrix, batchRunner, tscBatch, swcBatch,
-  esbuildBatch, withTerserVariants, ensureNodeTool,
+  esbuildBatch, rolldownLowerers, withTerserVariants, ensureNodeTool,
 } from "../lib/runner.mjs";
 import { mangleValidator } from "../lib/compare.mjs";
 
@@ -159,6 +159,7 @@ const transformers = [
   ...withTerserVariants("swc-es5", allSources, batchRunner(() => swcBatch(allSources))),
   ...withTerserVariants("esbuild-es2015", allSources, batchRunner(() => esbuildBatch(allSources))),
   ...withTerserVariants("source", allSources, (source) => source, { includeRaw: false }),
+  ...rolldownLowerers(allSources),
 ];
 
 runMatrix({

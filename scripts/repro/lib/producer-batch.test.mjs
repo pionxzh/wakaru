@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { babelPresetEnvBatch, ensureNodeTool, esbuildBatch, swcBatch } from "./runner.mjs";
+import { babelPresetEnvBatch, ensureNodeTool, esbuildBatch, rolldownBatch, swcBatch } from "./runner.mjs";
 
 test("concurrent SWC minifier profiles retain their external-helper setting", async () => {
   const source = "export async function load(value) { return await value; }";
@@ -43,4 +43,19 @@ test("a pinned Babel release lowers with its own plugins and helper bodies", asy
   assert.match(lowered.get(derived), /function _createSuper\(/);
   assert.doesNotMatch(lowered.get(derived), /_callSuper/);
   assert.match(lowered.get(async), /regeneratorRuntime\.mark/);
+});
+
+test("the Rolldown batch lowers with inlined helpers and minifies in Oxc's style", async () => {
+  const source = 'import load from "dep"; class Store { name = load("store"); } use(new Store());';
+  const lowered = (await rolldownBatch([source])).get(source);
+  assert.match(lowered, /function _defineProperty\(/);
+  assert.match(lowered, /from "dep"/);
+  assert.doesNotMatch(lowered, /@oxc-project\/runtime\/helpers/);
+
+  const minified = (await rolldownBatch([source], { target: "esnext", minify: true })).get(source);
+  assert.match(minified, /name=\w+\(`store`\)/);
+
+  // Unused bindings stay, as they do in the Terser rows.
+  const unused = "function unused() { return 1; }";
+  assert.match((await rolldownBatch([unused], { minify: true })).get(unused), /return 1/);
 });

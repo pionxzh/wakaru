@@ -6,6 +6,7 @@ import {
   runMatrix,
   swcBatch,
   tscBatch,
+  rolldownLowerers,
   withTerserVariants,
 } from "../lib/runner.mjs";
 import { mangleValidator } from "../lib/compare.mjs";
@@ -203,6 +204,7 @@ const transformers = [
       batchRunner(() => tscBatch(allSources, { target: "ES5", version })),
     ),
   ),
+  ...rolldownLowerers(allSources),
 ];
 
 runMatrix({

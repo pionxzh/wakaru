@@ -43,6 +43,12 @@ export function readOption(name, fallback) {
 // Sync-callable entry point. The body is async (it decompiles all shapes in
 // parallel before comparing), so errors are caught here to keep call sites
 // simple: `runMatrix({...})` as the last statement of a matrix needs no await.
+// `--rolldown` adds the Rolldown rows: its own lowering, and its minifier on top
+// of every other lowerer. They are opt-in because stats.json, and the published
+// aggregate that reads it, count the default rows. `rolldown-report.mjs` runs
+// the matrices this way.
+const rolldownRows = process.argv.includes("--rolldown");
+
 export function runMatrix(config) {
   return runMatrixAsync(config).catch((error) => {
     console.error(error?.stack ?? String(error));
@@ -790,6 +796,7 @@ export function ensureNodeTool(name, packages) {
 // Shared by several matrices; one pin keeps their rows on the same release.
 export const SWC_CORE_VERSION = "1.16.2";
 export const TERSER_VERSION = "5.51.2";
+export const ROLLDOWN_VERSION = "1.6.0";
 
 export function ensureSwcTool() {
   return ensureNodeTool(`swc-${SWC_CORE_VERSION}`, [`@swc/core@${SWC_CORE_VERSION}`]);
@@ -1050,6 +1057,46 @@ process.stdout.write(JSON.stringify(results));
   });
 }
 
+// Bundles each source as the only module of a real `rolldown()` build, the way
+// Vite drives it: Oxc lowers to `target` and the helpers are inlined into the
+// chunk. `target: "esnext"` with `minify` runs only the Oxc minifier, which is
+// how Rolldown finishes code another tool already lowered.
+export function rolldownBatch(sources, options = {}) {
+  const target = options.target ?? "es2015";
+  const minify = options.minify ?? false;
+  const toolDir = ensureNodeTool(`rolldown-${ROLLDOWN_VERSION}`, [`rolldown@${ROLLDOWN_VERSION}`]);
+  const helperSource = `
+import fs from "node:fs";
+import { rolldown } from "rolldown";
+const target = process.env.MATRIX_ROLLDOWN_TARGET || "es2015";
+const sources = JSON.parse(fs.readFileSync(0, "utf8"));
+const results = await Promise.all(sources.map(async source => {
+  try {
+    const bundle = await rolldown({
+      input: "input.js",
+      treeshake: false,
+      logLevel: "silent",
+      transform: { target },
+      plugins: [{
+        name: "matrix-input",
+        resolveId: id => (id === "input.js" ? id : null),
+        load: id => (id === "input.js" ? source : null),
+      }],
+    });
+    const { output } = await bundle.generate({ format: "esm", minify: ${minify ? "{ compress: { unused: false }, mangle: true, codegen: true }" : "false"} });
+    await bundle.close();
+    return { code: output[0].code };
+  } catch (e) { return { error: e.message }; }
+}));
+process.stdout.write(JSON.stringify(results));
+`;
+  return runNodeBatch(helperSource, sources, {
+    label: "rolldownBatch",
+    cwd: toolDir,
+    env: { MATRIX_ROLLDOWN_TARGET: target },
+  });
+}
+
 export function terserBatch(sources, options = {}) {
   const mangle = options.mangle ?? false;
   const toolDir = ensureTerserTool();
@@ -1083,7 +1130,7 @@ export function withTerserVariants(name, allSources, runRaw, options = {}) {
   // The terser variants run on top of `runRaw`'s output, so each first ensures
   // the raw batch is prewarmed (idempotent/shared), then minifies. Returning an
   // async lazy batch lets all of these prewarm concurrently with everything else.
-  const terserVariant = (mangle) =>
+  const minifiedVariant = (minifyBatch) =>
     batchRunner(async () => {
       await runRaw.prewarm?.();
       const rawOutputs = allSources.map((s) => {
@@ -1095,20 +1142,24 @@ export function withTerserVariants(name, allSources, runRaw, options = {}) {
       });
       const valid = rawOutputs.filter((r) => r !== null);
       if (valid.length === 0) return new Map();
-      const batchResult = await terserBatch(valid, { mangle });
+      const batchResult = await minifyBatch(valid);
       const map = new Map();
       for (let i = 0; i < allSources.length; i++) {
         if (rawOutputs[i] !== null) map.set(allSources[i], batchResult.get(rawOutputs[i]));
       }
       return map;
     });
-  const terserCompressCache = terserVariant(false);
-  const terserMangleCache = terserVariant(true);
+  const terserCompressCache = minifiedVariant((sources) => terserBatch(sources, { mangle: false }));
+  const terserMangleCache = minifiedVariant((sources) => terserBatch(sources, { mangle: true }));
+  const rolldownCache = minifiedVariant((sources) => rolldownBatch(sources, { target: "esnext", minify: true }));
   const variants = [
     { name, run: runRaw },
     { name: `${name}-terser-compress`, run: terserCompressCache },
     { name: `${name}-terser-compress-mangle`, run: terserMangleCache },
   ];
+  if (rolldownRows) {
+    variants.push({ name: `${name}-rolldown-minify-mangle`, run: rolldownCache });
+  }
   if (options.includeRaw === false) {
     return variants.slice(1);
   }
@@ -1127,6 +1178,19 @@ export function withTerserVariants(name, allSources, runRaw, options = {}) {
 // Overrides cover the small variations seen in practice: `esbuildTarget`
 // (es2015/es2017/es5), `includeSource`, and `tsc`/`swc`/`esbuild` to swap in a
 // matrix's own batch (e.g. a TypeScript-flavored swc).
+// Rolldown's own lowering, plain and minified. Empty without `--rolldown`.
+export function rolldownLowerers(allSources, options = {}) {
+  if (!rolldownRows) return [];
+  const target = options.target ?? "es2015";
+  return [
+    { name: `rolldown-${target}`, run: batchRunner(() => rolldownBatch(allSources, { target })) },
+    {
+      name: `rolldown-${target}-minify-mangle`,
+      run: batchRunner(() => rolldownBatch(allSources, { target, minify: true })),
+    },
+  ];
+}
+
 export function standardLowerers(allSources, options = {}) {
   const {
     esbuildTarget = "es2015",
@@ -1154,6 +1218,7 @@ export function standardLowerers(allSources, options = {}) {
   }
   variants.push(
     ...withTerserVariants(`esbuild-${esbuildTarget}`, allSources, batchRunner(() => esbuild(allSources))),
+    ...rolldownLowerers(allSources),
   );
   if (includeSource) {
     variants.push(...withTerserVariants("source", allSources, (source) => source, { includeRaw: false }));
