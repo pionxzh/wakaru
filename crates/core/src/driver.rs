@@ -22,7 +22,7 @@ pub use output::{
     deduplicate_path, filename_case_key, safe_relative_module_name, safe_relative_module_path,
     sanitize_file_name, sanitize_relative_path,
 };
-pub(crate) use output::{split_logical_path, PathSegment};
+pub(crate) use output::{split_logical_path, DirectorySpellings, PathSegment};
 pub use single_file::{decompile, decompile_owned, OwnedDecompileFailure};
 pub use trace::{format_trace_events, trace_rules, RuleTraceEvent, RuleTraceOptions};
 pub use types::{

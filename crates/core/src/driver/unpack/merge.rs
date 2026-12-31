@@ -628,6 +628,14 @@ fn assign_unique_module_filenames(
         .values()
         .map(|path| crate::driver::filename_case_key(path))
         .collect::<HashSet<_>>();
+    // Physical inputs keep the paths their siblings import them by, so their
+    // spelling of a directory comes first. Sorted, since the map has no order.
+    let mut spellings = crate::driver::DirectorySpellings::default();
+    let mut input_paths = public_paths.input.values().collect::<Vec<_>>();
+    input_paths.sort_unstable();
+    for path in input_paths {
+        spellings.unify(path);
+    }
     for module in modules {
         // A module holding its input's planned public path keeps it: the
         // reserved facade entry, or the single module of a non-facade input.
@@ -637,7 +645,8 @@ fn assign_unique_module_filenames(
         if keeps_planned_path {
             continue;
         }
-        module.module.filename = deduplicate_module_filename(&module.module.filename, &mut seen);
+        let filename = deduplicate_module_filename(&module.module.filename, &mut seen);
+        module.module.filename = spellings.unify(&filename);
     }
 }
 

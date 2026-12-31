@@ -28,7 +28,9 @@ use swc_core::ecma::ast::{
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
-use super::super::output::{filename_case_key, safe_relative_module_name, sanitize_relative_path};
+use super::super::output::{
+    filename_case_key, safe_relative_module_name, sanitize_relative_path, DirectorySpellings,
+};
 use crate::module_path::{relative_import_specifier, resolve_relative_specifier};
 
 const SOURCE_FILE_KEYS: &[&str] = &["data-sentry-source-file", "dataSentrySourceFile"];
@@ -118,7 +120,8 @@ fn prop_key_name(key: &PropName) -> Option<&str> {
 ///   recovers another module onto a reserved physical input path.
 ///
 /// Every comparison uses [`filename_case_key`], so names that would be one file
-/// on a case-insensitive filesystem count as the same name.
+/// on a case-insensitive filesystem count as the same name. A recovered
+/// directory takes the spelling other modules already use for it.
 pub(super) fn build_rename_map(
     entries: &[(String, Option<String>)],
     reserved_paths: &HashSet<String>,
@@ -157,6 +160,10 @@ pub(super) fn build_rename_map(
         candidates.push((provisional_name.clone(), recovered));
     }
 
+    let mut spellings = DirectorySpellings::default();
+    for (provisional_name, _) in entries {
+        spellings.unify(provisional_name);
+    }
     let mut map = HashMap::default();
     for (provisional_name, recovered) in candidates {
         let recovered_key = filename_case_key(&recovered);
@@ -170,7 +177,10 @@ pub(super) fn build_rename_map(
         {
             continue;
         }
-        map.insert(provisional_name, recovered);
+        let recovered = spellings.unify(&recovered);
+        if recovered != provisional_name {
+            map.insert(provisional_name, recovered);
+        }
     }
     map
 }
@@ -476,6 +486,27 @@ mod tests {
         let own_case = vec![("widget.js".to_string(), Some("Widget.js".to_string()))];
         let map = build_rename_map(&own_case, &HashSet::default());
         assert_eq!(map.get("widget.js").map(String::as_str), Some("Widget.js"));
+    }
+
+    #[test]
+    fn rename_map_keeps_one_spelling_per_directory() {
+        let entries = vec![
+            ("ui/a.js".to_string(), Some("UI/Button.jsx".to_string())),
+            ("ui/b.js".to_string(), Some("Ui/b.js".to_string())),
+            ("c.js".to_string(), Some("Forms/Input.jsx".to_string())),
+            ("d.js".to_string(), Some("forms/Select.jsx".to_string())),
+        ];
+        let map = build_rename_map(&entries, &HashSet::default());
+        assert_eq!(
+            map.get("ui/a.js").map(String::as_str),
+            Some("ui/Button.jsx")
+        );
+        assert_eq!(map.get("ui/b.js"), None);
+        assert_eq!(map.get("c.js").map(String::as_str), Some("Forms/Input.jsx"));
+        assert_eq!(
+            map.get("d.js").map(String::as_str),
+            Some("Forms/Select.jsx")
+        );
     }
 
     #[test]

@@ -225,6 +225,42 @@ pub fn filename_case_key(name: &str) -> String {
     name.to_lowercase()
 }
 
+/// One spelling for each output directory.
+///
+/// `b/x.js` and `B/y.js` are different files everywhere, but a
+/// case-insensitive filesystem writes both below one directory. The emitted
+/// names and imports would then disagree with the disk, and break once the tree
+/// is copied to a case-sensitive filesystem. The first spelling seen wins. Only
+/// the case of a name changes, so names with distinct [`filename_case_key`]s
+/// stay distinct.
+#[derive(Default)]
+pub(crate) struct DirectorySpellings {
+    /// Case key of a directory path → the path as it is spelled.
+    by_key: crate::collections::HashMap<String, String>,
+}
+
+impl DirectorySpellings {
+    /// `filename` with its directories spelled as they were first seen.
+    pub(crate) fn unify(&mut self, filename: &str) -> String {
+        let Some((directories, file)) = filename.rsplit_once('/') else {
+            return filename.to_string();
+        };
+        let mut directory = String::new();
+        for component in directories.split('/') {
+            if !directory.is_empty() {
+                directory.push('/');
+            }
+            directory.push_str(component);
+            directory = self
+                .by_key
+                .entry(filename_case_key(&directory))
+                .or_insert(directory)
+                .clone();
+        }
+        format!("{directory}/{file}")
+    }
+}
+
 /// [`safe_relative_module_name`] as a path, for joining below an output root.
 pub fn safe_relative_module_path(filename: &str) -> Result<PathBuf> {
     safe_relative_module_name(filename).map(PathBuf::from)
@@ -423,6 +459,24 @@ mod tests {
             deduplicate_path(Path::new("src/é.js"), &mut seen),
             PathBuf::from("src/é_2.js")
         );
+    }
+
+    #[test]
+    fn directories_keep_their_first_spelling() {
+        let mut spellings = DirectorySpellings::default();
+        for (name, expected) in [
+            ("b/Qo.js", "b/Qo.js"),
+            ("B/qT.js", "b/qT.js"),
+            ("B/Sub/x.js", "b/Sub/x.js"),
+            ("b/sub/Deep/y.js", "b/Sub/Deep/y.js"),
+            ("É/a.js", "É/a.js"),
+            ("é/b.js", "É/b.js"),
+            // A file is not a directory, and keeps its own case.
+            ("B.js", "B.js"),
+            ("c/b.js", "c/b.js"),
+        ] {
+            assert_eq!(spellings.unify(name), expected);
+        }
     }
 
     #[test]

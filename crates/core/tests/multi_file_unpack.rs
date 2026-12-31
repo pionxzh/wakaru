@@ -6980,3 +6980,83 @@ function run() {
         "{consumer}"
     );
 }
+
+/// Webpack string ids whose directories differ only in case.
+const WEBPACK5_DIRECTORY_CASE_TWINS: &str = r#"
+(() => {
+  var __webpack_modules__ = {
+    "b/Qo": (module) => { module.exports = "qo"; },
+    "B/qT": (module, exports, __webpack_require__) => {
+      module.exports = __webpack_require__("b/Qo") + "qt";
+    },
+    "R/W3": (module, exports, __webpack_require__) => {
+      module.exports = __webpack_require__("B/qT") + "w3";
+    }
+  };
+  var __webpack_module_cache__ = {};
+  function __webpack_require__(moduleId) {
+    var cachedModule = __webpack_module_cache__[moduleId];
+    if (cachedModule !== undefined) return cachedModule.exports;
+    var module = __webpack_module_cache__[moduleId] = { exports: {} };
+    __webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+    return module.exports;
+  }
+  console.log(__webpack_require__("R/W3"), __webpack_require__("b/Qo"));
+})();
+"#;
+
+#[test]
+fn directories_that_differ_only_in_case_get_one_spelling() {
+    let input = || {
+        vec![UnpackInput {
+            filename: "bundle.js".to_string(),
+            source: WEBPACK5_DIRECTORY_CASE_TWINS.to_string(),
+        }]
+    };
+    for output in [
+        unpack_files(input(), DecompileOptions::default()).expect("unpack"),
+        unpack_files_raw(input(), &DecompileOptions::default()).expect("raw unpack"),
+    ] {
+        let mut names: Vec<&str> = output
+            .modules
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["R/W3.js", "b/Qo.js", "b/qT.js", "entry.js"]);
+        assert!(
+            validate_output_modules(&output.modules).is_empty(),
+            "imports should follow the spelling: {:#?}",
+            output.modules
+        );
+    }
+}
+
+#[test]
+fn a_physical_input_keeps_its_spelling_of_a_shared_directory() {
+    let output = unpack_files(
+        vec![
+            UnpackInput {
+                filename: "bundle.js".to_string(),
+                source: WEBPACK5_DIRECTORY_CASE_TWINS.to_string(),
+            },
+            UnpackInput {
+                filename: "B/plain.js".to_string(),
+                source: "export const plain = 1;".to_string(),
+            },
+        ],
+        DecompileOptions::default(),
+    )
+    .expect("unpack");
+    let mut names: Vec<&str> = output
+        .modules
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["B/Qo.js", "B/plain.js", "B/qT.js", "R/W3.js", "entry.js"]
+    );
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+}
