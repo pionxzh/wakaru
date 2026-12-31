@@ -1524,10 +1524,6 @@ fn is_empty_object_literal(expr: &Expr) -> bool {
     matches!(strip_parens(expr), Expr::Object(obj) if obj.props.is_empty())
 }
 
-fn is_array_literal(expr: &Expr) -> bool {
-    matches!(strip_parens(expr), Expr::Array(_))
-}
-
 fn is_empty_array_literal(expr: &Expr) -> bool {
     matches!(strip_parens(expr), Expr::Array(array) if array.elems.is_empty())
 }
@@ -1932,9 +1928,13 @@ fn method_call_parts(call: &CallExpr) -> Option<(&Expr, &str)> {
 /// `function f(p) { var a = p[0], b = p[1]; … }` → `function f([a, b]) { … }`.
 ///
 /// An array pattern throws for a value that is not iterable (`f(5)`), where
-/// the index reads give `undefined`. Below `aggressive` the parameter must
-/// always receive an array (`array_params`) or default to one, which shows
-/// that callers pass one.
+/// the index reads give `undefined`, and reads other values from an iterable
+/// that is not an array (`f(new Set([1]))`). Below `aggressive` the parameter
+/// must always receive an array (`array_params`), or the reads must hold a
+/// lowered element default (`t = p[1]; b = t === void 0 ? d : t`), which
+/// compilers write for a pattern and `UnDestructuring` accepts too. A default
+/// such as `p = []` shows neither: it applies only when the caller passes
+/// nothing.
 fn fold_array_index_param_aliases(
     params: &mut [Param],
     body: &mut FunctionBody,
@@ -1948,11 +1948,9 @@ fn fold_array_index_param_aliases(
         else {
             break;
         };
-        let defaults_to_array = default_val.as_deref().is_some_and(is_array_literal)
-            || matches!(&params[param_idx].pat, Pat::Assign(assign) if is_array_literal(&assign.right));
         if level < RewriteLevel::Aggressive
-            && !defaults_to_array
             && !array_params.contains(&param_idx)
+            && !has_element_default(&destructured_pat)
         {
             break;
         }
@@ -2096,6 +2094,11 @@ fn extract_prefix_object_property_aliases(
         ));
     }
     None
+}
+
+fn has_element_default(pat: &Pat) -> bool {
+    matches!(pat, Pat::Array(array)
+        if array.elems.iter().flatten().any(|elem| matches!(elem, Pat::Assign(_))))
 }
 
 fn extract_prefix_array_index_aliases(

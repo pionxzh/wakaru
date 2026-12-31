@@ -3201,7 +3201,7 @@ f.prototype.g = function(a, b, c = {}) {
 }
 
 #[test]
-fn array_index_reads_without_an_array_default_fold_only_at_aggressive() {
+fn array_index_reads_fold_only_at_aggressive() {
     // An array pattern throws for `mix(5)`; the index reads do not.
     let input = r#"
 function mix(pair) {
@@ -3217,6 +3217,56 @@ function mix([first, second]) {
 "#;
     assert_eq_normalized(&apply(input), input);
     assert_eq_normalized(&apply_with_level(input, RewriteLevel::Aggressive), expected);
+}
+
+#[test]
+fn array_index_reads_of_a_param_that_defaults_to_an_array_fold_only_at_aggressive() {
+    // The default applies only when the caller passes nothing: `mix({ 0: 1 })`
+    // throws and `mix(new Set([1]))` reads other values with an array pattern.
+    let input = r#"
+function mix(pair = []) {
+  const first = pair[0];
+  const second = pair[1];
+  return use(first, second);
+}
+"#;
+    let expected = r#"
+function mix([first, second] = []) {
+  return use(first, second);
+}
+"#;
+    assert_eq_normalized(&apply(input), input);
+    assert_eq_normalized(&apply_with_level(input, RewriteLevel::Aggressive), expected);
+
+    let guarded = r#"
+function mix(pair) {
+  if (pair === void 0) { pair = []; }
+  const first = pair[0];
+  const second = pair[1];
+  return use(first, second);
+}
+"#;
+    assert_eq_normalized(&apply(guarded), input);
+}
+
+#[test]
+fn array_index_reads_with_a_lowered_element_default_fold_at_standard() {
+    // Producer: @babel/plugin-transform-destructuring 7.28.5 with `loose`,
+    // for `function mix([first, second = fallback]) { … }`.
+    let input = r#"
+function mix(_ref) {
+  let first = _ref[0];
+  let _ref$ = _ref[1];
+  let second = _ref$ === void 0 ? fallback : _ref$;
+  return use(first, second);
+}
+"#;
+    let expected = r#"
+function mix([first, second = fallback]) {
+  return use(first, second);
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
 }
 
 #[test]

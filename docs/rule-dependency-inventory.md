@@ -580,10 +580,13 @@ rationale, or level gating appear.
   `Function.length` still drops to the first default's index
   (`function_length_unobserved` in `docs/rewrite-assumptions.md`). Index reads
   of a parameter (`var a = p[0], b = p[1];`) fold into an array pattern at
-  `standard` only when the parameter defaults to an array literal or
-  receives the pairs of `Object.entries(x)` (a callback of `forEach`, `map`,
-  `reduce`, …); any other parameter folds at `aggressive`, because the
-  pattern throws for a value that is not iterable. Pitfall: `stmts_reference_ident` matches by *emitted name*,
+  `standard` only when the parameter receives the pairs of
+  `Object.entries(x)` (a callback of `forEach`, `map`, `reduce`, …) or the
+  reads hold a lowered element default (`t = p[1]; b = t === void 0 ? d : t`),
+  the evidence `UnDestructuring` accepts; any other parameter folds at
+  `aggressive`, because the pattern throws for a value that is not iterable
+  and reads other values from a `Set`. A default such as `p = []` is no
+  evidence: it applies only when the caller passes nothing. Pitfall: `stmts_reference_ident` matches by *emitted name*,
   ignoring SyntaxContext — intentional (prevents invalid parameter lists
   after rewriting) but can make folds bail when an alias was inlined to a
   short parameter name.
