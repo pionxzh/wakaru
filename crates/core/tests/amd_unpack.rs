@@ -1321,3 +1321,26 @@ fn umd_library_with_unbindable_parameters_is_not_split() {
     let with_sibling = format!("{ROLLDOWN_UMD}console.log(\"ready\");\n");
     assert_kept_whole(&with_sibling, "console.log(\"ready\")");
 }
+
+#[test]
+fn ids_that_clean_to_one_filename_keep_their_own_edges() {
+    // shape: hypothetical (named defines whose ids differ only in a character
+    // the filename cannot keep).
+    let source = r#"
+define("lib/x_y", [], function() { return 1; });
+define("lib/x*y", [], function() { return 2; });
+define("lib/main", ["lib/x_y", "./x*y"], function(plain, starred) {
+  return [plain, starred];
+});
+"#;
+
+    for modules in [pairs(source), raw_pairs(source)] {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["lib/x_y.js", "lib/x_y_2.js", "lib/main.js"]);
+        let main = &modules[2].1;
+        let plain = main.find("\"./x_y.js\"").expect("the edge to lib/x_y");
+        let starred = main.find("\"./x_y_2.js\"").expect("the edge to lib/x*y");
+        assert!(plain < starred, "{main}");
+        assert_eq!(validate_output_modules(&modules), vec![]);
+    }
+}

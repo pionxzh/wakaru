@@ -9,6 +9,7 @@ use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
 
 use crate::module_path::relative_import_specifier;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
+use crate::unpacker::emit_esm::{dedup_filename, FilenameDedupStyle};
 use crate::unpacker::umd_node_branch::{
     umd_node_call, HoistedNames, UmdArg, UmdNodeCall, UmdResult,
 };
@@ -150,11 +151,22 @@ fn emit_define_modules(
         return None;
     }
 
-    let id_to_filename: HashMap<String, String> = defines
-        .iter()
-        .filter(|define| !define.is_anonymous)
-        .map(|define| (define.id.clone(), amd_id_to_filename(&define.id)))
-        .collect();
+    // Distinct ids can give one filename (`x*y` and `x_y`, `A` and `a`), so
+    // each id gets its own before any specifier is written.
+    let mut seen_filenames = HashSet::default();
+    let mut id_to_filename: HashMap<String, String> = HashMap::default();
+    for define in defines.iter().filter(|define| !define.is_anonymous) {
+        if !id_to_filename.contains_key(&define.id) {
+            let filename = dedup_filename(
+                &amd_id_to_filename(&define.id),
+                &mut seen_filenames,
+                FilenameDedupStyle::PathAware {
+                    fallback_stem: "module",
+                },
+            );
+            id_to_filename.insert(define.id.clone(), filename);
+        }
+    }
 
     let last_index = defines.len().saturating_sub(1);
     let mut modules = Vec::new();
@@ -165,7 +177,7 @@ fn emit_define_modules(
         let filename = if define.is_anonymous {
             "module.js".to_string()
         } else {
-            amd_id_to_filename(&define.id)
+            id_to_filename[&define.id].clone()
         };
         let module = factory_to_module(
             define.factory,
@@ -877,10 +889,12 @@ fn dependency_specifier(
         return dep.to_string();
     }
 
+    let resolved = resolve_amd_id(module_id, dep);
     let target = id_to_filename
         .get(dep)
+        .or_else(|| id_to_filename.get(&resolved))
         .cloned()
-        .unwrap_or_else(|| amd_id_to_filename(&resolve_amd_id(module_id, dep)));
+        .unwrap_or_else(|| amd_id_to_filename(&resolved));
     relative_import_specifier(filename, &target)
 }
 
