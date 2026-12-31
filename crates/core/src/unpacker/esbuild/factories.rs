@@ -189,7 +189,9 @@ pub(super) fn collect_error_keeping_helper_syms(module: &Module) -> HashSet<Atom
 }
 
 /// Returns `true` if `expr` matches the esbuild lazy-helper shape:
-///   Arrow(≤2 params) → body is Arrow or named Fn expression
+///   Arrow(≤2 params) → body is Arrow or named Fn expression without params
+/// The caller of a lazy module passes it nothing, so a curried function whose
+/// result takes an argument (`(now) => (event) => …`) is not a helper.
 /// or rolldown's `__esmMin` (see [`is_rolldown_esm_min_helper`]).
 fn is_lazy_helper(expr: &Expr) -> bool {
     let Expr::Arrow(outer) = expr else {
@@ -202,7 +204,11 @@ fn is_lazy_helper(expr: &Expr) -> bool {
         ArrowFunctionBody::Expr(e) => e,
         ArrowFunctionBody::FunctionBody(_) => return false,
     };
-    matches!(**body_expr, Expr::Arrow(_) | Expr::Fn(_))
+    match &**body_expr {
+        Expr::Arrow(inner) => inner.params.is_empty(),
+        Expr::Fn(inner) => inner.function.params.is_empty(),
+        _ => false,
+    }
 }
 
 /// rolldown's lazy ESM initializer helper. It runs `fn` once like esbuild's

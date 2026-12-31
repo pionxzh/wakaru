@@ -5096,6 +5096,38 @@ run();
 }
 
 #[test]
+fn curried_function_is_not_a_lazy_module_helper() {
+    // A lazy module's initializer is called with no argument.
+    let bundle = format!(
+        r#"{SCOPE_HELPERS}
+var __commonJS = (cb, mod) => () => (mod || cb((mod = {{ exports: {{}} }}).exports, mod), mod.exports);
+var require_dep = __commonJS((exports) => {{ exports.answer = 42; }});
+var stamp = (now) => (event) => {{ event.time = now().toISOString(); }};
+var addTime = stamp(() => new Date());
+var ns_a = {{}};
+__export(ns_a, {{ value: () => value }});
+const value = 1;
+const event = {{ answer: require_dep().answer, value }};
+addTime(event);
+export {{ event }};
+"#
+    );
+    let pairs = expect_unpack_raw(&bundle);
+    assert!(
+        pairs.iter().all(|(name, _)| name != "addTime.js"),
+        "{pairs:#?}"
+    );
+    assert!(
+        pairs
+            .iter()
+            .any(|(_, code)| code.contains("addTime = stamp(()=>new Date())")
+                && code.contains("var stamp = (now)=>(event)=>")),
+        "{pairs:#?}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+#[test]
 fn eager_call_of_entry_owned_function_keeps_the_entry_import() {
     // Hoisted function declarations are callable before the entry body runs,
     // so an eager call is safe through the cycle.
