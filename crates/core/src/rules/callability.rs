@@ -5,7 +5,7 @@ use swc_core::atoms::Atom;
 use swc_core::ecma::ast::{
     ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, BinExpr, BinaryOp,
     BindingIdent, CallExpr, Callee, Class, Decl, DefaultDecl, ExportSpecifier, Expr, FnDecl,
-    Function, MemberExpr, ModuleDecl, ModuleExportName, ModuleItem, NewExpr, OptCall, Pat,
+    FnExpr, Function, MemberExpr, ModuleDecl, ModuleExportName, ModuleItem, NewExpr, OptCall, Pat,
     ReturnStmt, SimpleAssignTarget, Stmt, TaggedTpl, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
@@ -18,7 +18,15 @@ use super::helper_matcher::{binding_key, expr_binding_key, member_prop_name, Bin
 /// `[[Call]]`. Function-to-class rules must not recover these bindings until
 /// the requiring call has been consumed by another proven class recovery.
 ///
-/// Only `.call` / `.apply` (lowered `super` calls) are recorded. A plain
+/// Three uses are recorded:
+///
+/// - `F.call` / `F.apply` (lowered `super` calls);
+/// - a body that handles a call without `new` by constructing itself
+///   (`if (!(this instanceof F)) return new F(v)`);
+/// - a value stored as an instance member and called on `this`
+///   (`Child.prototype.constructor$ = Parent` with `this.constructor$(v)`).
+///
+/// A plain
 /// `F()` call does not make a binding `required`: once a rule has proven a
 /// transpiler class shape, requiring `new` is an accepted function-to-class
 /// change (`docs/rewrite-assumptions.md`, `native_class_inheritance`). Rules
@@ -120,6 +128,7 @@ where
     let mut collector = CallabilityCollector::default();
     node.visit_with(&mut collector);
     collector.resolve_named_calls();
+    collector.resolve_member_calls();
     // `.call` / `.apply` seeds walk ordinary aliases and value aliases.
     // Export roots walk ordinary aliases only, so a decorator `||` tail cannot
     // pin a constructor that no same-file call actually reaches.
@@ -219,6 +228,11 @@ struct CallabilityCollector {
     /// Parameters of named functions (`function F(p)`, `var F = function (p)`
     /// or an arrow), by the function's binding.
     function_params: HashMap<BindingKey, Vec<Option<BindingKey>>>,
+    /// Bindings stored as an instance member: `X.prototype.k = F` or
+    /// `this.k = F`, as `(k, F)`.
+    stored_members: Vec<(Atom, BindingKey)>,
+    /// Member names called on `this`: `this.k(…)`.
+    this_member_calls: HashSet<Atom>,
     /// Direct calls `F(x, …)` of an identifier, resolved against
     /// `function_params` once the walk has seen every declaration.
     named_calls: Vec<NamedCall>,
@@ -348,6 +362,25 @@ impl CallabilityCollector {
         self.guard_stack = saved_guards;
     }
 
+    /// `this.k(…)` runs the function stored under `k` on the instance, as
+    /// `F.call(this, …)` would. Members are matched by name over the walked
+    /// scope; an extra match only keeps a function. `constructor` is left out:
+    /// every prototype sets it, so one call would match all of them.
+    fn resolve_member_calls(&mut self) {
+        for (name, binding) in std::mem::take(&mut self.stored_members) {
+            if name != "constructor" && self.this_member_calls.contains(&name) {
+                self.note_required(binding);
+            }
+        }
+    }
+
+    fn note_function(&mut self, binding: BindingKey, function: &Function) {
+        if constructs_itself_when_called(function, &binding) {
+            self.called_directly.insert(binding.clone());
+            self.note_required(binding);
+        }
+    }
+
     fn record_iife_result_alias(&mut self, target: BindingKey, init: &Expr) {
         let Expr::Call(call) = strip_parens(init) else {
             return;
@@ -458,6 +491,9 @@ impl Visit for CallabilityCollector {
         if let (Some(target), Some(init)) = (name, declarator.init.as_deref()) {
             self.record_iife_result_alias(target.clone(), init);
             self.record_direct_ident_alias(target.clone(), init);
+            if let Expr::Fn(function) = strip_parens(init) {
+                self.note_function(target.clone(), &function.function);
+            }
             let params: Option<Vec<Option<BindingKey>>> = match strip_parens(init) {
                 Expr::Fn(function) => Some(
                     function
@@ -487,7 +523,15 @@ impl Visit for CallabilityCollector {
         }
     }
 
+    fn visit_fn_expr(&mut self, expr: &FnExpr) {
+        if let Some(ident) = &expr.ident {
+            self.note_function(binding_key(ident), &expr.function);
+        }
+        expr.visit_children_with(self);
+    }
+
     fn visit_fn_decl(&mut self, decl: &FnDecl) {
+        self.note_function(binding_key(&decl.ident), &decl.function);
         self.function_params.insert(
             binding_key(&decl.ident),
             decl.function
@@ -540,7 +584,18 @@ impl Visit for CallabilityCollector {
             if let AssignTarget::Simple(SimpleAssignTarget::Ident(target)) = &assignment.left {
                 let key = binding_key(&target.id);
                 self.record_iife_result_alias(key.clone(), &assignment.right);
-                self.record_direct_ident_alias(key, &assignment.right);
+                self.record_direct_ident_alias(key.clone(), &assignment.right);
+                if let Expr::Fn(function) = strip_parens(&assignment.right) {
+                    self.note_function(key, &function.function);
+                }
+            }
+            if let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assignment.left {
+                if let (Some(name), Some(binding)) = (
+                    instance_member_name(target),
+                    expr_binding_key(strip_parens(&assignment.right)),
+                ) {
+                    self.stored_members.push((name, binding));
+                }
             }
         }
         assignment.visit_children_with(self);
@@ -597,6 +652,13 @@ impl Visit for CallabilityCollector {
             if let Some(binding) = plain_callee_binding(callee) {
                 self.called_directly.insert(binding);
             }
+            if let Expr::Member(member) = strip_parens(callee) {
+                if matches!(strip_parens(&member.obj), Expr::This(_)) {
+                    if let Some(name) = static_member_prop_name(&member.prop) {
+                        self.this_member_calls.insert(Atom::from(name));
+                    }
+                }
+            }
             if let Expr::Ident(callee) = strip_parens(callee) {
                 self.named_calls.push(NamedCall {
                     callee: binding_key(callee),
@@ -620,6 +682,80 @@ impl Visit for CallabilityCollector {
             self.called_directly.insert(binding);
         }
         tagged.visit_children_with(self);
+    }
+}
+
+/// `k` in `X.prototype.k` or `this.k`.
+fn instance_member_name(member: &MemberExpr) -> Option<Atom> {
+    let on_instance = match strip_parens(&member.obj) {
+        Expr::This(_) => true,
+        Expr::Member(inner) => member_prop_name(&inner.prop, "prototype"),
+        _ => false,
+    };
+    if !on_instance {
+        return None;
+    }
+    static_member_prop_name(&member.prop).map(Atom::from)
+}
+
+/// Whether `function`, bound as `binding`, handles a call without `new` by
+/// constructing itself: it tests `this instanceof F` and returns `new F(…)`.
+/// A class cannot be called at all, so its author's guard would never run.
+/// The compiled class check `if (!(this instanceof F)) throw …` constructs
+/// nothing and does not count.
+fn constructs_itself_when_called(function: &Function, binding: &BindingKey) -> bool {
+    struct Finder<'a> {
+        binding: &'a BindingKey,
+        tests_this: bool,
+        returns_new: bool,
+    }
+    impl Visit for Finder<'_> {
+        fn visit_bin_expr(&mut self, bin: &BinExpr) {
+            if bin.op == BinaryOp::InstanceOf
+                && matches!(strip_parens(&bin.left), Expr::This(_))
+                && expr_binding_key(strip_parens(&bin.right)).as_ref() == Some(self.binding)
+            {
+                self.tests_this = true;
+            }
+            bin.visit_children_with(self);
+        }
+
+        fn visit_return_stmt(&mut self, statement: &ReturnStmt) {
+            if let Some(argument) = statement.arg.as_deref() {
+                self.returns_new |= may_be_new(argument, self.binding);
+            }
+            statement.visit_children_with(self);
+        }
+
+        fn visit_function(&mut self, _: &Function) {}
+
+        fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+
+        fn visit_class(&mut self, _: &Class) {}
+    }
+
+    let mut finder = Finder {
+        binding,
+        tests_this: false,
+        returns_new: false,
+    };
+    function.body.visit_with(&mut finder);
+    finder.tests_this && finder.returns_new
+}
+
+/// Whether `expr` may evaluate to `new F(…)`.
+fn may_be_new(expr: &Expr, binding: &BindingKey) -> bool {
+    match strip_parens(expr) {
+        Expr::New(new) => expr_binding_key(strip_parens(&new.callee)).as_ref() == Some(binding),
+        Expr::Cond(cond) => may_be_new(&cond.cons, binding) || may_be_new(&cond.alt, binding),
+        Expr::Seq(sequence) => sequence
+            .exprs
+            .last()
+            .is_some_and(|last| may_be_new(last, binding)),
+        Expr::Bin(bin) if matches!(bin.op, BinaryOp::LogicalOr | BinaryOp::LogicalAnd) => {
+            may_be_new(&bin.left, binding) || may_be_new(&bin.right, binding)
+        }
+        _ => false,
     }
 }
 
@@ -739,6 +875,7 @@ pub(crate) fn module_guarded_call_effects(
     };
     items.visit_with(&mut collector);
     collector.resolve_named_calls();
+    collector.resolve_member_calls();
     collector.effects
 }
 

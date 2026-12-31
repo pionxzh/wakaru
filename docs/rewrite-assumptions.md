@@ -1076,6 +1076,20 @@ Object.assign(PureComponent.prototype, Component.prototype);
 Enumeration the scope cannot see (a consumer iterating an instance, or a
 helper reached through another module) is assumed absent.
 
+A class also has no `[[Call]]`. The rule keeps the constructor a function when
+the scope shows that it runs without `new`:
+
+- `F.call` or `F.apply` that no recovered `super(…)` replaces;
+- a body that tests `this instanceof F` and returns `new F(…)`, as
+  hand-written constructors do to work without `new`:
+  `if (!(this instanceof F)) return new F(v);`. The compiled check that throws
+  instead is not such a guard;
+- `F` stored as an instance member that the scope calls on `this`:
+  `Child.prototype.constructor$ = F` or `this.constructor$ = F`, with
+  `this.constructor$(v)`.
+
+A plain call `F(v)` of a constructor without such a guard does not count.
+
 Affects: `UnPrototypeClass`.
 
 Level: `standard` and above. `minimal` keeps the prototype assignments.

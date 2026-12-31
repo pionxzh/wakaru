@@ -2259,3 +2259,76 @@ export { Foo };
     let output = render(input);
     assert!(output.contains("get value()"), "{output}");
 }
+
+/// A body that answers a call without `new` by constructing itself is
+/// written to be called; a class would throw before the guard runs.
+#[test]
+fn constructor_that_works_without_new_stays_function() {
+    for input in [
+        r#"
+function Token(v) { if (!(this instanceof Token)) return new Token(v); this.v = v; }
+Token.prototype.get = function () { return this.v; };
+"#,
+        r#"
+function Token(v) { if (!(this instanceof Token)) { return new Token(v); } this.v = v; }
+Token.prototype.get = function () { return this.v; };
+"#,
+        r#"
+function Token(v) { return v instanceof Token ? v : this instanceof Token ? void (this.v = v) : new Token(v); }
+Token.prototype.get = function () { return this.v; };
+"#,
+        r#"
+var Token = function (v) { if (!(this instanceof Token)) return new Token(v); this.v = v; };
+Token.prototype.get = function () { return this.v; };
+"#,
+    ] {
+        assert_eq_normalized(&apply(input), input);
+    }
+}
+
+#[test]
+fn constructor_that_builds_another_of_its_kind_still_recovers() {
+    // The compiled class check throws, and the `new` is not its answer to a
+    // call.
+    let input = r#"
+function Tree(depth) {
+    if (!(this instanceof Tree)) throw new TypeError("Cannot call a class as a function");
+    if (depth) this.left = new Tree(depth - 1);
+}
+Tree.prototype.clone = function () { return this instanceof Tree ? new Tree(0) : null; };
+"#;
+    assert!(apply(input).contains("class Tree"), "{}", apply(input));
+}
+
+/// `this.constructor$(v)` runs the parent on the instance, as
+/// `Parent.call(this, v)` does.
+#[test]
+fn parent_stored_on_the_instance_and_called_there_stays_function() {
+    for store in [
+        "Child.prototype.constructor$ = Parent;",
+        "function inherits(C, P) { function T() { this.constructor = C; this.constructor$ = P; } T.prototype = P.prototype; C.prototype = new T(); } inherits(Child, Parent);",
+    ] {
+        let input = format!(
+            "function Parent(v) {{ this.v = v; }}
+Parent.prototype.get = function () {{ return this.v; }};
+function Child(v) {{ this.constructor$(v); }}
+{store}
+Child.prototype.two = function () {{ return 2; }};"
+        );
+        let output = apply(&input);
+        assert!(!output.contains("class Parent"), "{output}");
+    }
+}
+
+#[test]
+fn stored_constructor_only_constructed_still_recovers() {
+    let input = r#"
+function Item(v) { this.v = v; }
+Item.prototype.get = function () { return this.v; };
+function List() { this.Item = Item; }
+List.prototype.make = function (v) { return new this.Item(v); };
+"#;
+    let output = apply(input);
+    assert!(output.contains("class Item"), "{output}");
+    assert!(output.contains("class List"), "{output}");
+}

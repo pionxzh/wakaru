@@ -4985,3 +4985,16 @@ exports.Child = Child;
     assert!(first.contains("super(...arguments)"), "{first}");
     assert_eq_normalized(&render(&first), &first);
 }
+
+#[test]
+fn inner_constructor_that_works_without_new_stays_function() {
+    let input = r#"
+var Box = (function () {
+    function Box(v) { if (!(this instanceof Box)) return new Box(v); this.v = v; }
+    Box.prototype.get = function () { return this.v; };
+    return Box;
+}());
+"#;
+    let output = apply(input);
+    assert!(!output.contains("class"), "{output}");
+}
