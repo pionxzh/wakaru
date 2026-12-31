@@ -22,35 +22,45 @@ pub struct DirectoryScanStats {
     pub skipped: usize,
 }
 
+/// What a directory scan looks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    /// Files that may be a bundle or chunk to unpack.
+    BundleInputs,
+    /// The modules of an emitted tree, for `debug validate`.
+    EmittedModules,
+}
+
 /// Recursively collect `.js`/`.mjs`/`.cjs` files under `root`, skipping hidden
 /// entries and `node_modules`. Results are sorted by their string path.
 pub fn collect_directory_js_inputs(root: &Path) -> Result<Vec<PathBuf>> {
-    collect_sorted(root, is_js_like_input, true)
+    collect_sorted(root, Scan::BundleInputs)
 }
 
 /// Like [`collect_directory_js_inputs`] but for `debug validate`: emitted
 /// module trees can carry JSX/TypeScript-family and extensionless filenames,
 /// so those are accepted too. Source maps and other extensions stay excluded.
+///
+/// Emitted paths follow the bundle's own module paths, which can hold hidden
+/// names (`node_modules/.pnpm/…`), so hidden entries are read as well. Below
+/// one, an extensionless file is not taken for a module: it is far more likely
+/// tool data such as `.git/HEAD`.
 pub fn collect_validate_inputs(root: &Path) -> Result<Vec<PathBuf>> {
-    collect_sorted(root, is_emitted_module_file, false)
+    collect_sorted(root, Scan::EmittedModules)
 }
 
-fn collect_sorted(
-    root: &Path,
-    accepts: fn(&Path) -> bool,
-    skip_node_modules: bool,
-) -> Result<Vec<PathBuf>> {
+fn collect_sorted(root: &Path, scan: Scan) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    collect_directory_js_inputs_inner(root, &mut paths, accepts, skip_node_modules)?;
+    collect_directory_inner(root, &mut paths, scan, false)?;
     paths.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
     Ok(paths)
 }
 
-fn collect_directory_js_inputs_inner(
+fn collect_directory_inner(
     dir: &Path,
     paths: &mut Vec<PathBuf>,
-    accepts: fn(&Path) -> bool,
-    skip_node_modules: bool,
+    scan: Scan,
+    below_hidden: bool,
 ) -> Result<()> {
     let mut entries = fs::read_dir(dir)
         .with_context(|| format!("failed to read input directory {}", dir.display()))?
@@ -65,14 +75,26 @@ fn collect_directory_js_inputs_inner(
         let file_type = entry
             .file_type()
             .with_context(|| format!("failed to inspect {}", path.display()))?;
+        let hidden = below_hidden || is_hidden_name(&file_name);
+        if scan == Scan::BundleInputs && hidden {
+            continue;
+        }
 
         if file_type.is_dir() {
-            if is_hidden_name(&file_name) || (skip_node_modules && file_name == "node_modules") {
+            if scan == Scan::BundleInputs && file_name == "node_modules" {
                 continue;
             }
-            collect_directory_js_inputs_inner(&path, paths, accepts, skip_node_modules)?;
-        } else if file_type.is_file() && !is_hidden_name(&file_name) && accepts(&path) {
-            paths.push(path);
+            collect_directory_inner(&path, paths, scan, hidden)?;
+        } else if file_type.is_file() {
+            let accepted = match scan {
+                Scan::BundleInputs => is_js_like_input(&path),
+                Scan::EmittedModules => {
+                    is_emitted_module_file(&path) && !(hidden && path.extension().is_none())
+                }
+            };
+            if accepted {
+                paths.push(path);
+            }
         }
     }
 
@@ -163,6 +185,40 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["a.js", "b.mjs", "c.cjs"]);
+
+        fs::remove_dir_all(&dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn collect_validate_inputs_reads_modules_below_hidden_names() {
+        let dir = temp_test_dir("validate-hidden");
+        let package = dir.join("node_modules/.pnpm/pkg@1.0.0/node_modules/pkg");
+        let git = dir.join(".git");
+        fs::create_dir_all(&package).expect("create pnpm package dir");
+        fs::create_dir_all(&git).expect("create git dir");
+
+        fs::write(package.join("index.js"), "1").expect("write pnpm module");
+        fs::write(package.join("LICENSE"), "MIT").expect("write license (ignored)");
+        fs::write(dir.join(".jsx.js"), "1").expect("write hidden module");
+        fs::write(git.join("HEAD"), "ref: x").expect("write tool data (ignored)");
+
+        let names: Vec<String> = collect_validate_inputs(&dir)
+            .expect("collect")
+            .iter()
+            .map(|path| {
+                path.strip_prefix(&dir)
+                    .expect("collected path should be below root")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ".jsx.js",
+                "node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/index.js"
+            ]
+        );
 
         fs::remove_dir_all(&dir).expect("remove temp dir");
     }
