@@ -891,10 +891,7 @@ function Je(e) {
             e = t.return;
         }while (e)
     }
-    if (t.tag === 3) {
-        return n;
-    }
-    return null;
+    return t.tag === 3 ? n : null;
 }
 function Ze(e) {
     if (e.tag === 13) {
@@ -920,10 +917,7 @@ function tt(e) {
             if ((e_alternate = Je(e)) === null) {
                 throw Error(a(188));
             }
-            if (e_alternate !== e) {
-                return null;
-            }
-            return e;
+            return e_alternate !== e ? null : e;
         }
         let n = e;
         let r = e_alternate;
@@ -1002,10 +996,7 @@ function tt(e) {
         if (n.tag !== 3) {
             throw Error(a(188));
         }
-        if (n.stateNode.current === n) {
-            return e;
-        }
-        return e_alternate;
+        return n.stateNode.current === n ? e : e_alternate;
     })(e))) {
         return null;
     }
@@ -1108,10 +1099,7 @@ function ut(e) {
     if ((e = e.target || e.srcElement || window).correspondingUseElement) {
         e = e.correspondingUseElement;
     }
-    if (e.nodeType === 3) {
-        return e.parentNode;
-    }
-    return e;
+    return e.nodeType === 3 ? e.parentNode : e;
 }
 function lt(e) {
     if (!O) {
@@ -1573,10 +1561,7 @@ function Yt(e, t, n, r) {
                 n = null;
             } else if (i === 3) {
                 if (o.stateNode.hydrate) {
-                    if (o.tag === 3) {
-                        return o.stateNode.containerInfo;
-                    }
-                    return null;
+                    return o.tag === 3 ? o.stateNode.containerInfo : null;
                 }
                 n = null;
             } else {
@@ -2279,10 +2264,7 @@ const BeforeInputEventPlugin = {
                     }
                     return null;
                 case "compositionend":
-                    if (tr && t.locale !== "ko") {
-                        return null;
-                    }
-                    return t.data;
+                    return tr && t.locale !== "ko" ? null : t.data;
                 default:
                     return null;
             }
@@ -2324,10 +2306,7 @@ const cr = {
 };
 function sr(e) {
     const t = e && e.nodeName && e.nodeName.toLowerCase();
-    if (t === "input") {
-        return !!cr[e.type];
-    }
-    return t === "textarea";
+    return t === "input" ? !!cr[e.type] : t === "textarea";
 }
 const fr = {
     change: {
@@ -2780,10 +2759,7 @@ const Yr = Bn.extend({
 });
 const Gr = Bn.extend({
     clipboardData: function(e) {
-        if ("clipboardData" in e) {
-            return e.clipboardData;
-        }
-        return window.clipboardData;
+        return "clipboardData" in e ? e.clipboardData : window.clipboardData;
     }
 });
 const Xr = Or.extend({
@@ -2801,10 +2777,7 @@ function Jr(e) {
     if (e === 10) {
         e = 13;
     }
-    if (e >= 32 || e === 13) {
-        return e;
-    }
-    return 0;
+    return e >= 32 || e === 13 ? e : 0;
 }
 const Zr = {
     Esc: "Escape",
@@ -2892,10 +2865,7 @@ const to = Or.extend({
         return 0;
     },
     keyCode: function(e) {
-        if (e.type === "keydown" || e.type === "keyup") {
-            return e.keyCode;
-        }
-        return 0;
+        return e.type === "keydown" || e.type === "keyup" ? e.keyCode : 0;
     },
     which: function(e) {
         if (e.type === "keypress") {
@@ -6845,10 +6815,7 @@ function rl(e, t, n) {
     }
     const r = Ho();
     if ((4 & t) == 0) {
-        if (r === 99) {
-            return 1073741823;
-        }
-        return 1073741822;
+        return r === 99 ? 1073741823 : 1073741822;
     }
     if ((Nu & Tu) !== xu) {
         return Lu;
@@ -7416,10 +7383,7 @@ Add a <Suspense fallback=...> component higher in the tree to provide a loading 
 function pl() {
     const Y_ReactCurrentDispatcher_1_current = Y_ReactCurrentDispatcher_1.current;
     Y_ReactCurrentDispatcher_1.current = va;
-    if (Y_ReactCurrentDispatcher_1_current === null) {
-        return va;
-    }
-    return Y_ReactCurrentDispatcher_1_current;
+    return Y_ReactCurrentDispatcher_1_current === null ? va : Y_ReactCurrentDispatcher_1_current;
 }
 function hl(e, suspenseConfig) {
     if (e < Fu && e > 2) {
@@ -8125,10 +8089,7 @@ bu = function(e, t, n) {
                 t.type = o;
                 i = t.tag = ((e)=>{
                     if (typeof e === "function") {
-                        if (Rl(e)) {
-                            return 1;
-                        }
-                        return 0;
+                        return Rl(e) ? 1 : 0;
                     }
                     if (e !== undefined && e !== null) {
                         if ((e = e.$$typeof) === ue) {

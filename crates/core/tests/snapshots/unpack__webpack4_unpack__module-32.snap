@@ -35,10 +35,7 @@ const a = {
 };
 const u = {};
 function l(e) {
-    if (isMemo(e)) {
-        return a;
-    }
-    return u[e.$$typeof] || o;
+    return isMemo(e) ? a : u[e.$$typeof] || o;
 }
 u[ForwardRef] = {
     $$typeof: true,

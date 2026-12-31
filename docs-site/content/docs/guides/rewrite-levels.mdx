@@ -35,10 +35,7 @@ With `minimal`, Wakaru keeps the two property reads:
 
 ```js title="minimal"
 function displayName(user) {
-    if (user.name != null) {
-        return user.name;
-    }
-    return "Anonymous";
+    return user.name != null ? user.name : "Anonymous";
 }
 ```
 

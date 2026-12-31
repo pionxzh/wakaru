@@ -207,7 +207,8 @@ rationale, or level gating appear.
   matchers in `un_webpack_interop.rs` do not recognize. The JS-era wakaru ran
   it first; the Rust pipeline cannot until those matchers handle the
   block-body form. Produces the block shapes UnConditionals and UnParameters
-  expect. A body that is a lone `var` declaration is wrapped too, so later
+  expect; a ternary arrow body that UnConditionals keeps concise stays an
+  expression. A body that is a lone `var` declaration is wrapped too, so later
   rules can split its declarators and VarDeclToLetConst can decide them; in
   statement position a `var` could never become `let` or `const`.
 - **UnTypeConstructor** — whole rule is `aggressive` only. `+x` → `Number(x)`
@@ -489,15 +490,25 @@ rationale, or level gating appear.
 ### Complex pattern restoration
 
 - **UnConditionals** — must run after `??`/`?.` recovery. Produces the
-  if-statement form UnParameters needs. Only converts "action-like" branches
-  to statements; switch recovery is limited to strict equality over one
-  identifier with literal cases. The second pass is the final pipeline rule:
-  SmartInline, ArrowFunction/ArrowReturn, and UnReturn expose conditionals
-  the first pass could not see. Only the second pass (and its counterpart in
-  the unpack cleanup tail) also converts actions nested under `&&`, `||`, or
-  a ternary, such as `a && (b ? f() : g())`: UnEs6Class matches the inlined
-  `_inherits` tail `t && (Object.setPrototypeOf ? ... : ...)` in that
-  expression form, so the first pass must leave it alone. SimplifySequence
+  if-statement form UnParameters needs. An expression statement (`a && f()`,
+  `t ? f() : g()`) becomes an `if` only when a branch is an action (a call,
+  assignment, update, `delete`, `yield`, `await`, or a sequence holding
+  one). A return ternary splits into `if`/`return` unless
+  `is_concise_ternary` keeps it: both branches are simple values
+  (identifier, literal, member read, unary, or one binary operator between
+  two of those), the alternate is not `undefined`/`void 0`, and the test
+  holds no assignment, update, sequence, ternary, or function. A nested
+  chain therefore still becomes an `if` chain or a `switch`. UnCurlyBraces
+  uses the same predicate to leave such an arrow body as an expression;
+  ArrowReturn cannot fold a split body back. Switch recovery is limited to
+  strict equality over one identifier with literal cases. The second pass is
+  the final pipeline rule: SmartInline, ArrowFunction/ArrowReturn, and
+  UnReturn expose conditionals the first pass could not see. Only the second
+  pass (and its counterpart in the unpack cleanup tail) also converts actions
+  nested under `&&`, `||`, or a ternary, such as `a && (b ? f() : g())`:
+  UnEs6Class matches the inlined `_inherits` tail
+  `t && (Object.setPrototypeOf ? ... : ...)` in that expression form, so the
+  first pass must leave it alone. SimplifySequence
   and UnAssignmentMerging have already run, so the statements this rule
   builds are flattened the way they would flatten them: a sequence branch of
   a return ternary splits

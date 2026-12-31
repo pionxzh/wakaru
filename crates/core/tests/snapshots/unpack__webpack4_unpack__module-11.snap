@@ -181,10 +181,7 @@ export function combineReducers(e) {
             o[l] = d;
             r = r || d !== f;
         }
-        if (r) {
-            return o;
-        }
-        return e;
+        return r ? o : e;
     };
 }
 function f(e, t) {

@@ -5,6 +5,8 @@ use swc_core::ecma::ast::{
 };
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
+use super::un_conditionals::is_concise_ternary;
+
 pub struct UnCurlyBraces;
 
 impl VisitMut for UnCurlyBraces {
@@ -136,11 +138,12 @@ fn should_skip_wrapping(stmt: &Stmt) -> bool {
 
 /// Returns true when a concise arrow body contains patterns that
 /// downstream rules (SimplifySequence, UnConditionals) can only process
-/// in block-statement form.
+/// in block-statement form. A ternary that UnConditionals would keep as
+/// `return t ? a : b` stays an expression body.
 fn needs_block_normalization(expr: &Expr) -> bool {
     match expr {
         Expr::Seq(_) => true,
-        Expr::Cond(_) => true,
+        Expr::Cond(cond) => !is_concise_ternary(cond),
         Expr::Paren(p) => needs_block_normalization(&p.expr),
         _ => false,
     }

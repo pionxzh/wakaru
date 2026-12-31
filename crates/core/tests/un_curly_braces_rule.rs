@@ -161,3 +161,28 @@ if (a) {
     let output = apply(input);
     assert_eq_normalized(&output, input);
 }
+
+#[test]
+fn keeps_arrow_ternary_body_with_simple_branches() {
+    let input = r#"
+const pick = (alpha) => alpha ? first : second.value;
+"#;
+    assert_eq_normalized(&apply(input), input);
+}
+
+#[test]
+fn wraps_arrow_ternary_body_that_unconditionals_splits() {
+    let input = r#"
+const call = (alpha) => alpha ? first() : second;
+const chain = (alpha, beta) => alpha ? first : beta ? second : third;
+"#;
+    let expected = r#"
+const call = (alpha) => {
+    return alpha ? first() : second;
+};
+const chain = (alpha, beta) => {
+    return alpha ? first : beta ? second : third;
+};
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}

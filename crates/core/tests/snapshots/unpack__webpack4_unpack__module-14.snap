@@ -140,10 +140,7 @@ function f(e, t) {
     return e;
 }
 function d(e) {
-    if (e && e.sensitive) {
-        return "";
-    }
-    return "i";
+    return e && e.sensitive ? "" : "i";
 }
 export function tokensToRegExp(e, t, n) {
     if (!module40(t)) {

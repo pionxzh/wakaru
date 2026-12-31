@@ -2,11 +2,12 @@ use crate::collections::HashSet;
 
 use swc_core::common::{Mark, Span, DUMMY_SP};
 use swc_core::ecma::ast::{
-    BinExpr, BinaryOp, BlockStmt, BreakStmt, CondExpr, Expr, ExprStmt, Ident, IfStmt, Lit, Module,
-    ModuleItem, ReturnStmt, Stmt, SwitchCase, SwitchStmt, UnaryExpr, UnaryOp,
+    BinExpr, BinaryOp, BlockStmt, BreakStmt, CondExpr, Expr, ExprStmt, Ident, IfStmt, Lit,
+    MemberExpr, MemberProp, Module, ModuleItem, OptChainBase, OptChainExpr, ReturnStmt, Stmt,
+    SuperProp, SuperPropExpr, SwitchCase, SwitchStmt, UnaryExpr, UnaryOp,
 };
 use swc_core::ecma::utils::ExprFactory;
-use swc_core::ecma::visit::{VisitMut, VisitMutWith};
+use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::decl_utils::same_ident;
 use super::simplify_sequence::{split_return, try_split_assign_member};
@@ -16,7 +17,8 @@ use super::un_iife::drop_discarded_iife_prefix;
 use crate::utils::paren::strip_parens_owned;
 
 /// Rewrites short-circuit and ternary expression statements into `if`
-/// statements, and splits return ternaries.
+/// statements, and splits return ternaries that `is_concise_ternary` does
+/// not keep.
 ///
 /// The default pass converts a statement only when a branch is itself an
 /// action (call, assignment, ...). [`UnConditionals::with_nested_actions`]
@@ -210,8 +212,8 @@ fn convert_stmt(stmt: Stmt, mode: Mode) -> Vec<Stmt> {
             span,
             arg: Some(arg),
         }) => {
-            let is_cond = matches!(*arg, Expr::Cond(_));
-            if is_cond {
+            let split = matches!(&*arg, Expr::Cond(cond) if !is_concise_ternary(cond));
+            if split {
                 try_split_return_ternary(*arg, span, mode).expect("checked it is Cond above")
             } else {
                 vec![Stmt::Return(ReturnStmt {
@@ -741,6 +743,117 @@ fn negate_expr(expr: Expr) -> Box<Expr> {
             arg: Box::new(expr),
         })),
     }
+}
+
+/// Accept one binary operator between two simple values as a simple branch
+/// (`a.p - b.p`, `a === b`) in [`is_concise_ternary`].
+const SIMPLE_BINARY_BRANCHES: bool = true;
+
+/// Whether a returned ternary reads well as it is: this rule then leaves
+/// `return t ? a : b` alone instead of splitting it into
+/// `if (t) { return a; } return b;`, and UnCurlyBraces leaves the arrow body
+/// `() => t ? a : b` as an expression. Both forms behave the same, so this
+/// decides readability only.
+///
+/// Both branches must be simple values: an identifier, `this`, a literal, a
+/// member read whose object and computed key are simple values, or a unary
+/// operator other than `delete` on a simple value. With
+/// [`SIMPLE_BINARY_BRANCHES`], one binary operator between two simple values
+/// counts too. A branch that is itself a ternary keeps the split, so a nested
+/// chain still becomes an `if` chain or a `switch`, and a branch that calls,
+/// assigns, or holds a sequence keeps it as well.
+///
+/// An `undefined` or `void 0` alternate keeps the split: a minifier writes
+/// `if (t) return a;` at the end of a function as `return t ? a : void 0`,
+/// and the split gives that back once the trailing `return undefined` is
+/// dropped.
+///
+/// The test may read and call anything. An assignment, update, `delete`,
+/// sequence, `yield`, ternary, function, or class in it keeps the split.
+pub(crate) fn is_concise_ternary(cond: &CondExpr) -> bool {
+    is_simple_branch(&cond.cons)
+        && is_simple_branch(&cond.alt)
+        && !is_undefined_like(&cond.alt)
+        && is_plain_test(&cond.test)
+}
+
+/// `undefined` by name or `void` of a literal. A local binding named
+/// `undefined` also matches; that only changes the layout chosen.
+fn is_undefined_like(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(paren) => is_undefined_like(&paren.expr),
+        Expr::Ident(ident) => ident.sym == "undefined",
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Void,
+            arg,
+            ..
+        }) => matches!(unparen_expr(arg), Expr::Lit(_)),
+        _ => false,
+    }
+}
+
+fn is_simple_branch(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(paren) => is_simple_branch(&paren.expr),
+        Expr::Bin(bin) if SIMPLE_BINARY_BRANCHES => {
+            is_simple_value(&bin.left) && is_simple_value(&bin.right)
+        }
+        other => is_simple_value(other),
+    }
+}
+
+fn is_simple_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) | Expr::This(_) | Expr::Lit(_) => true,
+        Expr::Paren(paren) => is_simple_value(&paren.expr),
+        Expr::Member(member) => is_simple_member(member),
+        Expr::OptChain(OptChainExpr { base, .. }) => match base.as_ref() {
+            OptChainBase::Member(member) => is_simple_member(member),
+            OptChainBase::Call(_) => false,
+        },
+        Expr::SuperProp(SuperPropExpr { prop, .. }) => match prop {
+            SuperProp::Ident(_) => true,
+            SuperProp::Computed(key) => is_simple_value(&key.expr),
+        },
+        Expr::Unary(UnaryExpr { op, arg, .. }) => *op != UnaryOp::Delete && is_simple_value(arg),
+        _ => false,
+    }
+}
+
+fn is_simple_member(member: &MemberExpr) -> bool {
+    is_simple_value(&member.obj)
+        && match &member.prop {
+            MemberProp::Computed(key) => is_simple_value(&key.expr),
+            MemberProp::Ident(_) | MemberProp::PrivateName(_) => true,
+        }
+}
+
+fn is_plain_test(test: &Expr) -> bool {
+    struct FindsStatementShape(bool);
+
+    impl Visit for FindsStatementShape {
+        fn visit_expr(&mut self, expr: &Expr) {
+            match expr {
+                Expr::Assign(_)
+                | Expr::Update(_)
+                | Expr::Seq(_)
+                | Expr::Yield(_)
+                | Expr::Cond(_)
+                | Expr::Arrow(_)
+                | Expr::Fn(_)
+                | Expr::Class(_)
+                | Expr::Unary(UnaryExpr {
+                    op: UnaryOp::Delete,
+                    ..
+                }) => self.0 = true,
+                other => other.visit_children_with(self),
+            }
+        }
+    }
+
+    let mut finder = FindsStatementShape(false);
+    test.visit_with(&mut finder);
+    !finder.0
 }
 
 /// Try to split a `return cond ? a : b ? c : d` into

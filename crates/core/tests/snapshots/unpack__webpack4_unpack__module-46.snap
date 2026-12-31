@@ -179,10 +179,7 @@ function C(e) {
 }
 function P(e, t) {
     const n = e.sortIndex - t.sortIndex;
-    if (n !== 0) {
-        return n;
-    }
-    return e.id - t.id;
+    return n !== 0 ? n : e.id - t.id;
 }
 const _ = [];
 const j = [];
