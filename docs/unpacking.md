@@ -250,11 +250,22 @@ attempted in order — first match wins:
    cannot be proven (a callback flowing into an eager expression, an
    object-literal method or getter at top level, a computed key, an
    immediately invoked body, a locally called function), an eager read of
-   entry state, or a write keeps the unlinked reference, which `debug
-   validate` reports as `unresolved_reference`; relocating such state is not
-   attempted. The guard analysis does not infer callback scheduling: an eagerly
-   reached function containing a Promise callback can therefore retain an
-   unlinked reference even though that callback runs later at runtime.
+   entry state, or a write cannot use the entry this way. Then the extraction
+   starts over with another layout. The code in front of the first namespace,
+   which is every module the bundler gave no namespace object, moves into a
+   module of its own (`shared.js`). The entry imports it first, so it runs
+   first, as in the bundle, and the other modules import its bindings. This
+   needs front code that uses nothing declared behind it, whose bindings
+   nothing behind it writes, and that does not assign the bundle's own
+   exports. A module that still uses entry state it cannot import is not
+   split out: its body, namespace object, and `__export` call stay in the
+   entry. That can leave another module without its import, so this repeats
+   until every module is linked. A module that a factory uses, that writes a
+   factory's state, or that a lowered `import()` loads is not moved back; it
+   keeps the unlinked reference, which `debug validate` reports as
+   `unresolved_reference`. The guard analysis does not infer callback
+   scheduling: an eagerly reached function that reads entry state only in a
+   Promise callback counts as an early read.
    Mutable state and hoisted support functions that write it share one
    synthetic owner. A standalone factory whose body assigns a top-level
    binding directly is a writer of that state as well: every factory writing

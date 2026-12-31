@@ -19,6 +19,9 @@ pub(super) struct ScopeHoistedBoundary {
     pub(super) export_call_index: usize,
     pub(super) export_entries: Vec<(Atom, BindingId)>,
     pub(super) exported_bindings: HashSet<BindingId>,
+    /// The namespace and its module body stay in the entry. The boundary still
+    /// ends the module in front of it.
+    pub(super) kept_in_entry: bool,
 }
 
 /// Detect the `__export` helper: an arrow with 2 params whose body is a
@@ -101,6 +104,7 @@ pub(super) fn collect_scope_hoisted_boundaries(
             export_call_index: i + 1,
             export_entries,
             exported_bindings,
+            kept_in_entry: false,
         });
     }
 
@@ -403,6 +407,7 @@ pub(super) fn removable_export_helper_dependency_indices(
 
     let boundary_export_calls: HashSet<usize> = boundaries
         .iter()
+        .filter(|boundary| !boundary.kept_in_entry)
         .map(|boundary| boundary.export_call_index)
         .collect();
     let mut removable: HashSet<usize> = closure

@@ -2218,9 +2218,10 @@ console.log(left, right);
 }
 
 /// An adopted helper has the same write restrictions as an ordinary body
-/// declaration: entry-owned state cannot become an immutable import.
+/// declaration: entry-owned state cannot become an immutable import, so the
+/// module that needs the helper stays beside the state.
 #[test]
-fn adopted_support_writes_do_not_import_entry_state() {
+fn module_whose_support_writes_entry_state_stays_in_the_entry() {
     for body in [
         "state = 1;",
         "state++;",
@@ -2242,20 +2243,14 @@ ns.write(); record(state); export {{ ns, extra }};
             expect_unpack_raw(&bundle),
             expect_unpack(&bundle, "bundle.js"),
         ] {
-            let owner = &pairs.iter().find(|(name, _)| name == "ns.js").unwrap().1;
+            assert_eq!(module_names(&pairs), ["extra.js", "entry.js"]);
+            let entry = entry_code(&pairs);
             assert!(
-                owner.contains("function write"),
-                "helper must be adopted: {owner}"
+                entry.contains("function write") && entry.contains("var ns = {}")
+                    || entry.contains("const ns = {"),
+                "{entry}"
             );
-            assert!(
-                !owner.contains("from \"./entry.js\""),
-                "writer cannot import state: {owner}"
-            );
-            let findings = validate_output_modules(&pairs);
-            assert!(
-                findings.len() == 1 && findings[0].kind == OutputFindingKind::UnresolvedReference,
-                "keep the unlinked boundary visible instead of an import write: {findings:#?}"
-            );
+            assert_eq!(validate_output_modules(&pairs), vec![]);
         }
     }
 }
@@ -5049,18 +5044,19 @@ fn scope_module_imports_restored_lazy_namespace_without_entry_remainder() {
 }
 
 #[test]
-fn eager_read_of_entry_owned_state_gets_no_entry_import() {
-    // `shared` stays in the entry (a prelude constant no boundary claims) and
-    // ns_a reads it while evaluating. An import edge would make ns_a
-    // evaluate before the entry and read `shared` in its TDZ, so the edge is
-    // withheld; the graph validator reports the reference instead.
+fn state_in_front_of_the_modules_becomes_the_first_module() {
+    // `value` reads `shared` while its module evaluates. The entry evaluates
+    // last, so an import from it would read `shared` in its TDZ. The code in
+    // front of the first namespace is a module that runs first instead.
     let bundle = r#"
+import { join } from "path";
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
     __defProp(target, name, { get: all[name], enumerable: true });
 };
-const shared = 42;
+const shared = join("a", "b");
+globalThis.started = true;
 var ns_a = {};
 __export(ns_a, { value: () => value });
 const value = shared;
@@ -5070,29 +5066,138 @@ import { readFileSync } from "fs";
 function run() { console.log(value); }
 run();
 "#;
-    let raw_pairs = expect_unpack_raw(bundle);
-    let ns_a = &raw_pairs.iter().find(|(n, _)| n == "ns_a.js").unwrap().1;
-    assert!(
-        !ns_a.contains("entry.js"),
-        "eager entry state must not be imported through a cycle: {ns_a}"
-    );
-    let entry = &raw_pairs.iter().find(|(n, _)| n == "entry.js").unwrap().1;
-    assert!(
-        !entry.contains("export { shared }"),
-        "entry should not export state nobody can import safely: {entry}"
-    );
-    let findings = validate_output_modules(&raw_pairs);
+    for pairs in [
+        expect_unpack_raw(bundle),
+        expect_unpack(bundle, "bundle.js"),
+    ] {
+        assert_eq!(module_names(&pairs), ["shared.js", "ns_a.js", "entry.js"]);
+        let front = module_code(&pairs, "shared.js");
+        assert!(
+            front.contains("from \"path\"")
+                && front.contains("export const shared")
+                && front.contains("globalThis.started = true"),
+            "{front}"
+        );
+        let ns_a = module_code(&pairs, "ns_a.js");
+        assert!(
+            ns_a.contains("import { shared } from \"./shared.js\""),
+            "{ns_a}"
+        );
+        let entry = entry_code(&pairs);
+        let position = |name: &str| entry.find(name).unwrap_or_else(|| panic!("{entry}"));
+        assert!(!entry.contains("started"), "{entry}");
+        assert!(position("./shared.js") < position("./ns_a.js"), "{entry}");
+        assert_eq!(validate_output_modules(&pairs), vec![]);
+    }
+}
+
+/// The bundle of a test about code in front of the first namespace.
+fn front_code_bundle(front: &str, behind: &str) -> String {
+    format!(
+        r#"{SCOPE_HELPERS}
+{front}
+var ns_a = {{}};
+__export(ns_a, {{ value: () => value }});
+const value = shared;
+var ns_b = {{}};
+__export(ns_b, {{ label: () => label }});
+const label = "b";
+var ns_main = {{}};
+__export(ns_main, {{ run: () => run }});
+import {{ readFileSync }} from "fs";
+function run() {{ console.log(value, label); }}
+{behind}
+run();
+"#
+    )
+}
+
+#[test]
+fn module_stays_in_the_entry_when_the_front_code_cannot_run_first() {
+    for (front, behind) in [
+        // The front code uses something declared behind it.
+        ("const shared = later();", "function later() { return 1; }"),
+        ("const shared = new Set([() => label]);", ""),
+        // Code behind it writes its state, and an import is read-only.
+        ("var shared = 1;", "shared = 2;"),
+        // The entry's own export.
+        ("const shared = 1; export { shared };", ""),
+    ] {
+        let bundle = front_code_bundle(front, behind);
+        for pairs in [
+            expect_unpack_raw(&bundle),
+            expect_unpack(&bundle, "bundle.js"),
+        ] {
+            assert_eq!(module_names(&pairs), ["ns_b.js", "entry.js"], "{front}");
+            assert_eq!(validate_output_modules(&pairs), vec![], "{pairs:#?}");
+        }
+    }
+}
+
+#[test]
+fn entry_function_that_reads_front_code_is_callable_by_a_module() {
+    let bundle = front_code_bundle("const state = 1;", "function shared() { return state; }")
+        .replace("const value = shared;", "const value = shared();");
+    let pairs = expect_unpack_raw(&bundle);
     assert_eq!(
-        findings
-            .iter()
-            .map(|f| (f.kind, f.filename.as_str(), f.message.as_str()))
-            .collect::<Vec<_>>(),
-        vec![(
-            OutputFindingKind::UnresolvedReference,
-            "ns_a.js",
-            "unresolved identifier \"shared\" is declared at module scope only by entry.js, which this module does not import"
-        )]
+        module_names(&pairs),
+        ["shared.js", "ns_a.js", "ns_b.js", "entry.js"]
     );
+    let ns_a = module_code(&pairs, "ns_a.js");
+    assert!(
+        ns_a.contains("import { shared } from \"./entry.js\""),
+        "{ns_a}"
+    );
+    let entry = entry_code(&pairs);
+    assert!(
+        entry.contains("import { state } from \"./shared.js\""),
+        "{entry}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+#[test]
+fn entry_function_that_writes_module_state_moves_when_it_reads_front_code() {
+    let bundle = front_code_bundle(
+        "const shared = 1;",
+        "function warnOnce() { if (warned) return; warned = true; console.warn(shared); }\nwarnOnce();",
+    )
+    .replace("const label = \"b\";", "const label = \"b\"; var warned = false;");
+    let pairs = expect_unpack_raw(&bundle);
+    let ns_b = module_code(&pairs, "ns_b.js");
+    assert!(
+        ns_b.contains("function warnOnce") && ns_b.contains("from \"./shared.js\""),
+        "{ns_b}"
+    );
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+#[test]
+fn front_module_that_declares_the_export_helper_does_not_export_it() {
+    let bundle = front_code_bundle("", "").replace(
+        "var __export = (target, all) => {",
+        "var shared = new Map(), __export = (target, all) => {",
+    );
+    let pairs = expect_unpack_raw(&bundle);
+    assert_eq!(
+        module_names(&pairs),
+        ["shared.js", "ns_a.js", "ns_b.js", "entry.js"]
+    );
+    let front = module_code(&pairs, "shared.js");
+    assert!(front.contains("__export = "), "{front}");
+    let entry = entry_code(&pairs);
+    assert!(!entry.contains("__export"), "{entry}");
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+#[test]
+fn front_module_name_does_not_replace_a_namespace_module() {
+    let bundle = front_code_bundle("const shared$1 = 1;", "")
+        .replace("ns_b", "shared")
+        .replace("const value = shared;", "const value = shared$1;");
+    let pairs = expect_unpack_raw(&bundle);
+    assert_eq!(pairs.len(), 4, "{:?}", module_names(&pairs));
+    assert_eq!(validate_output_modules(&pairs), vec![]);
 }
 
 #[test]
@@ -5157,7 +5262,7 @@ run();
 }
 
 #[test]
-fn written_entry_owned_state_gets_no_entry_import() {
+fn module_that_writes_entry_owned_state_stays_in_the_entry() {
     let bundle = r#"
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
@@ -5175,11 +5280,12 @@ function run() { console.log(bump()); }
 run();
 "#;
     let raw_pairs = expect_unpack_raw(bundle);
-    let ns_a = &raw_pairs.iter().find(|(n, _)| n == "ns_a.js").unwrap().1;
-    assert!(
-        !ns_a.contains("import { counter }"),
-        "a written binding cannot be imported: {ns_a}"
+    assert_eq!(
+        module_names(&raw_pairs),
+        ["entry.js"],
+        "a written binding cannot be imported"
     );
+    assert_eq!(validate_output_modules(&raw_pairs), vec![]);
 }
 
 /// Bundle where `shared` (entry state) and `compute` (entry function reading
@@ -5247,9 +5353,12 @@ fn computed_keys_count_as_eager_entry_reads() {
 
 #[test]
 fn eagerly_called_entry_function_needs_self_contained_references() {
-    // `compute` reads entry state that has not been initialized when ns_a
-    // evaluates; `pure` references nothing outside itself.
-    assert_eq!(ns_a_entry_imports("compute()"), Vec::<String>::new());
+    // `compute` reads `shared`, which the front module initializes first;
+    // `pure` references nothing outside itself.
+    assert_eq!(
+        ns_a_entry_imports("compute()"),
+        vec!["import { compute } from \"./entry.js\";".to_string()]
+    );
     assert_eq!(
         ns_a_entry_imports("pure()"),
         vec!["import { pure } from \"./entry.js\";".to_string()]
@@ -5438,27 +5547,22 @@ fn namespace_exposure_propagates_through_guard_calls() {
     let raw_pairs = expect_unpack_raw(&bundle);
     let ns_a = &raw_pairs.iter().find(|(n, _)| n == "ns_a.js").unwrap().1;
     assert!(
-        !ns_a.contains("import { shared }"),
+        !ns_a.contains("./entry.js"),
         "a transitively exposed namespace must expose its guards too: {ns_a}"
     );
 }
 
 #[test]
-fn early_guard_with_nested_callback_keeps_unproven_namespace_unlinked() {
+fn early_guard_with_nested_callback_keeps_its_module_in_the_entry() {
     // main now executes in a scope module, reaching load before entry runs.
     // The Promise callback happens later at runtime, but guard reachability
-    // deliberately does not infer callback scheduling. Keep the unresolved
-    // reference instead of treating a nested callback as a deferral proof.
+    // deliberately does not infer callback scheduling, so ns_a cannot import
+    // ns_lazy from the entry. ns_a stays there, and so does ns_main, whose
+    // evaluation then calls into ns_a.
     let bundle = ENTRY_OWNED_BINDINGS_BUNDLE.replace("import { readFileSync } from \"fs\";\n", "");
     let raw_pairs = expect_unpack_raw(&bundle);
-    let ns_a = &raw_pairs.iter().find(|(n, _)| n == "ns_a.js").unwrap().1;
-    assert!(!ns_a.contains("import { ns_lazy }"), "{ns_a}");
-    let findings = validate_output_modules(&raw_pairs);
-    assert!(findings.iter().any(|finding| {
-        finding.kind == OutputFindingKind::UnresolvedReference
-            && finding.filename == "ns_a.js"
-            && finding.message.contains("ns_lazy")
-    }));
+    assert_eq!(module_names(&raw_pairs), ["init_lazy.js", "entry.js"]);
+    assert_eq!(validate_output_modules(&raw_pairs), vec![]);
 }
 
 /// esbuild bundles a template-literal `import()` / `require()` as a virtual
@@ -8764,10 +8868,21 @@ exports.joined = dep_alpha.join("a", "b");"#
 fn external_binding_with_another_write_or_a_path_is_not_copied() {
     // A second write means that the modules share the binding's state. A
     // relative path is relative to the bundle, not to the emitted module.
-    for external in [
-        r#"let dep_memo = require("dep-memo"); dep_memo = wrap(dep_memo);"#,
-        r#"let dep_memo = require("dep-memo"); exports.reset = () => { dep_memo = null; };"#,
-        r#"const dep_memo = require("./dep-memo.js");"#,
+    // The modules import the one binding from the front module, or stay in the
+    // entry when the front code assigns the bundle's own exports.
+    for (external, owner) in [
+        (
+            r#"let dep_memo = require("dep-memo"); dep_memo = wrap(dep_memo);"#,
+            "shared.js",
+        ),
+        (
+            r#"let dep_memo = require("dep-memo"); exports.reset = () => { dep_memo = null; };"#,
+            "entry.js",
+        ),
+        (
+            r#"Object.defineProperty(exports, "memo", { get: () => 1 }); const dep_memo = require("./dep-memo.js");"#,
+            "shared.js",
+        ),
     ] {
         let pairs = expect_unpack_raw(&format!(
             r#"{ROLLDOWN_HELPERS}
@@ -8776,15 +8891,40 @@ const dep_view = __toESM(require("dep-view"));
 const dep_alpha = __toESM(require("dep-alpha"));
 {ROLLDOWN_NAMESPACE_MODULES}"#
         ));
-        let shapes = module_code(&pairs, "shapes_exports.js");
+        let declaring: Vec<&str> = pairs
+            .iter()
+            .filter(|(_, code)| code.contains("dep_memo = require("))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(declaring, [owner], "{external}");
         assert!(
-            shapes.contains(r#"require("dep-view")"#) && !shapes.contains("dep-memo"),
-            "{external}\n{shapes}"
+            !module_code(&pairs, "text_exports.js").contains("dep_memo"),
+            "{external}"
         );
         let entry = entry_code(&pairs);
+        assert!(entry.contains("exports.all = all"), "{entry}");
+        assert_eq!(
+            entry.contains(r#"defineProperty(exports, "memo""#),
+            external.contains("\"memo\""),
+            "{entry}"
+        );
+        if owner == "shared.js" {
+            let shapes = module_code(&pairs, "shapes_exports.js");
+            assert!(
+                shapes.contains(r#"import { dep_memo, dep_view } from "./shared.js""#),
+                "{shapes}"
+            );
+        } else {
+            assert!(
+                pairs.iter().all(|(name, _)| name != "shapes_exports.js"),
+                "{pairs:#?}"
+            );
+        }
         assert!(
-            entry.contains("dep-memo") && !entry.contains("dep-view"),
-            "{external}\n{entry}"
+            validate_output_modules(&pairs)
+                .iter()
+                .all(|finding| finding.kind != OutputFindingKind::UnresolvedReference),
+            "{external}"
         );
     }
 }

@@ -4,9 +4,9 @@ use swc_core::atoms::Atom;
 use swc_core::common::sync::Lrc;
 use swc_core::common::{Mark, SourceMap, Span, Spanned};
 use swc_core::ecma::ast::{
-    ArrowExpr, CallExpr, Callee, ClassDecl, Decl, ExportDecl, ExportSpecifier, Expr, FnDecl,
-    Function, Ident, MemberProp, ModuleDecl, ModuleExportName, ModuleItem, Pat, Stmt,
-    VarDeclarator,
+    ArrowExpr, CallExpr, Callee, ClassDecl, Decl, ExportDecl, ExportSpecifier, Expr, ExprStmt,
+    FnDecl, Function, Ident, MemberExpr, MemberProp, ModuleDecl, ModuleExportName, ModuleItem, Pat,
+    Stmt, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
@@ -43,6 +43,11 @@ use super::synthesis::{
     relative_import_path, reserve_import_atom, retain_owned_support_source_items,
     scope_owned_support_decl_items, try_promote_scope_export, ScopeExportPromotion,
 };
+
+/// Base name of the file that holds the code in front of the first namespace.
+/// The bundle has no name for it: it is every module that the bundler gave no
+/// namespace object, and the other modules import from it.
+const FRONT_MODULE_NAME: &str = "shared";
 
 /// Metadata collected during the first pass over scope-hoisted boundaries.
 #[derive(Clone)]
@@ -304,6 +309,7 @@ pub(super) struct InitializerNamespace {
 /// Module-level facts collected before any item is moved out of the entry.
 struct ScopeMetadata {
     pub(super) export_helper_index: usize,
+    export_helper: BindingId,
     pub(super) item_infos: Vec<ItemBindingInfo>,
     pub(super) top_level_bindings: HashSet<BindingId>,
     pub(super) top_level_atoms: HashSet<Atom>,
@@ -312,17 +318,53 @@ struct ScopeMetadata {
     /// The bundle has no top-level `await`, so the entry finishes evaluating
     /// before any module that only `import()` loads runs.
     pub(super) entry_evaluates_synchronously: bool,
+    /// The items in front of the first namespace that are a module of their
+    /// own (see `front_module_items`).
+    front_module: Option<Vec<usize>>,
 }
 
 /// Output of the partition pass: per-module metadata plus which entry items
 /// each scope-hoisted module consumed.
 struct ScopePartition<'b> {
     pub(super) source_slots: Vec<Option<ModuleItem>>,
+    /// The first form of every slot changed since the partition began, to
+    /// start over with another layout.
+    original_slots: HashMap<usize, ModuleItem>,
     metas: Vec<ScopeModuleMeta>,
     consumed: HashSet<usize>,
     consumed_ns: Vec<(usize, usize, &'b ScopeHoistedBoundary)>,
     removable_export_helper_indices: HashSet<usize>,
     reference_candidate_atoms: HashSet<Atom>,
+}
+
+impl ScopePartition<'_> {
+    /// The items the partition was made from.
+    fn into_source_items(mut self) -> Vec<ModuleItem> {
+        for (index, item) in self.original_slots {
+            self.source_slots[index] = Some(item);
+        }
+        self.source_slots
+            .into_iter()
+            .map(|slot| slot.expect("a planned slot is only changed after it is saved"))
+            .collect()
+    }
+}
+
+/// Keeps the first form of slot `index` before a planning step changes it.
+fn save_slot(
+    original_slots: &mut HashMap<usize, ModuleItem>,
+    source_slots: &[Option<ModuleItem>],
+    index: usize,
+) {
+    if let Some(item) = &source_slots[index] {
+        original_slots.entry(index).or_insert_with(|| item.clone());
+    }
+}
+
+/// The index of the front module. It is the only module without a namespace.
+fn front_module_index(metadata: &ScopeMetadata, metas: &[ScopeModuleMeta]) -> Option<usize> {
+    let first = metas.first()?;
+    (metadata.front_module.is_some() && first.namespaces.is_empty()).then_some(0)
 }
 
 struct ScopeBindingMaps {
@@ -344,6 +386,8 @@ struct ScopeImportExportMaps {
     scope_needed_entry_bindings: HashSet<BindingId>,
     /// Entry reads proven safe for each consumer, independently of siblings.
     scope_entry_imports: Vec<HashSet<BindingId>>,
+    /// Entry bindings each module uses but cannot import from the entry.
+    unlinked_entry_bindings: Vec<HashSet<BindingId>>,
     effective_exports: Vec<HashSet<Atom>>,
     pub(super) binding_to_filename: HashMap<BindingId, String>,
     pub(super) scope_claimed_factory_bindings: HashMap<BindingId, String>,
@@ -454,7 +498,7 @@ pub(super) fn extract_scope_hoisted_modules(
 ) -> ScopeExtractionResult {
     debug_assert_eq!(analysis_items.len(), source_items.len());
 
-    let Some(metadata) = collect_scope_metadata(analysis_items, &source_items) else {
+    let Some(mut metadata) = collect_scope_metadata(analysis_items, &source_items) else {
         return ScopeExtractionResult {
             remaining_entry: source_items,
             ..Default::default()
@@ -468,28 +512,60 @@ pub(super) fn extract_scope_hoisted_modules(
         refs.to_esm_helpers,
         refs.unresolved_mark,
     );
-    let mut partition =
-        partition_scope_modules(analysis_items, source_items, seen_lower, &metadata, &refs);
-    let mut maps = build_scope_binding_maps(&mut partition.metas, &metadata, &refs);
-    let owned_support_source_items =
-        adopt_scope_support_decls(analysis_items, &metadata, &mut partition, &mut maps, &refs);
-    // Hoisted support declarations are adopted after the initial partition.
-    // Their writes can reveal additional modules that must share ownership of
-    // one lazy factory's mutable state, so repeat the conflict merge with the
-    // complete write inventory and rebuild the module index.
-    merge_conflicting_factory_scope_metas(&mut partition.metas, &maps.factory_preassigned_by_atom);
-    maps.binding_to_module = scope_binding_to_module(&partition.metas);
-    maps.initializer_namespaces =
-        initializer_owned_namespaces(&metadata.boundaries, &partition.metas, &maps, &refs);
-    copy_external_requires(
-        analysis_items,
-        &metadata,
-        &external_requires,
-        &mut partition,
-        &maps,
-        &refs,
-    );
-    let ie = compute_scope_imports_exports(analysis_items, &metadata, &partition, &maps, &refs);
+    let mut source_items = source_items;
+    let (mut partition, maps, owned_support_source_items, ie) = loop {
+        let reserved_names = seen_lower.clone();
+        let mut partition =
+            partition_scope_modules(analysis_items, source_items, seen_lower, &metadata, &refs);
+        let mut maps = build_scope_binding_maps(&mut partition.metas, &metadata, &refs);
+        let owned_support_source_items =
+            adopt_scope_support_decls(analysis_items, &metadata, &mut partition, &mut maps, &refs);
+        // Hoisted support declarations are adopted after the initial partition.
+        // Their writes can reveal additional modules that must share ownership of
+        // one lazy factory's mutable state, so repeat the conflict merge with the
+        // complete write inventory and rebuild the module index.
+        merge_conflicting_factory_scope_metas(
+            &mut partition.metas,
+            &maps.factory_preassigned_by_atom,
+        );
+        maps.binding_to_module = scope_binding_to_module(&partition.metas);
+        maps.initializer_namespaces =
+            initializer_owned_namespaces(&metadata.boundaries, &partition.metas, &maps, &refs);
+        copy_external_requires(
+            analysis_items,
+            &metadata,
+            &external_requires,
+            &mut partition,
+            &maps,
+            &refs,
+        );
+        let ie = compute_scope_imports_exports(analysis_items, &metadata, &partition, &maps, &refs);
+        let Some(relayout) =
+            relayout_for_unlinked_bindings(analysis_items, &metadata, &partition, &ie, &refs)
+        else {
+            break (partition, maps, owned_support_source_items, ie);
+        };
+        source_items = partition.into_source_items();
+        *seen_lower = reserved_names;
+        match relayout {
+            ScopeRelayout::FrontModule(items) => metadata.front_module = Some(items),
+            ScopeRelayout::KeepInEntry(namespaces) => {
+                for boundary in &mut metadata.boundaries {
+                    boundary.kept_in_entry |= namespaces.contains(&boundary.ns_binding);
+                }
+            }
+        }
+        if metadata
+            .boundaries
+            .iter()
+            .all(|boundary| boundary.kept_in_entry)
+        {
+            return ScopeExtractionResult {
+                remaining_entry: source_items,
+                ..Default::default()
+            };
+        }
+    };
     let emitted = emit_scope_modules(
         cm,
         &metadata,
@@ -530,6 +606,216 @@ pub(super) fn extract_scope_hoisted_modules(
     }
 }
 
+/// What to change when a scope module uses entry bindings it cannot import.
+enum ScopeRelayout {
+    /// Put these items in front of the first namespace into a module.
+    FrontModule(Vec<usize>),
+    /// Leave the modules of these namespaces in the entry.
+    KeepInEntry(HashSet<BindingId>),
+}
+
+/// The next layout to try when a scope module uses entry bindings that no
+/// import can give it: the entry imports the module, so the module runs
+/// before the entry initializes them.
+///
+/// The code those modules need normally stands in front of the first
+/// namespace: the modules of the bundle that no namespace marks. As a module
+/// that the others import, it runs first, as in the bundle. When it cannot be
+/// one, or a module still has such a binding, the module stays in the entry,
+/// where the bundle has it.
+///
+/// `None` when every binding is linked, or when no other layout is possible.
+/// A module that a factory uses, or that writes a factory's state, does not
+/// move back, and neither does one an `import()` names.
+fn relayout_for_unlinked_bindings(
+    analysis_items: &[ModuleItem],
+    metadata: &ScopeMetadata,
+    partition: &ScopePartition<'_>,
+    ie: &ScopeImportExportMaps,
+    refs: &ScopeExtractionRefs<'_>,
+) -> Option<ScopeRelayout> {
+    let unlinked = &ie.unlinked_entry_bindings;
+    if unlinked.iter().all(HashSet::is_empty) {
+        return None;
+    }
+    if metadata.front_module.is_none() {
+        if let Some(front) = front_module_items(analysis_items, metadata, refs) {
+            let initialized_first: HashSet<&BindingId> = front
+                .iter()
+                .flat_map(|&index| &metadata.item_infos[index].declared)
+                .collect();
+            // An entry function that reads only this code can then be called
+            // by any module.
+            let callable = self_contained_entry_functions(
+                &ie.remaining_indices,
+                analysis_items,
+                &metadata.item_infos,
+                |binding| {
+                    metadata.external_imports.contains_key(binding)
+                        || initialized_first.contains(binding)
+                },
+            );
+            if unlinked
+                .iter()
+                .flatten()
+                .any(|binding| initialized_first.contains(binding) || callable.contains(binding))
+            {
+                return Some(ScopeRelayout::FrontModule(front));
+            }
+        }
+    }
+
+    let factory_state: HashSet<&Atom> = refs
+        .factory_preassigned_bindings
+        .keys()
+        .map(|(atom, _)| atom)
+        .collect();
+    let namespaces: HashSet<BindingId> = partition
+        .metas
+        .iter()
+        .zip(unlinked)
+        .filter(|(meta, names)| {
+            !names.is_empty()
+                && meta.public_exports.is_none()
+                && meta
+                    .declared_bindings
+                    .iter()
+                    .chain(meta.namespaces.iter().map(|ns| &ns.namespace_binding))
+                    .all(|binding| !refs.factory_referenced.contains(binding))
+                && meta
+                    .written_atoms
+                    .iter()
+                    .all(|atom| !factory_state.contains(atom))
+        })
+        .flat_map(|(meta, _)| &meta.namespaces)
+        .map(|namespace| namespace.namespace_binding.clone())
+        .collect();
+    (!namespaces.is_empty()).then_some(ScopeRelayout::KeepInEntry(namespaces))
+}
+
+/// The items in front of the first namespace that form a module which runs
+/// before every other one, or `None` when they cannot.
+///
+/// They may use nothing declared behind them: an import of it would make its
+/// module run first. A factory they call counts as using what any factory
+/// reads. Nothing behind them may write what they declare, since an import is
+/// read-only, or write a factory's state together with them, since all
+/// writers of it share one module. The bundle's own `exports` belongs to the
+/// entry, so only a statement that defines a property of it may be in front;
+/// it stays in the entry, like an `import` declaration.
+fn front_module_items(
+    analysis_items: &[ModuleItem],
+    metadata: &ScopeMetadata,
+    refs: &ScopeExtractionRefs<'_>,
+) -> Option<Vec<usize>> {
+    let start = metadata.boundaries[0].ns_decl_index;
+    let (front, behind) = metadata.item_infos.split_at(start);
+    let mut moved = Vec::new();
+    for (index, item) in analysis_items[..start].iter().enumerate() {
+        match item {
+            ModuleItem::ModuleDecl(ModuleDecl::Import(_)) => {}
+            ModuleItem::ModuleDecl(_) => return None,
+            ModuleItem::Stmt(stmt) if uses_bundle_exports(stmt, refs.unresolved_mark) => {
+                if !defines_exports_property(stmt) {
+                    return None;
+                }
+            }
+            ModuleItem::Stmt(_) => moved.push(index),
+        }
+    }
+
+    let factory_owned = |binding: &BindingId| {
+        refs.factory_preassigned_bindings.contains_key(binding)
+            || refs.factory_importable_bindings.contains_key(binding)
+    };
+    let declared_behind: HashSet<&BindingId> = behind
+        .iter()
+        .flat_map(|info| &info.declared)
+        .filter(|binding| !refs.factory_preassigned_bindings.contains_key(*binding))
+        .collect();
+    let mut uses_factory = false;
+    for binding in front.iter().flat_map(|info| &info.references) {
+        if declared_behind.contains(binding) {
+            return None;
+        }
+        uses_factory |= factory_owned(binding);
+    }
+    if uses_factory
+        && refs
+            .factory_referenced
+            .iter()
+            .any(|binding| declared_behind.contains(binding))
+    {
+        return None;
+    }
+
+    let writes = |items: &[ModuleItem]| -> HashSet<BindingId> {
+        items
+            .iter()
+            .flat_map(|item| exact_write_bindings_for_item(item, &metadata.top_level_bindings))
+            .collect()
+    };
+    let factory_files = |written: &HashSet<BindingId>| -> HashSet<&String> {
+        written
+            .iter()
+            .filter_map(|binding| refs.factory_preassigned_bindings.get(binding))
+            .collect()
+    };
+    let written_behind = writes(&analysis_items[start..]);
+    let written_in_front = writes(&analysis_items[..start]);
+    let read_only_across = front
+        .iter()
+        .flat_map(|info| &info.declared)
+        .all(|binding| !written_behind.contains(binding))
+        && written_in_front
+            .iter()
+            .all(|binding| !declared_behind.contains(binding));
+    (read_only_across
+        && factory_files(&written_in_front).is_disjoint(&factory_files(&written_behind)))
+    .then_some(moved)
+}
+
+/// Whether `stmt` mentions the bundle's own `exports` or `module`.
+fn uses_bundle_exports(stmt: &Stmt, unresolved_mark: Mark) -> bool {
+    struct Finder {
+        unresolved_mark: Mark,
+        found: bool,
+    }
+    impl Visit for Finder {
+        fn visit_ident(&mut self, ident: &Ident) {
+            self.found |= matches!(&*ident.sym, "exports" | "module")
+                && ident.ctxt.outer() == self.unresolved_mark;
+        }
+    }
+    let mut finder = Finder {
+        unresolved_mark,
+        found: false,
+    };
+    stmt.visit_with(&mut finder);
+    finder.found
+}
+
+/// `Object.defineProperty(exports, …)` as a statement.
+fn defines_exports_property(stmt: &Stmt) -> bool {
+    let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
+        return false;
+    };
+    let Expr::Call(CallExpr {
+        callee: Callee::Expr(callee),
+        args,
+        ..
+    }) = &**expr
+    else {
+        return false;
+    };
+    matches!(&**callee, Expr::Member(MemberExpr { obj, prop: MemberProp::Ident(prop), .. })
+        if matches!(&**obj, Expr::Ident(object) if object.sym == "Object")
+            && prop.sym == "defineProperty")
+        && args.first().is_some_and(
+            |target| matches!(&*target.expr, Expr::Ident(ident) if ident.sym == "exports"),
+        )
+}
+
 fn collect_scope_metadata(
     analysis_items: &[ModuleItem],
     source_items: &[ModuleItem],
@@ -563,12 +849,14 @@ fn collect_scope_metadata(
 
     Some(ScopeMetadata {
         export_helper_index,
+        export_helper,
         item_infos,
         top_level_bindings,
         top_level_atoms,
         external_imports,
         boundaries,
         entry_evaluates_synchronously: !module_items_have_top_level_await(analysis_items),
+        front_module: None,
     })
 }
 
@@ -590,6 +878,7 @@ fn partition_scope_modules<'b>(
 
     // Convert to Option<ModuleItem> so items can be moved out by index.
     let mut source_slots: Vec<Option<ModuleItem>> = source_items.into_iter().map(Some).collect();
+    let mut original_slots: HashMap<usize, ModuleItem> = HashMap::default();
 
     // Step 3 (pass 1): partition items and collect per-module metadata.
     let span = tracing::info_span!("esbuild: scope partition modules", count = boundaries.len());
@@ -635,7 +924,20 @@ fn partition_scope_modules<'b>(
         .map(|(atom, _)| atom.clone())
         .collect();
 
+    // The front module has no namespace; it comes first, as in the bundle.
+    // Imports stay in the entry, and each module that reads one repeats it.
+    let front = metadata.front_module.as_ref().map(|items| {
+        let unconsumed = items
+            .iter()
+            .copied()
+            .filter(|index| !consumed.contains(index));
+        (None, unconsumed.collect())
+    });
+    let mut parts: Vec<(Option<&ScopeHoistedBoundary>, Vec<usize>)> = front.into_iter().collect();
     for (bi, boundary) in boundaries.iter().enumerate() {
+        if boundary.kept_in_entry {
+            continue;
+        }
         let lazy_module = lazy_module_for(refs, &boundary.ns_binding);
         let start = boundary.ns_decl_index;
         let end = if bi + 1 < boundaries.len() {
@@ -661,7 +963,10 @@ fn partition_scope_modules<'b>(
                 .map_or(end, |last| last + 1),
             None => end,
         };
+        parts.push((Some(boundary), (start..end).collect()));
+    }
 
+    for (boundary, indices) in parts {
         let mut body_indices: Vec<usize> = Vec::new();
         let mut declared_bindings: HashSet<BindingId> = HashSet::default();
         let mut local_import_bindings: HashSet<BindingId> = HashSet::default();
@@ -669,9 +974,11 @@ fn partition_scope_modules<'b>(
         let mut written_atoms: HashSet<Atom> = HashSet::default();
         let mut referenced_atoms: HashSet<Atom> = HashSet::default();
 
-        for i in start..end {
+        for i in indices {
             consumed.insert(i);
-            if i == boundary.ns_decl_index || i == boundary.export_call_index {
+            if boundary.is_some_and(|boundary| {
+                i == boundary.ns_decl_index || i == boundary.export_call_index
+            }) {
                 continue;
             }
             let item_needs_filtering = item_infos[i].declared.iter().any(|id| {
@@ -697,6 +1004,7 @@ fn partition_scope_modules<'b>(
                         )
                     })
                     .expect("source item should filter with analysis item");
+                save_slot(&mut original_slots, &source_slots, i);
                 source_slots[i] = Some(filtered_source_item);
                 filtered_info = Some(item_binding_info_for(&item, top_level_bindings));
                 filtered_analysis_item = Some(item);
@@ -731,19 +1039,26 @@ fn partition_scope_modules<'b>(
             referenced_atoms.extend(item_referenced_atoms);
         }
 
-        consumed_ns.push((boundary.ns_decl_index, boundary.export_call_index, boundary));
+        if let Some(boundary) = boundary {
+            consumed_ns.push((boundary.ns_decl_index, boundary.export_call_index, boundary));
+        }
 
         if body_indices.is_empty() {
             continue;
         }
 
-        let exported_atoms: HashSet<Atom> = boundary
-            .exported_bindings
+        let exported_bindings = boundary.map_or_else(HashSet::default, |boundary| {
+            boundary.exported_bindings.clone()
+        });
+        let exported_atoms: HashSet<Atom> = exported_bindings
             .iter()
             .map(|(atom, _)| atom.clone())
             .collect();
 
-        let base_name = boundary.ns_atom.to_string();
+        let base_name = boundary.map_or(FRONT_MODULE_NAME.to_string(), |boundary| {
+            boundary.ns_atom.to_string()
+        });
+        let lazy_module = boundary.and_then(|boundary| lazy_module_for(refs, &boundary.ns_binding));
         // A lazy module's filename was reserved when its loaders were
         // rewritten to name it.
         let filename = match lazy_module {
@@ -756,14 +1071,17 @@ fn partition_scope_modules<'b>(
             .to_string();
 
         metas.push(ScopeModuleMeta {
-            namespaces: vec![ScopeNamespaceExport {
-                namespace_binding: boundary.ns_binding.clone(),
-                export_entries: boundary.export_entries.clone(),
-            }],
+            namespaces: boundary
+                .map(|boundary| ScopeNamespaceExport {
+                    namespace_binding: boundary.ns_binding.clone(),
+                    export_entries: boundary.export_entries.clone(),
+                })
+                .into_iter()
+                .collect(),
             body_indices,
             owned_support_bindings: HashSet::default(),
             external_items: Vec::new(),
-            exported_bindings: boundary.exported_bindings.clone(),
+            exported_bindings,
             exported_atoms,
             declared_bindings,
             local_import_bindings,
@@ -783,6 +1101,7 @@ fn partition_scope_modules<'b>(
 
     ScopePartition {
         source_slots,
+        original_slots,
         metas,
         consumed,
         consumed_ns,
@@ -857,7 +1176,10 @@ fn initializer_owned_namespaces(
     let mut namespaces = HashMap::default();
     for (bi, boundary) in boundaries.iter().enumerate() {
         let namespace = &boundary.ns_binding;
-        if is_lazy_namespace(refs, namespace) || maps.binding_to_module.contains_key(namespace) {
+        if boundary.kept_in_entry
+            || is_lazy_namespace(refs, namespace)
+            || maps.binding_to_module.contains_key(namespace)
+        {
             continue;
         }
         let Some(initializer) = refs.factory_importable_bindings.get(namespace) else {
@@ -1009,6 +1331,7 @@ fn adopt_scope_support_decls(
     let _enter = span.enter();
     let ScopePartition {
         source_slots,
+        original_slots,
         metas,
         consumed,
         consumed_ns,
@@ -1043,6 +1366,8 @@ fn adopt_scope_support_decls(
                 .chain(&meta.exported_bindings)
         })
         .collect();
+    // Every module runs after the front module, so a writer may read it.
+    let front_module = front_module_index(metadata, metas);
     let mut entry_writers: HashMap<usize, HashSet<BindingId>> = HashMap::default();
     for (index, item) in analysis_items.iter().enumerate() {
         let ModuleItem::Stmt(Stmt::Decl(Decl::Fn(function))) = item else {
@@ -1076,6 +1401,8 @@ fn adopt_scope_support_decls(
                     || binding_to_module.get(id) == Some(&owner)
                     || external_imports.contains_key(id)
                     || metas[owner].local_import_bindings.contains(id)
+                    || (front_module.is_some()
+                        && binding_to_module.get(id) == front_module.as_ref())
                     || (entry_only
                         && decl_index_by_binding.contains_key(id)
                         && !binding_to_module.contains_key(id)
@@ -1252,6 +1579,9 @@ fn adopt_scope_support_decls(
         }
     }
 
+    for &index in owned_support_by_index.keys() {
+        save_slot(original_slots, source_slots, index);
+    }
     let owned_support_source_items =
         retain_owned_support_source_items(source_slots, &owned_support_by_index);
     for index in owned_support_by_index.keys() {
@@ -1295,6 +1625,7 @@ fn adopt_scope_support_decls(
         }
     }
     for index in dropped {
+        save_slot(original_slots, source_slots, index);
         source_slots[index] = None;
         consumed.insert(index);
     }
@@ -1318,6 +1649,7 @@ fn copy_external_requires(
     }
     let ScopePartition {
         source_slots,
+        original_slots,
         metas,
         consumed,
         consumed_ns,
@@ -1407,6 +1739,7 @@ fn copy_external_requires(
         dropped.retain(|binding| !read.contains(binding));
         if dropped.len() == before {
             for index in own_items {
+                save_slot(original_slots, source_slots, index);
                 let Some(item) = source_slots[index].take() else {
                     continue;
                 };
@@ -1667,14 +2000,15 @@ fn early_scope_references(
 
 /// Entry-owned hoisted function declarations that a scope module may call
 /// while evaluating: the transitive top-level references of the function
-/// stay within other such functions and the entry's own external imports.
+/// stay within other such functions and what is initialized before every scope
+/// module: the entry's own external imports and the front module.
 /// Anything else (entry state, factory state, scope-module bindings) could be
 /// read before it is initialized, so the function is not callable early.
 fn self_contained_entry_functions(
     remaining_indices: &[usize],
     analysis_items: &[ModuleItem],
     item_infos: &[ItemBindingInfo],
-    external_imports: &HashMap<BindingId, ExternalImport>,
+    initialized_first: impl Fn(&BindingId) -> bool,
 ) -> HashSet<BindingId> {
     let function_items: HashMap<&BindingId, usize> = remaining_indices
         .iter()
@@ -1707,7 +2041,7 @@ fn self_contained_entry_functions(
                 !item_infos[item].references.iter().all(|reference| {
                     reference == *binding
                         || safe.contains(reference)
-                        || external_imports.contains_key(reference)
+                        || initialized_first(reference)
                 })
             })
             .cloned()
@@ -1778,8 +2112,15 @@ fn compute_scope_imports_exports(
         {
             continue;
         }
-        entry_referenced.extend(item_infos[ns_idx].references.iter().cloned());
-        entry_referenced.extend(item_infos[call_idx].references.iter().cloned());
+        // A restored namespace defines its getters without the helper.
+        entry_referenced.extend(
+            item_infos[ns_idx]
+                .references
+                .iter()
+                .chain(&item_infos[call_idx].references)
+                .filter(|binding| **binding != metadata.export_helper)
+                .cloned(),
+        );
     }
 
     // Expand export sets: the T8-registered exports are the module's public
@@ -1906,7 +2247,7 @@ fn compute_scope_imports_exports(
         binding_to_filename.insert(namespace.clone(), filename.clone());
     }
     for boundary in boundaries.iter() {
-        if factory_referenced.contains(&boundary.ns_binding) {
+        if !boundary.kept_in_entry && factory_referenced.contains(&boundary.ns_binding) {
             binding_to_filename
                 .entry(boundary.ns_binding.clone())
                 .or_insert_with(|| "entry.js".to_string());
@@ -1929,8 +2270,9 @@ fn compute_scope_imports_exports(
     // the owner is a hoisted function whose transitive references stay within
     // such functions and external imports. Not being found by the eager collector is not a
     // proof of deferral; a reference whose timing cannot be proven, an eager
-    // read of entry state, or a write keeps its previous unlinked shape and
-    // the output validator reports it as unresolved.
+    // read of entry state, or a write is recorded as unlinked, and
+    // `relayout_for_unlinked_bindings` picks another layout for it. What no
+    // layout links stays a free name that the output validator reports.
     //
     // A lazily loaded module is the exception: only `import()` loads it, and
     // the module it loads runs in a later job, after the entry finished
@@ -1942,12 +2284,13 @@ fn compute_scope_imports_exports(
         .iter()
         .flat_map(|&i| item_infos[i].declared.iter())
         .collect();
-    let early_callable_functions = self_contained_entry_functions(
-        &remaining_indices,
-        analysis_items,
-        item_infos,
-        &metadata.external_imports,
-    );
+    let front_module = front_module_index(metadata, metas);
+    let early_callable_functions =
+        self_contained_entry_functions(&remaining_indices, analysis_items, item_infos, |binding| {
+            metadata.external_imports.contains_key(binding)
+                || (front_module.is_some()
+                    && binding_to_module.get(binding) == front_module.as_ref())
+        });
     let consumed_namespace_bindings: HashSet<&BindingId> = consumed_ns
         .iter()
         .map(|(_, _, boundary)| &boundary.ns_binding)
@@ -1966,15 +2309,37 @@ fn compute_scope_imports_exports(
     let early_references = early_scope_references(metas, &profiles);
     let mut scope_needed_entry_bindings: HashSet<BindingId> = HashSet::default();
     let mut scope_entry_imports = vec![HashSet::default(); metas.len()];
+    let mut unlinked_entry_bindings = vec![HashSet::default(); metas.len()];
     for (mi, (meta, profile)) in metas.iter().zip(&profiles).enumerate() {
         let namespace_read_early = meta
             .namespaces
             .iter()
             .any(|namespace| early_references.contains(&namespace.namespace_binding));
+        // A destructuring target (`[state] = …`) is written without being a
+        // reference.
+        let written: HashSet<BindingId> = if meta.written_atoms.is_empty() {
+            HashSet::default()
+        } else {
+            meta.body_indices
+                .iter()
+                .chain(
+                    meta.owned_support_bindings
+                        .iter()
+                        .filter_map(|binding| maps.decl_index_by_binding.get(binding)),
+                )
+                .flat_map(|&index| {
+                    exact_write_bindings_for_item(
+                        &analysis_items[index],
+                        &metadata.top_level_bindings,
+                    )
+                })
+                .collect()
+        };
         for binding in meta
             .referenced_bindings
             .iter()
             .chain(meta.exported_bindings.iter())
+            .chain(&written)
         {
             // Factory-owned state and support declarations are relocated
             // out of the entry later; they already have an owner filename.
@@ -2005,6 +2370,8 @@ fn compute_scope_imports_exports(
             if safe {
                 scope_needed_entry_bindings.insert(binding.clone());
                 scope_entry_imports[mi].insert(binding.clone());
+            } else {
+                unlinked_entry_bindings[mi].insert(binding.clone());
             }
         }
     }
@@ -2063,6 +2430,7 @@ fn compute_scope_imports_exports(
         entry_referenced,
         scope_needed_entry_bindings,
         scope_entry_imports,
+        unlinked_entry_bindings,
         effective_exports,
         binding_to_filename,
         scope_claimed_factory_bindings,
@@ -2666,6 +3034,12 @@ fn build_scope_entry(
                 .or_default()
                 .push(source_binding.clone());
         }
+    }
+
+    // The front module runs before every other one, even when the entry reads
+    // none of its bindings.
+    if let Some(front) = front_module_index(metadata, metas) {
+        entry_imports.entry(front).or_default();
     }
 
     let mut remaining: Vec<ModuleItem> = Vec::new();
