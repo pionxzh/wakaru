@@ -123,7 +123,6 @@ impl VisitMut for SmartInline {
         process_module_stmt_runs(
             &mut module.body,
             self.level,
-            self.builtin_aliases(),
             self.unresolved_mark,
             &self.use_state_bindings,
             &self.exported_bindings,
@@ -421,7 +420,6 @@ fn count_module_ident_refs(body: &[ModuleItem]) -> HashMap<BindingKey, usize> {
 fn process_module_stmt_runs(
     body: &mut Vec<ModuleItem>,
     level: RewriteLevel,
-    builtin_aliases: Option<&PatchedBuiltinPaths>,
     unresolved_mark: Option<Mark>,
     use_state_bindings: &HashSet<BindingKey>,
     exported_bindings: &HashSet<BindingKey>,
@@ -443,7 +441,6 @@ fn process_module_stmt_runs(
                     &mut new_body,
                     &mut run,
                     level,
-                    builtin_aliases,
                     unresolved_mark,
                     use_state_bindings,
                     exported_bindings,
@@ -458,7 +455,6 @@ fn process_module_stmt_runs(
         &mut new_body,
         &mut run,
         level,
-        builtin_aliases,
         unresolved_mark,
         use_state_bindings,
         exported_bindings,
@@ -474,7 +470,6 @@ fn flush_stmt_run(
     new_body: &mut Vec<ModuleItem>,
     run: &mut Vec<Stmt>,
     level: RewriteLevel,
-    builtin_aliases: Option<&PatchedBuiltinPaths>,
     unresolved_mark: Option<Mark>,
     use_state_bindings: &HashSet<BindingKey>,
     exported_bindings: &HashSet<BindingKey>,
@@ -485,6 +480,10 @@ fn flush_stmt_run(
         return;
     }
 
+    // A run cannot see an alias use in another run or in a module declaration.
+    // `inline_module_builtin_aliases` has already inlined every alias whose
+    // uses all allow it, so the ones left here stay declared.
+    let builtin_aliases = None;
     new_body.extend(
         process_stmts_in_module_run(
             std::mem::take(run),
@@ -526,9 +525,10 @@ fn process_stmts(
 /// every identifier reference in the whole module, so the temp-var inliner can
 /// see uses outside the run. A function or block body has none: its lexical
 /// declarations cannot be referenced from outside it.
-/// `builtin_aliases` is `None` below `standard` and whenever the module
-/// contains `with` or a direct eval: the statement list's own scan cannot see
-/// an enclosing hazard. Otherwise it holds the builtin paths the module writes.
+/// `builtin_aliases` is `None` for a top-level run, below `standard`, and
+/// whenever the module contains `with` or a direct eval: the statement list's
+/// own scan cannot see an enclosing hazard. Otherwise it holds the builtin
+/// paths the module writes.
 #[allow(clippy::too_many_arguments)]
 fn process_stmts_in_module_run(
     stmts: Vec<Stmt>,

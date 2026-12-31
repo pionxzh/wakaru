@@ -1423,6 +1423,53 @@ throw new E("bad");
 }
 
 #[test]
+fn builtin_alias_with_a_blocked_use_in_another_statement_run_is_kept() {
+    // The `export` splits the module body into two statement runs. The run
+    // holding the declaration has only replaceable uses; the shorthand that
+    // pins the binding is in the other one.
+    let input = r#"
+const assign = Object.assign;
+function first(e) {
+    return assign({}, e);
+}
+export const mid = 1;
+function second(e) {
+    return [assign({}, e), { assign }];
+}
+export { first, second };
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn builtin_alias_used_in_several_statement_runs_is_inlined() {
+    let input = r#"
+const assign = Object.assign;
+function first(e) {
+    return assign({}, e);
+}
+export const mid = 1;
+function second(e) {
+    return assign({}, e);
+}
+export { first, second };
+"#;
+    let expected = r#"
+function first(e) {
+    return Object.assign({}, e);
+}
+export const mid = 1;
+function second(e) {
+    return Object.assign({}, e);
+}
+export { first, second };
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn standard_inlines_builtin_global_math_member_aliases() {
     let input = r#"
 const a = Math.ceil;
