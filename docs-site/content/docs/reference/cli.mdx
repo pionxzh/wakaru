@@ -52,8 +52,9 @@ safely is kept as one decompiled file, with a non-error
 `bundle_split_refused` warning that gives the reason. Input source maps (`--source-map`) are rejected
 with `--unpack`.
 
-Module filenames come from the paths in the bundle. Characters Windows does
-not allow in a filename, such as `"` and `*`, become `_` on every platform.
+Module filenames come from the paths and module ids in the bundle. Characters
+Windows does not allow in a filename, such as `:` and `*`, become `_` on every
+platform, so the id `node:fs` gives `module-node_fs.js`.
 
 Unpacked output follows Node's rules for ESM and CommonJS, except in a few
 known cases. A module that stays CommonJS is usually named `.js`, and an ESM
@@ -82,9 +83,7 @@ file's path below it for a directory input. A module from an empty factory
 has no ranges but still names its `input`. If a recovered module has the
 name of a file the CLI writes itself (`provenance.json`, a GTM `index.md`, or
 another module's `.map`), or a name below one, the run stops before writing
-anything. On Windows, so does an output name that keeps a `:` from a module
-id such as `node:fs`, which NTFS would hide in an alternate data stream
-instead of writing as a file.
+anything.
 
 See [Read an unpacked bundle](/guides/read-an-unpacked-bundle#check-the-original-bundle)
 for an example, or use [source maps](/guides/source-maps) to trace output positions.

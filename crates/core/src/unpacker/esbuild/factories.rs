@@ -622,7 +622,7 @@ fn try_extract_factory(
                         .map(|key| factory_key_filename(key, &body_stmts, &var_name))
                         .or_else(|| hinted_filename.clone());
                     let named_after_binding = named.is_none();
-                    let filename = named.unwrap_or_else(|| format!("{var_name}.js"));
+                    let filename = named.unwrap_or_else(|| binding_filename(&var_name));
                     return Some(Factory {
                         helper_sym,
                         binding,
@@ -645,7 +645,7 @@ fn try_extract_factory(
         Expr::Arrow(arrow) => {
             let body_stmts = arrow_body_stmts(arrow);
             let named_after_binding = hinted_filename.is_none();
-            let filename = hinted_filename.unwrap_or_else(|| format!("{var_name}.js"));
+            let filename = hinted_filename.unwrap_or_else(|| binding_filename(&var_name));
             Some(Factory {
                 helper_sym,
                 binding,
@@ -665,7 +665,7 @@ fn try_extract_factory(
         Expr::Fn(fn_expr) => {
             let body_stmts = fn_expr.function.body.as_ref()?.stmts.clone();
             let named_after_binding = hinted_filename.is_none();
-            let filename = hinted_filename.unwrap_or_else(|| format!("{var_name}.js"));
+            let filename = hinted_filename.unwrap_or_else(|| binding_filename(&var_name));
             Some(Factory {
                 helper_sym,
                 binding,
@@ -826,6 +826,12 @@ fn prop_key_str(key: &swc_core::ecma::ast::PropName) -> Option<String> {
     }
 }
 
+/// Filename for a module known only by the binding `name`. A minified binding
+/// can be a Windows device name (`con`, `aux`).
+pub(super) fn binding_filename(name: &str) -> String {
+    crate::unpacker::sanitize_relative_path(&format!("{name}.js"), "module.js")
+}
+
 /// Filename for a factory whose object-method key is `key`. The key is
 /// normally the module's path; an esbuild glob label is not (see
 /// [`glob_label_importer`]).
@@ -835,8 +841,8 @@ pub(super) fn factory_key_filename(key: String, body_stmts: &[Stmt], var_name: &
     };
     let name = glob_map_binding(body_stmts).unwrap_or(var_name);
     match sanitize_path(importer.to_string()).rsplit_once('/') {
-        Some((dir, _)) => format!("{dir}/{name}.js"),
-        None => format!("{name}.js"),
+        Some((dir, _)) => format!("{dir}/{}", binding_filename(name)),
+        None => binding_filename(name),
     }
 }
 

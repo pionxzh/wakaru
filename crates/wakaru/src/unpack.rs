@@ -667,14 +667,7 @@ fn ensure_module_filenames_are_safe(modules: &[ModuleOutput]) -> Result<()> {
 }
 
 fn unique_preserved_filename(filename: &str, seen: &mut HashSet<String>) -> String {
-    // Split as core splits every output name, so `\` separates on every platform.
-    let sanitized = wakaru_core::sanitize_relative_path(filename, "module.js");
-    // Clean the last segment again on its own: `dir/a:b.js` ends in a segment
-    // that reads as a drive once it stands first.
-    let basename = wakaru_core::sanitize_relative_path(
-        sanitized.rsplit('/').next().unwrap_or_default(),
-        "module.js",
-    );
+    let basename = wakaru_core::sanitize_file_name(filename, "module.js");
     let basename = basename.as_str();
     let mut candidate = basename.to_string();
     let mut suffix = 2;
@@ -1168,6 +1161,28 @@ function greeting(){return "hello"}"#;
         assert_eq!(output.modules[0].code, source);
         assert_eq!(output.modules[0].status, ModuleStatus::Preserved);
         assert_eq!(output.inputs[0].module_indices, vec![0]);
+    }
+
+    #[test]
+    fn a_plain_input_gets_a_name_every_platform_can_write() {
+        for (input, expected) in [
+            ("<stdin>", "_stdin_"),
+            ("src/node:fs.js", "node_fs.js"),
+            (r"src\plain.js", "plain.js"),
+        ] {
+            for unmatched in [UnmatchedInput::Preserve, UnmatchedInput::Process] {
+                let output = unpack(
+                    vec![Source::new(input, "console.log(1);")],
+                    UnpackOptions::default().with_unmatched(unmatched),
+                )
+                .expect("a plain input is one module");
+                assert_eq!(output.modules.len(), 1);
+                assert_eq!(
+                    output.modules[0].filename, expected,
+                    "{input}, {unmatched:?}"
+                );
+            }
+        }
     }
 
     // `a` at column 4 maps to the original name `count`.

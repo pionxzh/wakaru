@@ -1850,9 +1850,8 @@ console.log(require_b());
     fs::remove_dir_all(&dir).expect("remove temp dir");
 }
 
-#[cfg(windows)]
 #[test]
-fn unpack_refuses_a_colon_module_name_on_windows_before_writing() {
+fn unpack_writes_a_module_id_with_a_colon_on_every_platform() {
     let dir = temp_test_dir("colon-module-name");
     fs::create_dir_all(&dir).expect("create temp dir");
     let input = dir.join("bundle.js");
@@ -1889,12 +1888,13 @@ fn unpack_refuses_a_colon_module_name_on_windows_before_writing() {
     ])
     .expect("unpack cli should parse");
 
-    let err = run_default(cli).expect_err("a `:` name would become an NTFS stream");
+    run_default(cli).expect("the id's name should be writable");
+    let provider =
+        fs::read_to_string(out_dir.join("module-node_fs.js")).expect("read the provider");
     assert!(
-        err.to_string().contains("alternate data stream"),
-        "unexpected error: {err}"
+        provider.contains("\"fs\""),
+        "unexpected provider: {provider}"
     );
-    assert_eq!(fs::read_dir(&out_dir).expect("read output dir").count(), 0);
 
     fs::remove_dir_all(&dir).expect("remove temp dir");
 }

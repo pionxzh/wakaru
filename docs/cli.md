@@ -118,13 +118,6 @@ the run stops before writing anything rather than overwrite one with the
 other. Rerun without the option that writes the second file. Two modules
 where one would sit below the other's file name stop the run the same way.
 
-A module path from the bundle has its `:` replaced (see below), but a name
-built from a module id such as `node:fs` keeps it. On Windows, such a name
-stops the run before anything is written. NTFS would store the file as a
-hidden alternate data stream of a file named by the part before the colon,
-so the content would not show in a directory listing and could be lost when
-the output is copied or archived. Linux and macOS write the name as it is.
-
 Output filenames that differ only in case are one file on NTFS and on
 default macOS volumes, so every filename collision check, here and in
 `wakaru extract`, ignores case across Unicode: `É.js` and `é.js` collide, and
@@ -215,11 +208,14 @@ extension; every other or extensionless resource appends `.js` (for example,
 are removed from filesystem names, and modules that then collide receive
 stable numeric suffixes before consumer references are synthesized.
 
-A module path taken from the bundle is made writable on Windows, on every
-platform, so one input gives the same output tree everywhere: the characters
-`<>:"|?*` and ASCII control characters become `_`, a trailing dot or space
-becomes `_`, and a reserved device name (`con`, `nul`, `com1.js`) gets a
-leading `_`. Import specifiers between emitted modules use the same names.
+Every module filename is made writable on Windows, on every platform, so one
+input gives the same output tree everywhere: the characters `<>:"|?*` and
+ASCII control characters become `_`, a trailing dot or space becomes `_`, and
+a reserved device name (`con`, `nul`, `com1.js`) gets a leading `_`. This
+covers a path from the bundle, a name built from a module id (`node:fs` gives
+`module-node_fs.js`) or from a minified binding (`con` gives `_con.js`), and
+the name of an input that is not a bundle (`<stdin>` gives `_stdin_`).
+Import specifiers between emitted modules use the same names.
 
 In normal multi-input unpack, a heuristic scope-hoisted ESM input or structural
 esbuild ESM chunk keeps its original safe relative input path as its public

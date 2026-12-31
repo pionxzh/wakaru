@@ -23,7 +23,7 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::collections::{HashMap, HashSet};
-use crate::driver::filename_case_key;
+use crate::driver::{filename_case_key, sanitize_relative_path};
 use crate::module_path::{relative_import_specifier, resolve_relative_specifier};
 use crate::unpacker::webpack5::{
     extract_iife_body, extract_modules_from_container, extract_webpack5_startup_region,
@@ -239,7 +239,12 @@ fn split_factory(
 
         let child_filename = |filename: &str| {
             let stem = source.filename.strip_suffix(".js");
-            format!("{}/{filename}", stem.unwrap_or(&source.filename))
+            // The stem names a directory: `a..js` leaves `a.`, which Windows
+            // would strip to `a`.
+            sanitize_relative_path(
+                &format!("{}/{filename}", stem.unwrap_or(&source.filename)),
+                filename,
+            )
         };
         let entry_filename = modules
             .iter()

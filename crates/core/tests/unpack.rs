@@ -16,6 +16,7 @@ mod esbuild_unpack;
 mod filename_recovery;
 mod metro_unpack;
 mod multi_file_unpack;
+mod portable_filenames;
 mod rollup_unpack;
 mod systemjs_unpack;
 mod turbopack_unpack;

@@ -1066,12 +1066,7 @@ fn into_legacy_unpack_output(
 }
 
 fn filename_for_fallback_input(filename: &str) -> String {
-    let path = std::path::Path::new(filename);
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("module.js")
-        .to_string()
+    super::sanitize_file_name(filename, "module.js")
 }
 
 pub(super) fn detect_bundle(source: &str, filename: &str) -> Result<Option<DetectedBundle>> {

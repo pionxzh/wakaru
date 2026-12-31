@@ -30,6 +30,7 @@ use super::bindings::{
     ExternalImport, ItemBindingInfo,
 };
 use super::external_requires::{without_externals, ExternalRequires};
+use super::factories::binding_filename;
 use super::lazy_import::LazyModule;
 use super::scope_boundaries::{
     collect_scope_hoisted_boundaries, detect_export_helper, find_last_module_end,
@@ -747,7 +748,7 @@ fn partition_scope_modules<'b>(
         // rewritten to name it.
         let filename = match lazy_module {
             Some(lazy) => lazy.filename.clone(),
-            None => dedup_filename(&format!("{base_name}.js"), seen_lower),
+            None => dedup_filename(&binding_filename(&base_name), seen_lower),
         };
         let id = filename
             .strip_suffix(".js")

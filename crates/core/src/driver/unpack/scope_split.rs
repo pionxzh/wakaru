@@ -12,6 +12,7 @@ use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::VisitMutWith;
 
 use super::super::io::parse_js;
+use super::super::output::sanitize_relative_path;
 use super::source_index::InputOrigin;
 use super::{recover_late_esm_from_factory_iifes, LateEsmRecoveryOptions};
 use crate::rules::{apply_rules, PipelineMode, RewriteLevel, RulePipelineOptions};
@@ -239,36 +240,20 @@ fn references_commonjs_beyond_esmodule_marker(
 
 /// The output path for an original file a source map names: the path below
 /// any scheme and project prefix (`webpack://app/./src/a.ts` gives
-/// `src/a.js`), with `.` and `..` segments dropped and a script extension
-/// replaced by `.js`.
+/// `src/a.js`), cleaned like every other name from the bundle
+/// (`sanitize_relative_path`) and with a script extension replaced by `.js`.
 fn source_output_filename(source: &str) -> String {
     let path = source.split(['?', '#']).next().unwrap_or("");
     let path = path.split_once("://").map_or(path, |(_, rest)| rest);
     let path = path.split_once("/./").map_or(path, |(_, rest)| rest);
-    let segments: Vec<String> = path
-        .replace('\\', "/")
-        .split('/')
-        .filter(|segment| !matches!(*segment, "" | "." | ".."))
-        .map(|segment| {
-            segment
-                .chars()
-                .map(|ch| match ch {
-                    ':' | '*' | '"' | '<' | '>' | '|' => '_',
-                    ch if ch.is_control() => '_',
-                    ch => ch,
-                })
-                .collect()
-        })
-        .collect();
-    let Some((last, dirs)) = segments.split_last() else {
-        return "module.js".to_string();
-    };
+    let path = sanitize_relative_path(path, "module.js");
+    let (dir, last) = path.rsplit_once('/').unwrap_or(("", &path));
     let stem = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]
         .iter()
         .find_map(|extension| last.strip_suffix(extension))
         .filter(|stem| !stem.is_empty())
         .unwrap_or(last);
-    let mut filename = dirs.join("/");
+    let mut filename = dir.to_string();
     if !filename.is_empty() {
         filename.push('/');
     }
@@ -617,14 +602,11 @@ fn split_parent_path_parts(filename: &str) -> (String, String, String) {
         .rsplit_once('/')
         .map(|(parent, basename)| (parent.to_string(), basename))
         .unwrap_or_else(|| (String::new(), normalized.as_str()));
-    let stem = basename
-        .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        // `...js` would otherwise give the stem `..`, and children named below it would
-        // climb out of the parent's directory.
-        .filter(|stem| !matches!(*stem, "" | "." | ".."))
-        .unwrap_or("module")
-        .to_string();
+    // The stem names the children's directory. `...js` would otherwise give
+    // the stem `..`, and children named below it would climb out of the
+    // parent's directory; `a..js` gives `a.`, which Windows strips to `a`.
+    let stem = basename.rsplit_once('.').map_or("", |(stem, _)| stem);
+    let stem = sanitize_relative_path(stem, "module");
     (parent, stem, basename.to_string())
 }
 
@@ -925,7 +907,9 @@ mod tests {
             "src/styles.less.js"
         );
         assert_eq!(source_output_filename("webpack:///"), "module.js");
-        assert_eq!(source_output_filename("a:b/c*d.js"), "a_b/c_d.js");
+        assert_eq!(source_output_filename("src/a:b/c*d.js"), "src/a_b/c_d.js");
+        assert_eq!(source_output_filename("C:/proj/a.ts"), "proj/a.js");
+        assert_eq!(source_output_filename("src/aux.ts"), "src/_aux.js");
     }
 
     #[test]
@@ -971,10 +955,10 @@ mod tests {
             public_path_child_filename("assets/chunk.js", "chunk_x.js"),
             "assets/chunk/chunk_x.js"
         );
-        // Longer dot runs are ordinary directory names.
+        // A directory name keeps no trailing dot or space.
         assert_eq!(
             public_path_child_filename("....js", "chunk_x.js"),
-            ".../chunk_x.js"
+            ".._/chunk_x.js"
         );
     }
 

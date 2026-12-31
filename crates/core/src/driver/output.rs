@@ -14,7 +14,10 @@
 //! to `/`. Two policies sit on the one splitter:
 //!
 //! - [`sanitize_relative_path`] drops what cannot stay (`..`, a root, a drive)
-//!   and keeps the rest, for names a producer derives from bundle text;
+//!   and keeps the rest, for names a producer derives from bundle text. That
+//!   includes a name built around a module id (`module-node:fs.js`) or a
+//!   binding (`con.js`): the producer cleans the whole name, before its
+//!   deduplication, so import specifiers are written with the final name;
 //! - [`safe_relative_module_name`] rejects any of them, for the final check
 //!   before a name is returned or written.
 //!
@@ -109,6 +112,15 @@ pub fn sanitize_relative_path(raw: &str, fallback: &str) -> String {
     } else {
         parts.join("/")
     }
+}
+
+/// The last segment of `raw` as a file name, cleaned like
+/// [`sanitize_relative_path`].
+pub fn sanitize_file_name(raw: &str, fallback: &str) -> String {
+    let sanitized = sanitize_relative_path(raw, fallback);
+    // Clean the last segment again on its own: `dir/a:b.js` ends in a segment
+    // that reads as a drive once it stands first.
+    sanitize_relative_path(sanitized.rsplit('/').next().unwrap_or_default(), fallback)
 }
 
 /// The ordinary segments of `raw`, with dropped `..` segments and drives.

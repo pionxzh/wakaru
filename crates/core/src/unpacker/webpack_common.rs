@@ -168,7 +168,7 @@ pub(super) fn webpack_module_filename(module_id: &str) -> String {
     }
     let path_like = resource.contains(['/', '\\', '.']) || resource_end != module_id.len();
     if !path_like {
-        return format!("module-{resource}.js");
+        return super::sanitize_relative_path(&format!("module-{resource}.js"), "unknown.js");
     }
 
     let mut filename = super::sanitize_relative_path(resource, "unknown.js");
