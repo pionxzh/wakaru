@@ -34,7 +34,7 @@ use super::super::types::{
 use super::super::unpack_cycles::collect_import_cycle_warnings;
 use super::dead_module::{collect_import_report, eliminate_dead_helper_modules, ImportReport};
 use super::filename_recovery::{
-    build_rename_map, harvest_suggested_filename, rewrite_import_sources,
+    build_rename_map, harvest_suggested_filename, recovered_specifier, rewrite_import_sources,
 };
 use super::interop_report::import_forms;
 use super::link_check::{collect_link_report, collect_missing_imported_name_warnings, LinkReport};
@@ -1728,6 +1728,15 @@ pub(super) fn unpack_multi_module_with_plan(
             drop(rules_span);
 
             let mut diag_warnings = input_parse_warnings;
+            let final_filename = rename_ref
+                .get(&unpacked.module.filename)
+                .map(|s| s.as_str())
+                .unwrap_or(&unpacked.module.filename);
+            // Warnings name the specifiers the output has.
+            let written_specifier = |specifier: &str| {
+                recovered_specifier(&unpacked.module.filename, specifier, rename_ref)
+                    .unwrap_or_else(|| specifier.to_string())
+            };
             // Import sources are still provisional here, so they resolve
             // against the same fact keys the plan was built from.
             for (source, imported) in call_required_plan_ref.mispredicted_calls(
@@ -1735,8 +1744,9 @@ pub(super) fn unpack_multi_module_with_plan(
                 &unpacked.module.filename,
                 &module,
             ) {
+                let source = written_specifier(&source);
                 diag_warnings.push(UnpackWarning::new(
-                    &unpacked.module.filename,
+                    final_filename,
                     UnpackWarningKind::CrossModuleClassCall,
                     format!(
                         "`{imported}` from `{source}` is still invoked with .call/.apply, but it was expected to become super(); the provider may now be a class that cannot be called without `new`"
@@ -1751,48 +1761,15 @@ pub(super) fn unpack_multi_module_with_plan(
                 facts_ref,
                 Some(&unpacked.module.filename),
                 unresolved_mark,
-            );
-
-            diag_warnings.extend(collect_commonjs_export_residual_warnings(
-                &module,
-                unresolved_mark,
-                &unpacked.module.filename,
-            ));
-            diag_warnings.extend(collect_commonjs_require_residual_warnings(
-                &module,
-                unresolved_mark,
-                &unpacked.module.filename,
-            ));
-            diag_warnings.extend(collect_webpack_runtime_residual_warnings(
-                &module,
-                unresolved_mark,
-                &unpacked.module.filename,
-            ));
-            diag_warnings.extend(collect_commonjs_require_of_esm_warnings(
-                kept_requires_of_esm,
-                &module,
-                unresolved_mark,
-                &unpacked.module.filename,
-            ));
-            diag_warnings.extend(collect_commonjs_exports_escape_warnings(
-                facts_ref,
-                plan_ref,
-                &unpacked.module.filename,
-            ));
-            if options.diagnostics {
-                if let Some(own) = facts_ref.get(&unpacked.module.filename) {
-                    diag_warnings.extend(collect_es_source_kept_commonjs_warnings(
-                        &module,
-                        unresolved_mark,
-                        &own.es_source_evidence,
-                        &unpacked.module.filename,
-                    ));
-                }
-            }
+            )
+            .into_iter()
+            .map(|(source, reason)| (written_specifier(&source).into(), reason))
+            .collect();
 
             // Final, isolated remap: rewrite import-source strings that point
             // at modules renamed via recovered filenames. Runs after every
-            // fact-driven pass so the fact map stays keyed by provisional names.
+            // fact-driven pass so the fact map stays keyed by provisional names,
+            // and before the warnings below read the module's specifiers.
             if !rename_ref.is_empty() {
                 rewrite_import_sources(
                     &mut module,
@@ -1801,6 +1778,45 @@ pub(super) fn unpack_multi_module_with_plan(
                     unresolved_mark,
                 );
             }
+
+            diag_warnings.extend(collect_commonjs_export_residual_warnings(
+                &module,
+                unresolved_mark,
+                final_filename,
+            ));
+            diag_warnings.extend(collect_commonjs_require_residual_warnings(
+                &module,
+                unresolved_mark,
+                final_filename,
+            ));
+            diag_warnings.extend(collect_webpack_runtime_residual_warnings(
+                &module,
+                unresolved_mark,
+                final_filename,
+            ));
+            diag_warnings.extend(collect_commonjs_require_of_esm_warnings(
+                kept_requires_of_esm,
+                &module,
+                unresolved_mark,
+                final_filename,
+            ));
+            diag_warnings.extend(collect_commonjs_exports_escape_warnings(
+                facts_ref,
+                plan_ref,
+                &unpacked.module.filename,
+                written_specifier,
+            ));
+            if options.diagnostics {
+                if let Some(own) = facts_ref.get(&unpacked.module.filename) {
+                    diag_warnings.extend(collect_es_source_kept_commonjs_warnings(
+                        &module,
+                        unresolved_mark,
+                        &own.es_source_evidence,
+                        final_filename,
+                    ));
+                }
+            }
+
             // The weakest naming evidence goes last, after every other rename
             // (the late recovery's `SmartRename`, source-map names) and after
             // the remap, so an import is named after its final source.
@@ -1812,10 +1828,6 @@ pub(super) fn unpack_multi_module_with_plan(
             // wrapper goes only when its string equals the final name.
             module.visit_mut_with(&mut UnEsbuildKeepNames::new(unresolved_mark));
 
-            let final_filename = rename_ref
-                .get(&unpacked.module.filename)
-                .map(|s| s.as_str())
-                .unwrap_or(&unpacked.module.filename);
             if !matches!(options.level, RewriteLevel::Minimal) {
                 crate::rules::strip_redundant_sentry_source_file(&mut module, final_filename);
             }
@@ -1884,7 +1896,7 @@ pub(super) fn unpack_multi_module_with_plan(
             };
 
             if options.diagnostics {
-                diag_warnings.extend(collect_output_diagnostics(&code, &unpacked.module.filename));
+                diag_warnings.extend(collect_output_diagnostics(&code, final_filename));
             }
 
             Ok((code, srcmap_json, diag_warnings, report, link))
@@ -1997,12 +2009,13 @@ pub(super) fn unpack_multi_module_with_plan(
             })
         };
 
+        // Importers already name the recovered file, whatever the result.
+        let out_filename = rename_ref
+            .get(&unpacked.module.filename)
+            .cloned()
+            .unwrap_or(unpacked.module.filename);
         match result {
             Ok((code, srcmap_json, mut diag_warnings, report, link)) => {
-                let out_filename = rename_ref
-                    .get(&unpacked.module.filename)
-                    .cloned()
-                    .unwrap_or(unpacked.module.filename);
                 if let Some(note) = unpacked.detector_note {
                     diag_warnings.push(detector_note_warning(&out_filename, note));
                 }
@@ -2016,10 +2029,10 @@ pub(super) fn unpack_multi_module_with_plan(
                 )
             }
             Err(e) => (
-                unpacked.module.filename.clone(),
+                out_filename.clone(),
                 unpacked.module.code,
                 vec![UnpackWarning::new(
-                    unpacked.module.filename,
+                    out_filename,
                     UnpackWarningKind::DecompileFailed,
                     format!("decompile failed, preserving raw code: {e}"),
                 )],
@@ -2082,6 +2095,13 @@ pub(super) fn unpack_multi_module_with_plan(
                 .map(|report| (filename.as_str(), report))
         })
         .collect();
+    // Phase 1 and the parse warnings ran before the rename table existed. No
+    // module is renamed onto another's provisional name, so each name maps once.
+    for warning in &mut warnings {
+        if let Some(recovered) = rename_ref.get(&warning.filename) {
+            warning.filename.clone_from(recovered);
+        }
+    }
     warnings.extend(collect_missing_imported_name_warnings(&link_reports));
     if options.diagnostics && report_import_cycle_warnings {
         warnings.extend(collect_import_cycle_warnings(&modules));

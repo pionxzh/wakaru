@@ -149,10 +149,14 @@ pub(super) fn collect_commonjs_require_of_esm_warnings(
 /// when the provider became an ES module read through its namespace. The
 /// namespace takes no write, so a write there throws when it runs; a write
 /// the plan can see keeps the provider CommonJS instead.
+///
+/// `facts` and `plan` hold specifiers between provisional filenames;
+/// `written_specifier` gives the one the output has.
 pub(super) fn collect_commonjs_exports_escape_warnings(
     facts: &crate::facts::ModuleFactsMap,
     plan: &crate::interface_plan::InterfacePlan,
     filename: &str,
+    written_specifier: impl Fn(&str) -> String,
 ) -> Vec<UnpackWarning> {
     use crate::provider_interface::{ProviderInterface, RequiredValueImport};
 
@@ -192,7 +196,7 @@ pub(super) fn collect_commonjs_exports_escape_warnings(
         }
         reported.push(edge.source.as_ref());
         let callee = match other_callee {
-            Some(other) => format!("a function from \"{}\"", other.source),
+            Some(other) => format!("a function from \"{}\"", written_specifier(&other.source)),
             None => "a function wakaru cannot follow".to_string(),
         };
         warnings.push(UnpackWarning::new(
@@ -200,7 +204,7 @@ pub(super) fn collect_commonjs_exports_escape_warnings(
             UnpackWarningKind::CommonJsExportsEscape,
             format!(
                 "passes the CommonJS exports of \"{}\" to {callee}, but that module is now an ES module whose namespace cannot be written; a write there throws when it runs",
-                edge.source
+                written_specifier(&edge.source)
             ),
         ));
     }

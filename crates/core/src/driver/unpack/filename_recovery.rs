@@ -175,6 +175,21 @@ pub(super) fn build_rename_map(
     map
 }
 
+/// The specifier `from_filename` (a provisional name) writes for `specifier`
+/// once `rename_map` applies, or `None` when its target keeps its name.
+pub(super) fn recovered_specifier(
+    from_filename: &str,
+    specifier: &str,
+    rename_map: &HashMap<String, String>,
+) -> Option<String> {
+    let target = resolve_relative_specifier(from_filename, specifier)?;
+    let recovered = rename_map.get(&target)?;
+    let from_final = rename_map
+        .get(from_filename)
+        .map_or(from_filename, String::as_str);
+    Some(relative_import_specifier(from_final, recovered))
+}
+
 /// Rewrite import/export-from/dynamic-import source strings in `module` so that
 /// references to renamed modules point at their recovered filenames. `module`
 /// belongs to `from_filename` (its provisional name); references are resolved
@@ -235,16 +250,16 @@ impl ImportSourceRewriter<'_> {
         let Some(spec) = src.value.as_str() else {
             return;
         };
-        let from_final = self
-            .rename_map
-            .get(self.from_filename)
-            .map(String::as_str)
-            .unwrap_or(self.from_filename);
-        let internal_target = resolve_relative_specifier(self.from_filename, spec)
-            .and_then(|target| self.rename_map.get(&target));
-        let new_spec = if let Some(recovered) = internal_target {
-            relative_import_specifier(from_final, recovered)
+        let new_spec = if let Some(recovered) =
+            recovered_specifier(self.from_filename, spec, self.rename_map)
+        {
+            recovered
         } else {
+            let from_final = self
+                .rename_map
+                .get(self.from_filename)
+                .map(String::as_str)
+                .unwrap_or(self.from_filename);
             let Some(authored_from_filename) = self.authored_from_filename else {
                 return;
             };

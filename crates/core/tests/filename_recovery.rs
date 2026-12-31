@@ -6,7 +6,7 @@
 //! import-source strings to match.
 
 use wakaru_core::driver::test_support::{unpack_files, UnpackInput};
-use wakaru_core::{validate_output_modules, DecompileOptions, RewriteLevel};
+use wakaru_core::{validate_output_modules, DecompileOptions, RewriteLevel, UnpackWarningKind};
 
 /// A Browserify bundle containing a generated module whose JSX carries the
 /// Sentry source-file marker, plus an entry that requires it by its provisional
@@ -246,4 +246,113 @@ exports.Comp = function Comp() {
         consumer.contains("import * as myAwesomeComponent from \"./myAwesomeComponent.jsx\""),
         "{consumer}"
     );
+}
+
+#[test]
+fn warnings_name_the_recovered_files() {
+    // shape: hypothetical (a webpack 5 table where every module that gets a
+    // warning, and the provider those warnings name, has a recovered name).
+    fn mark(name: &str) -> String {
+        format!(
+            r#"h("div", {{ "data-sentry-component": "{name}", "data-sentry-source-file": "{name}.jsx" }})"#
+        )
+    }
+    let source = format!(
+        r#"(() => {{
+  var __webpack_modules__ = {{
+    1(module, exports, r) {{
+      r.r(exports); r.d(exports, {{ view: () => view }});
+      globalThis.flag = 1;
+      var store = r(2);
+      function view() {{ return [store.k, {card}]; }}
+    }},
+    2(module, exports) {{
+      "use strict";
+      Object.defineProperty(exports, "__esModule", {{ value: true }});
+      exports.k = function () {{ return {store}; }};
+    }},
+    3(module, exports, r) {{
+      var store = r(2);
+      exports.view = function () {{
+        return [(store && store.__esModule ? store.default : store).k, r(4), {reader}];
+      }};
+    }},
+    4(module, exports) {{ exports.x = 1; }},
+    5(module, exports, r) {{
+      "use strict";
+      var store = r(2);
+      globalThis.register(store);
+      exports.view = function () {{ return {writer}; }};
+    }},
+    6(module, exports, r) {{
+      exports.view = function () {{ return [r(999), {loader}]; }};
+    }}
+  }};
+  var cache = {{}};
+  function r(id) {{
+    var cached = cache[id];
+    if (cached !== undefined) return cached.exports;
+    var module = cache[id] = {{ exports: {{}} }};
+    __webpack_modules__[id](module, module.exports, r);
+    return module.exports;
+  }}
+  r.r = (e) => {{ Object.defineProperty(e, "__esModule", {{ value: true }}); }};
+  r.d = (e, d) => {{ for (var k in d) Object.defineProperty(e, k, {{ enumerable: true, get: d[k] }}); }};
+  r(1); r(3); r(5); r(6);
+}})();"#,
+        card = mark("Card"),
+        store = mark("Store"),
+        reader = mark("Reader"),
+        writer = mark("Writer"),
+        loader = mark("Loader"),
+    );
+
+    for emit_source_map in [false, true] {
+        let output = unpack_files(
+            vec![UnpackInput {
+                filename: "bundle.js".to_string(),
+                source: source.clone(),
+            }],
+            DecompileOptions {
+                diagnostics: true,
+                emit_source_map,
+                ..Default::default()
+            },
+        )
+        .expect("bundle should unpack");
+
+        for (filename, kind) in [
+            ("Card.jsx", UnpackWarningKind::EsSourceKeptCommonJs),
+            ("Reader.jsx", UnpackWarningKind::CommonJsRequireOfEsm),
+            ("Writer.jsx", UnpackWarningKind::CommonJsExportsEscape),
+            ("Loader.jsx", UnpackWarningKind::RuntimeResidual),
+        ] {
+            let warning = output
+                .warnings
+                .iter()
+                .find(|warning| warning.kind == kind)
+                .unwrap_or_else(|| panic!("missing {kind:?}: {:#?}", output.warnings));
+            assert_eq!(warning.filename, filename, "{warning:?}");
+            if kind != UnpackWarningKind::RuntimeResidual {
+                assert!(warning.message.contains("\"./Store.jsx\""), "{warning:?}");
+            }
+        }
+        for warning in &output.warnings {
+            let (_, code) = output
+                .modules
+                .iter()
+                .find(|(name, _)| *name == warning.filename)
+                .unwrap_or_else(|| panic!("no such module: {warning:?}"));
+            for specifier in warning
+                .message
+                .split('"')
+                .filter(|part| part.starts_with("./"))
+            {
+                assert!(
+                    code.contains(&format!("\"{specifier}\"")),
+                    "{warning:?}\n{code}"
+                );
+            }
+        }
+    }
 }
