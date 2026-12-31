@@ -1,5 +1,72 @@
 # Changelog
 
+## [1.21.0](https://github.com/pionxzh/wakaru/compare/v1.20.0...v1.21.0) (2027-01-01)
+
+### Features
+
+* **conditionals:** keep a concise ternary in a split consequent ([d158d253](https://github.com/pionxzh/wakaru/commit/d158d253cc83534cab703368ab1cb4c6629e813e))
+* **conditionals:** keep simple return ternaries concise ([a9dbd6e1](https://github.com/pionxzh/wakaru/commit/a9dbd6e14e47e040cd7d724a96405d25a1e29d40))
+* **unpack:** split a webpack 5 library bundled inside a webpack factory ([965f3642](https://github.com/pionxzh/wakaru/commit/965f3642aae90c744994564226e3b2a1a64a8fc4))
+
+### Bug Fixes
+
+* **parameters:** keep index reads of a parameter that defaults to an array ([67421120](https://github.com/pionxzh/wakaru/commit/67421120d5f58bdaa4e5447d32ce7814c122fc88))
+* **webpack:** split a reused factory parameter whose first write is nested ([834170f0](https://github.com/pionxzh/wakaru/commit/834170f0d0325b40a7e056ff73a95dbe7b5c5360))
+* **smart-inline:** keep a builtin alias another statement run still uses ([f8647442](https://github.com/pionxzh/wakaru/commit/f86474428af76f30bb6f8d818b39be99f69701ee))
+* **unpack:** spell each output directory one way ([a666affb](https://github.com/pionxzh/wakaru/commit/a666affb222943f80f5d8dc35228f5b98dd10d4d))
+* **unpack:** name JSON modules of esbuild and Metro as JavaScript files ([b25f2d03](https://github.com/pionxzh/wakaru/commit/b25f2d03856ccc5a745ca7acc8a0ffcc388df2d8))
+* **validate:** read emitted modules below hidden names ([eb4f4079](https://github.com/pionxzh/wakaru/commit/eb4f40794fc693109778923283fb459a4fc4c8ed))
+* **metro:** keep factory directives ahead of the dependency map ([c8c14c2b](https://github.com/pionxzh/wakaru/commit/c8c14c2baefc9e5c9fe6146726ba41d3ad2633d0))
+* **unpack:** give each nested split module its own provenance ranges ([4f2d4e47](https://github.com/pionxzh/wakaru/commit/4f2d4e479f9138c2b2bca5b1ac4fb07814ec1fcb))
+* **validate:** count the scripts inside a GTM container as input ([9fe6a416](https://github.com/pionxzh/wakaru/commit/9fe6a416a53ddd2293cdf3c17d6ac946a1714df1))
+* **parameters:** fold index reads into an array pattern only for arrays ([9dac4c19](https://github.com/pionxzh/wakaru/commit/9dac4c19a784a4ec1fb5e9082fad81e49eddd24f))
+* **classes:** keep constructors that run without `new` functions ([4702fe7d](https://github.com/pionxzh/wakaru/commit/4702fe7d8f3ea466a744fe4bd22c1b9a11b56e42))
+* **rules:** keep the names a direct eval may read ([437551a7](https://github.com/pionxzh/wakaru/commit/437551a7e39e02326ce9c72c465dd0181541521d))
+* **unpack:** name the recovered file in warnings ([650da5d9](https://github.com/pionxzh/wakaru/commit/650da5d9c60c5dd995c0334df33e38e789108489))
+* **webpack:** keep the host require of an external's factory ([62a51d22](https://github.com/pionxzh/wakaru/commit/62a51d22b4875f9f52476ef6421961b7882ead63))
+* **unpack:** write every module filename the same way on all platforms ([46ffe8df](https://github.com/pionxzh/wakaru/commit/46ffe8df4148947fa3efcd438aa26097a7d64e76))
+* **amd:** keep edges apart when two ids give one filename ([ee30ead3](https://github.com/pionxzh/wakaru/commit/ee30ead3fe052d36b18e518b521f05d64b11ba9b))
+* **esbuild:** link a split module to the entry past a function that calls itself ([53689b9e](https://github.com/pionxzh/wakaru/commit/53689b9e0822db7b6beb4353fe16d224b6025832))
+* **vue:** recover components that a minifier inlined where they are used ([3e549c1b](https://github.com/pionxzh/wakaru/commit/3e549c1beeb569fffba00b71783ccd244dddf804))
+* **vue:** recover v-show when unpacking split it off the runtime chunk ([b6c3a61c](https://github.com/pionxzh/wakaru/commit/b6c3a61c27de67df19f71a7e3a92a700e8861de5))
+* **vue:** recover components that Vue 3.0 and 3.1 create like elements ([0f7e1b31](https://github.com/pionxzh/wakaru/commit/0f7e1b31a53105a16a3356fec6a7021518d9b0b7))
+* **vue:** recover v-show from the runtime chunk of older Vue versions ([65f93d6a](https://github.com/pionxzh/wakaru/commit/65f93d6a994ad04ede50bd536e067541b432b5fa))
+* **parse:** read plain template literals as string literals ([bffc8da8](https://github.com/pionxzh/wakaru/commit/bffc8da828bd46694d7b443073b554b59888e180))
+* **vue:** recover static content of components with scoped styles ([d38bd3e1](https://github.com/pionxzh/wakaru/commit/d38bd3e1821f2ce332a7e447327ba43d99382333))
+* **vue:** import Vue's functions in components bundled with the runtime ([0267e636](https://github.com/pionxzh/wakaru/commit/0267e63606b3791808fb0be45f2b87fbbda0e4d8))
+* **vue:** recover components bundled into the runtime's own file ([0f14e998](https://github.com/pionxzh/wakaru/commit/0f14e9981a973625b9bdaca908d5b5d7ddecbb23))
+* **vue:** stop naming components after a chunk's hash ([5205d306](https://github.com/pionxzh/wakaru/commit/5205d306baee9b010aed7b50bf26dc15b8cf1aa8))
+* **vue:** recover vnode calls that have a single argument ([8a20487e](https://github.com/pionxzh/wakaru/commit/8a20487ee5cb3823d0565778f70afc9e2419cd84))
+* **vue:** name Vue's own components from the runtime chunk ([a115bb23](https://github.com/pionxzh/wakaru/commit/a115bb230612ee98b8b8b6f4563f6aa0b99c13c3))
+* **vue:** recover static content lifted out of the render path ([c8c5e806](https://github.com/pionxzh/wakaru/commit/c8c5e80606e6e3294f04171b3321feb763c0ed59))
+* **un-esm:** recover the exports of packages built with Parcel ([cc990205](https://github.com/pionxzh/wakaru/commit/cc990205fd5b96445f885c1a19c270e6cf5bfff0))
+* **unpack:** let a provider read its own module.exports ([3349c400](https://github.com/pionxzh/wakaru/commit/3349c400180f6f604a4bbf19a5f6f13a5ab19497))
+* **unpack:** repair the imports the late ESM recovery makes ([0d0852c8](https://github.com/pionxzh/wakaru/commit/0d0852c89d12ba7bc2159caeb8adbbb2e077f08a))
+* **unpack:** import the namespace when its variable is reused later ([bbe97797](https://github.com/pionxzh/wakaru/commit/bbe97797079343b7452d0a4e834277c9616815ff))
+* **un-esm:** export a function inlined into webpack's ES5 getter ([fe27b67d](https://github.com/pionxzh/wakaru/commit/fe27b67daf5a18c70eae74784c82062345ea237d))
+* **unpack:** import an initializer that moved into another scope module ([d0406658](https://github.com/pionxzh/wakaru/commit/d040665801a737cdefb503ebcc97226a86423865))
+* **unpack:** keep a lazy module split when its state shares a statement ([1e098fa3](https://github.com/pionxzh/wakaru/commit/1e098fa35e13fe81003bee705ef58167fd79ef52))
+* **unpack:** give split modules their own external `require`s ([2931dd51](https://github.com/pionxzh/wakaru/commit/2931dd514dd9c43bdfb9e5c17274b1cf604e6527))
+* **un-esm:** recognize rolldown's `__copyProps` loop ([bd52b115](https://github.com/pionxzh/wakaru/commit/bd52b115621f7632cd0d275097e0965e9aadcc1e))
+* **unpack:** bind factory parameters when a UMD library is split ([4d698b56](https://github.com/pionxzh/wakaru/commit/4d698b56741e5d2b2ca207498b816263231cc603))
+* **un-esmodule-flag:** recognize a toStringTag marker with a template literal ([30e9ad83](https://github.com/pionxzh/wakaru/commit/30e9ad83ce52c2eedea0ad57165c777f22f9f0bb))
+* **import-dedup:** give uses of a merged import the kept binding's identity ([2ff3fa3a](https://github.com/pionxzh/wakaru/commit/2ff3fa3a3273f2597a09680b5295577f9b0a197e))
+* **un-esm:** keep the load of an empty destructured require ([270663bc](https://github.com/pionxzh/wakaru/commit/270663bc722ed17176013aa17c16f47a3953f6fe))
+* **unpack:** import the namespace of a provider that exports nothing ([4ff1e26a](https://github.com/pionxzh/wakaru/commit/4ff1e26a1aa986ba2510ab58372be39c7b6c8518))
+* **un-esm:** recover export * from webpack's guarded getters ([30c0998b](https://github.com/pionxzh/wakaru/commit/30c0998b67747b1f069611ec02610feabc507480))
+* **un-variable-merging:** split a for header that requires before UnEsm ([3475b55d](https://github.com/pionxzh/wakaru/commit/3475b55d317b3d3382fb193f47f2835f726fb42f))
+* **import-dedup:** keep side-effect imports when a duplicate is removed ([415427b4](https://github.com/pionxzh/wakaru/commit/415427b4ce67f90bf5921e97e8227e7c700c99f0))
+* **unpack:** drop webpack default getter calls nothing reads ([d10ac01f](https://github.com/pionxzh/wakaru/commit/d10ac01f554c05e1b5792d52dfd408badf1e39d6))
+* **unpack:** import the namespace of an unmarked provider whose __esModule is read ([65b3caa7](https://github.com/pionxzh/wakaru/commit/65b3caa746308410efd88cf6c3d4011322800447))
+* **unpack:** import the namespace of a named-only provider read by a computed key ([a628dcb3](https://github.com/pionxzh/wakaru/commit/a628dcb33b55645028de0835fb74405d2dc2ea17))
+* **unpack:** count a destructuring target as a write to the required value ([9b941c9c](https://github.com/pionxzh/wakaru/commit/9b941c9c31a4ee53433bf40979c45d9948160e29))
+* **un-jsx:** keep strings that JSX would read differently in braces ([d96439c2](https://github.com/pionxzh/wakaru/commit/d96439c21d2c224a0d27e003c6c303768e571413))
+
+### Performance
+
+* **vue:** prepare the top-level declarations of a module once, not per component ([dbbc9fea](https://github.com/pionxzh/wakaru/commit/dbbc9fea034a802bdd9b2cca64567210de8261fc))
+* **unpack:** adopt the rule range of a CommonJS module that requires helpers ([00c60dcf](https://github.com/pionxzh/wakaru/commit/00c60dcff8fa42aac7ace9c7061d1a7884bedbd1))
+
 ## [1.20.0](https://github.com/pionxzh/wakaru/compare/v1.19.0...v1.20.0) (2026-12-25)
 
 ### Features
