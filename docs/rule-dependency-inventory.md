@@ -577,8 +577,13 @@ rationale, or level gating appear.
   rest of the function can see a changed slot; a Babel or TypeScript rest
   copy loop that starts past those slots does not count. Reads through the
   legacy `f.arguments` property are not considered.
-  `Function.length` still drops to the first default's index; that arity
-  change is accepted. Pitfall: `stmts_reference_ident` matches by *emitted name*,
+  `Function.length` still drops to the first default's index
+  (`function_length_unobserved` in `docs/rewrite-assumptions.md`). Index reads
+  of a parameter (`var a = p[0], b = p[1];`) fold into an array pattern at
+  `standard` only when the parameter defaults to an array literal or
+  receives the pairs of `Object.entries(x)` (a callback of `forEach`, `map`,
+  `reduce`, …); any other parameter folds at `aggressive`, because the
+  pattern throws for a value that is not iterable. Pitfall: `stmts_reference_ident` matches by *emitted name*,
   ignoring SyntaxContext — intentional (prevents invalid parameter lists
   after rewriting) but can make folds bail when an alias was inlined to a
   short parameter name.

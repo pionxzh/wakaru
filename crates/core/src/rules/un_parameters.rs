@@ -6,11 +6,11 @@ use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrayPat, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignPat, AssignPatProp,
-    AssignTarget, BinExpr, BinaryOp, BindingIdent, Bool, Callee, CatchClause, Class, ClassDecl,
-    ComputedPropName, Constructor, Decl, Expr, FnDecl, Function, FunctionBody, Ident, IdentName,
-    IfStmt, KeyValuePatProp, Lit, MemberExpr, MemberProp, Module, ModuleItem, Number, ObjectPat,
-    ObjectPatProp, Param, Pat, Prop, PropName, PropOrSpread, Script, SimpleAssignTarget, Stmt,
-    UnaryExpr, UnaryOp, UpdateExpr, VarDecl, VarDeclKind, VarDeclOrExpr,
+    AssignTarget, BinExpr, BinaryOp, BindingIdent, Bool, CallExpr, Callee, CatchClause, Class,
+    ClassDecl, ComputedPropName, Constructor, Decl, Expr, FnDecl, Function, FunctionBody, Ident,
+    IdentName, IfStmt, KeyValuePatProp, Lit, MemberExpr, MemberProp, Module, ModuleItem, Number,
+    ObjectPat, ObjectPatProp, Param, Pat, Prop, PropName, PropOrSpread, Script, SimpleAssignTarget,
+    Stmt, UnaryExpr, UnaryOp, UpdateExpr, VarDecl, VarDeclKind, VarDeclOrExpr,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -24,6 +24,7 @@ use super::decl_utils::{
 use super::eval_utils::{js_source_mentions_binding, DirectEvalAnalyzer};
 use super::rename_utils::{rename_bindings, BindingRename};
 use super::RewriteLevel;
+use crate::utils::matchers::is_unresolved_ident;
 use crate::utils::paren::strip_parens;
 
 use crate::analysis::BindingId;
@@ -35,6 +36,9 @@ pub struct UnParameters {
     /// on the module or an enclosing function, or a class body. Strict
     /// functions never map `arguments` to their parameters.
     strict: bool,
+    /// Parameter positions of the function visited next that always receive
+    /// an array; see [`entries_callback_params`].
+    array_params: &'static [usize],
 }
 
 impl UnParameters {
@@ -43,6 +47,7 @@ impl UnParameters {
             unresolved_mark,
             level,
             strict: false,
+            array_params: &[],
         }
     }
 }
@@ -73,7 +78,19 @@ impl VisitMut for UnParameters {
         self.strict = outer;
     }
 
+    fn visit_mut_call_expr(&mut self, call: &mut CallExpr) {
+        let array_params = entries_callback_params(call, self.unresolved_mark);
+        call.callee.visit_mut_with(self);
+        for (index, arg) in call.args.iter_mut().enumerate() {
+            if index == 0 && matches!(strip_parens(&arg.expr), Expr::Fn(_)) {
+                self.array_params = array_params;
+            }
+            arg.visit_mut_with(self);
+        }
+    }
+
     fn visit_mut_function(&mut self, func: &mut Function) {
+        let array_params = std::mem::take(&mut self.array_params);
         let outer = self.strict;
         self.strict = outer
             || func
@@ -87,6 +104,7 @@ impl VisitMut for UnParameters {
             process_function_params(
                 &mut func.params,
                 body,
+                array_params,
                 self.level,
                 self.unresolved_mark,
                 strict,
@@ -130,6 +148,7 @@ fn has_use_strict_prologue<'a>(items: impl Iterator<Item = Option<&'a Stmt>>) ->
 fn process_function_params(
     params: &mut Vec<Param>,
     body: &mut FunctionBody,
+    array_params: &[usize],
     level: RewriteLevel,
     unresolved_mark: Mark,
     strict: bool,
@@ -138,7 +157,7 @@ fn process_function_params(
         return;
     }
     if !contains_use_strict_string_statement(body) {
-        process_function_params_inner(params, body, level, unresolved_mark, strict);
+        process_function_params_inner(params, body, array_params, level, unresolved_mark, strict);
         return;
     }
 
@@ -147,6 +166,7 @@ fn process_function_params(
     process_function_params_inner(
         &mut candidate_params,
         &mut candidate_body,
+        array_params,
         level,
         unresolved_mark,
         strict,
@@ -162,6 +182,7 @@ fn process_function_params(
 fn process_function_params_inner(
     params: &mut Vec<Param>,
     body: &mut FunctionBody,
+    array_params: &[usize],
     level: RewriteLevel,
     unresolved_mark: Mark,
     strict: bool,
@@ -180,11 +201,11 @@ fn process_function_params_inner(
             recover_arguments_params(params, body, level, unresolved_mark, strict, &body_bindings);
             materialize_inline_temp_defaults(body, unresolved_mark);
             fold_object_property_param_aliases(params, body, unresolved_mark);
-            fold_array_index_param_aliases(params, body, unresolved_mark);
+            fold_array_index_param_aliases(params, body, array_params, level, unresolved_mark);
             fold_destructured_param_aliases(params, body, unresolved_mark);
             if promote_destructured_binding_defaults(params, body, unresolved_mark) {
                 fold_object_property_param_aliases(params, body, unresolved_mark);
-                fold_array_index_param_aliases(params, body, unresolved_mark);
+                fold_array_index_param_aliases(params, body, array_params, level, unresolved_mark);
             }
         }
         if body.stmts.len() >= len {
@@ -265,8 +286,8 @@ fn process_arrow_params_inner(
 // parameter they do not mention, or, for outer bindings, globals, and property
 // reads, skipped statements that are inert declarations and cannot write
 // anything.
-// `Function.length` still drops to the index of the first default; that arity
-// change is accepted at every level.
+// `Function.length` still drops to the index of the first default, which the
+// `function_length_unobserved` assumption accepts at every level.
 
 /// Guards are only looked for near the top of the body.
 const PATTERN_A_SCAN_LIMIT: usize = 15;
@@ -1503,6 +1524,10 @@ fn is_empty_object_literal(expr: &Expr) -> bool {
     matches!(strip_parens(expr), Expr::Object(obj) if obj.props.is_empty())
 }
 
+fn is_array_literal(expr: &Expr) -> bool {
+    matches!(strip_parens(expr), Expr::Array(_))
+}
+
 fn is_empty_array_literal(expr: &Expr) -> bool {
     matches!(strip_parens(expr), Expr::Array(array) if array.elems.is_empty())
 }
@@ -1852,9 +1877,69 @@ fn fold_object_property_param_aliases(
     }
 }
 
+/// The callback parameters of an array method over `Object.entries(x)`, which
+/// receive its `[key, value]` pairs: `Object.entries(x).forEach(fn)`, also
+/// after methods that keep the elements (`.filter(…).map(fn)`).
+fn entries_callback_params(call: &CallExpr, unresolved_mark: Mark) -> &'static [usize] {
+    let Some((receiver, method)) = method_call_parts(call) else {
+        return &[];
+    };
+    let params: &'static [usize] = match method {
+        "forEach" | "map" | "filter" | "some" | "every" | "find" | "findIndex" | "findLast"
+        | "findLastIndex" | "flatMap" => &[0],
+        "sort" => &[0, 1],
+        // Without an initial value the accumulator starts as a pair, but only
+        // the second parameter is always one.
+        "reduce" | "reduceRight" => &[1],
+        _ => return &[],
+    };
+    if yields_entries(receiver, unresolved_mark) {
+        params
+    } else {
+        &[]
+    }
+}
+
+fn yields_entries(expr: &Expr, unresolved_mark: Mark) -> bool {
+    let Expr::Call(call) = strip_parens(expr) else {
+        return false;
+    };
+    let Some((receiver, method)) = method_call_parts(call) else {
+        return false;
+    };
+    match method {
+        "entries" => matches!(strip_parens(receiver), Expr::Ident(object)
+            if is_unresolved_ident(object, "Object", unresolved_mark)),
+        "filter" | "sort" | "slice" | "reverse" => yields_entries(receiver, unresolved_mark),
+        _ => false,
+    }
+}
+
+/// `(receiver, name)` of `receiver.name(…)`.
+fn method_call_parts(call: &CallExpr) -> Option<(&Expr, &str)> {
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    let Expr::Member(member) = strip_parens(callee) else {
+        return None;
+    };
+    let MemberProp::Ident(name) = &member.prop else {
+        return None;
+    };
+    Some((&member.obj, name.sym.as_ref()))
+}
+
+/// `function f(p) { var a = p[0], b = p[1]; … }` → `function f([a, b]) { … }`.
+///
+/// An array pattern throws for a value that is not iterable (`f(5)`), where
+/// the index reads give `undefined`. Below `aggressive` the parameter must
+/// always receive an array (`array_params`) or default to one, which shows
+/// that callers pass one.
 fn fold_array_index_param_aliases(
     params: &mut [Param],
     body: &mut FunctionBody,
+    array_params: &[usize],
+    level: RewriteLevel,
     unresolved_mark: Mark,
 ) {
     loop {
@@ -1863,6 +1948,14 @@ fn fold_array_index_param_aliases(
         else {
             break;
         };
+        let defaults_to_array = default_val.as_deref().is_some_and(is_array_literal)
+            || matches!(&params[param_idx].pat, Pat::Assign(assign) if is_array_literal(&assign.right));
+        if level < RewriteLevel::Aggressive
+            && !defaults_to_array
+            && !array_params.contains(&param_idx)
+        {
+            break;
+        }
         if destructured_pat_references_uninitialized_param_binding(
             params,
             param_idx,

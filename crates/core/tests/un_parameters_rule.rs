@@ -3133,10 +3133,6 @@ function f(e, t) {
   let { status: n, headers: r } = t, i = arguments.length > 2 && void 0 !== arguments[2] ? arguments[2] : Date.now();
   return [e, n, r, i];
 }
-function* g(e, t) {
-  var { sdk: r } = t, n = e[0];
-  yield [r, n];
-}
 "#;
     let expected = r#"
 function f(e, { status, headers }, i = Date.now()) {
@@ -3147,6 +3143,17 @@ function f(e, { status, headers }, i = Date.now()) {
         i
     ];
 }
+"#;
+    assert_eq_normalized(&common::render(input), expected);
+
+    // The index alias folds without an array default only at `aggressive`.
+    let input = r#"
+function* g(e, t) {
+  var { sdk: r } = t, n = e[0];
+  yield [r, n];
+}
+"#;
+    let expected = r#"
 function* g([n], { sdk }) {
     yield [
         sdk,
@@ -3154,7 +3161,10 @@ function* g([n], { sdk }) {
     ];
 }
 "#;
-    assert_eq_normalized(&common::render(input), expected);
+    assert_eq_normalized(
+        &common::render_with_level(input, RewriteLevel::Aggressive),
+        expected,
+    );
 }
 
 // A minifier merges `void 0 === b && (b = 0); if (test) return x; return y`
@@ -3188,4 +3198,49 @@ f.prototype.g = function(a, b, c = {}) {
 };
 "#;
     assert_eq_normalized(&common::render(input), expected);
+}
+
+#[test]
+fn array_index_reads_without_an_array_default_fold_only_at_aggressive() {
+    // An array pattern throws for `mix(5)`; the index reads do not.
+    let input = r#"
+function mix(pair) {
+  const first = pair[0];
+  const second = pair[1];
+  return use(first, second);
+}
+"#;
+    let expected = r#"
+function mix([first, second]) {
+  return use(first, second);
+}
+"#;
+    assert_eq_normalized(&apply(input), input);
+    assert_eq_normalized(&apply_with_level(input, RewriteLevel::Aggressive), expected);
+}
+
+#[test]
+fn array_index_reads_of_object_entries_pairs_fold_at_standard() {
+    let input = r#"
+Object.entries(o).forEach(function (e) { const k = e[0]; const v = e[1]; use(k, v); });
+Object.entries(o).filter(function (e) { const v = e[1]; return v; }).map(function (e) { const k = e[0]; return k; });
+Object.entries(o).reduce(function (acc, e) { const k = e[0]; const v = e[1]; acc[v] = k; return acc; }, {});
+"#;
+    let expected = r#"
+Object.entries(o).forEach(function ([k, v]) { use(k, v); });
+Object.entries(o).filter(function ([, v]) { return v; }).map(function ([k]) { return k; });
+Object.entries(o).reduce(function (acc, [k, v]) { acc[v] = k; return acc; }, {});
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn array_index_reads_of_other_callbacks_stay_at_standard() {
+    let input = r#"
+Object.entries(o).map(pick).forEach(function (e) { const k = e[0]; use(k); });
+Object.values(o).forEach(function (e) { const k = e[0]; use(k); });
+Object.entries(o).reduce(function (acc) { const k = acc[0]; return k; });
+function local(Object) { Object.entries(o).forEach(function (e) { const k = e[0]; use(k); }); }
+"#;
+    assert_eq_normalized(&apply(input), input);
 }
