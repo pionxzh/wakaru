@@ -54,7 +54,7 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::collections::{HashMap, HashSet};
 use crate::module_path::relative_import_specifier;
-use crate::unpacker::{sanitize_relative_path, BindingId};
+use crate::unpacker::{module_path_filename, BindingId};
 use crate::utils::paren::strip_parens;
 
 use super::factories::Factory;
@@ -507,7 +507,8 @@ impl Visit for MapCalls {
 /// Names for targets named after their bindings: each key with the call's
 /// leading static text replaced by that text's path below the output root,
 /// with `./` and `../` dropped (`../pages/` → `pages/`). None when a target
-/// has a name of its own or a new name is taken, unsafe, or repeated.
+/// has a name of its own, or a new name is taken, unsafe, repeated, or not a
+/// name for a JavaScript file (`locale/en.json`).
 fn names_from_keys(
     static_prefix: &str,
     targets: &[(&String, String)],
@@ -530,7 +531,7 @@ fn names_from_keys(
             }
             let name = format!("{below}{}", key.strip_prefix(static_prefix)?);
             let lower = crate::driver::filename_case_key(&name);
-            (sanitize_relative_path(&name, "") == name
+            (module_path_filename(&name, "") == name
                 && !seen_filenames.contains(&lower)
                 && taken.insert(lower))
             .then_some(name)

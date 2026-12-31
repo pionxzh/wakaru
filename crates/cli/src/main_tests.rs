@@ -1644,7 +1644,7 @@ fn provenance_inputs(inputs: &[&str], out_dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn provenance_refuses_a_module_named_provenance_json() {
+fn provenance_sits_beside_a_module_named_provenance_json() {
     let dir = temp_test_dir("provenance-name-collision");
     fs::create_dir_all(&dir).expect("create temp dir");
     let input = dir.join("bundle.js");
@@ -1679,15 +1679,13 @@ console.log(require_b());
     ])
     .expect("provenance unpack cli should parse");
 
-    let err = run_default(cli).expect_err("a module named provenance.json should be refused");
+    run_default(cli).expect("a JSON module does not take the name of the CLI's own file");
+    let module = fs::read_to_string(out_dir.join("Provenance.json.js")).expect("read module");
+    assert!(module.contains("value: 1"), "unexpected module:\n{module}");
+    let provenance = fs::read_to_string(out_dir.join("provenance.json")).expect("read provenance");
     assert!(
-        err.to_string().contains("--provenance also writes"),
-        "unexpected error: {err}"
-    );
-    assert_eq!(
-        fs::read_dir(&out_dir).expect("read output dir").count(),
-        0,
-        "nothing should be written before the refusal"
+        provenance.contains("Provenance.json.js"),
+        "unexpected provenance:\n{provenance}"
     );
 
     fs::remove_dir_all(&dir).expect("remove temp dir");
@@ -1804,7 +1802,7 @@ console.log(require_b());
 }
 
 #[test]
-fn emitted_source_map_refuses_a_module_with_the_same_name() {
+fn emitted_source_map_sits_beside_a_module_with_the_same_source_name() {
     let dir = temp_test_dir("source-map-name-collision");
     fs::create_dir_all(&dir).expect("create temp dir");
     let input = dir.join("bundle.js");
@@ -1839,13 +1837,11 @@ console.log(require_b());
     ])
     .expect("unpack cli should parse");
 
-    let err = run_default(cli).expect_err("a module may not take its sibling's map name");
-    assert!(
-        err.to_string()
-            .contains(r#"the .map file of "src/a.js" also writes"#),
-        "unexpected error: {err}"
-    );
-    assert_eq!(fs::read_dir(&out_dir).expect("read output dir").count(), 0);
+    run_default(cli).expect("a module does not take its sibling's map name");
+    let map = fs::read_to_string(out_dir.join("src/a.js.map")).expect("read map");
+    assert!(map.contains("\"mappings\""), "unexpected map:\n{map}");
+    let module = fs::read_to_string(out_dir.join("src/a.js.map.js")).expect("read module");
+    assert!(module.contains("value: 1"), "unexpected module:\n{module}");
 
     fs::remove_dir_all(&dir).expect("remove temp dir");
 }

@@ -13,8 +13,9 @@ use crate::module_path::relative_import_specifier;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
 use crate::unpacker::refusal::{self, because, SplitRefusalReason};
 use crate::unpacker::{
-    deconflict_runtime_binding_renames, directive_prologue_len, sanitize_relative_path,
-    span_byte_range, BundleFormat, DetectedBundle, PreparedModuleAst, UnpackResult, UnpackedModule,
+    deconflict_runtime_binding_renames, directive_prologue_len, module_path_filename,
+    sanitize_relative_path, span_byte_range, BundleFormat, DetectedBundle, PreparedModuleAst,
+    UnpackResult, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
@@ -50,7 +51,7 @@ impl MetroModuleId {
     fn module_filename(&self) -> String {
         match self {
             Self::Numeric(value) => format!("module-{value}.js"),
-            Self::String(value) => sanitize_relative_path(value, "unknown.js"),
+            Self::String(value) => module_path_filename(value, "unknown.js"),
         }
     }
 

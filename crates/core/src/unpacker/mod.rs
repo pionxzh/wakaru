@@ -1253,6 +1253,32 @@ impl UnpackResult {
 pub(crate) use crate::analysis::BindingId;
 
 pub(crate) use crate::driver::sanitize_relative_path;
+
+const JAVASCRIPT_LIKE_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts"];
+
+/// The output filename for a module whose source path, as the bundle spells
+/// it, is `path`: [`sanitize_relative_path`], then `.js` unless the path
+/// already ends in a JavaScript or TypeScript extension.
+///
+/// A bundler turns JSON, styles, and other assets into JavaScript modules, so
+/// a file named `package.json` would hold code that no tool reads as code. The
+/// source extension stays visible as provenance (`package.json.js`).
+pub(super) fn module_path_filename(path: &str, fallback: &str) -> String {
+    let mut filename = sanitize_relative_path(path, fallback);
+    if !has_javascript_like_extension(&filename) {
+        filename.push_str(".js");
+    }
+    filename
+}
+
+pub(super) fn has_javascript_like_extension(filename: &str) -> bool {
+    std::path::Path::new(filename)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            JAVASCRIPT_LIKE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+        })
+}
 pub(crate) use esbuild::imported_helpers::{
     with_imported_helpers, FactoryPositionImport, ImportedLazyHelpers, LazyHelperKind,
     LazyHelperLinkFacts,

@@ -29,8 +29,6 @@ use crate::rules::rename_utils::{
 };
 use crate::utils::paren::{strip_parens, strip_parens_mut};
 
-const JAVASCRIPT_LIKE_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactoryNormalizationError {
     /// A factory runtime parameter is written, but its runtime/local lifetime
@@ -151,7 +149,7 @@ pub(super) fn isolated_failure(error: FactoryNormalizationError) -> DetectedModu
 /// components, so they are removed here; [`unique_webpack_module_filenames`]
 /// then keeps multiple virtual modules for the same resource distinct.
 /// Non-JavaScript source extensions are retained as provenance and followed by
-/// `.js` (`style.less` -> `style.less.js`). Numeric ids keep webpack's
+/// `.js` (see [`module_path_filename`](super::module_path_filename)). Numeric ids keep webpack's
 /// established `module-<id>.js` naming discipline.
 pub(super) fn webpack_module_filename(module_id: &str) -> String {
     if module_id.parse::<i64>().is_ok() {
@@ -171,17 +169,7 @@ pub(super) fn webpack_module_filename(module_id: &str) -> String {
         return super::sanitize_relative_path(&format!("module-{resource}.js"), "unknown.js");
     }
 
-    let mut filename = super::sanitize_relative_path(resource, "unknown.js");
-    let javascript_like = std::path::Path::new(&filename)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            JAVASCRIPT_LIKE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
-        });
-    if !javascript_like {
-        filename.push_str(".js");
-    }
-    filename
+    super::module_path_filename(resource, "unknown.js")
 }
 
 /// Allocate webpack module filenames in table order before synthesizing any

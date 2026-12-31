@@ -6075,6 +6075,26 @@ fn esbuild_glob_keys_that_do_not_name_output_files_keep_the_map() {
 }
 
 #[test]
+fn esbuild_minified_glob_keys_that_are_not_javascript_names_keep_the_map() {
+    // hypothetical: a match named `pages/home.json` would hold JavaScript, so
+    // the matches keep their binding names and the map stays.
+    let bundle = ESBUILD_GLOB_IMPORT_FROM_LAZY_MODULE_MINIFIED_BUNDLE
+        .replace("home.js\"", "home.json\"")
+        .replace("about.js\"", "about.json\"")
+        .replace("}.js`", "}.json`");
+    let pairs = expect_unpack(&bundle, "bundle.js");
+    let names: Vec<&str> = pairs.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(
+        names.iter().all(|name| !name.contains(".json")),
+        "{names:?}"
+    );
+    let code: String = pairs.iter().map(|(_, code)| code.as_str()).collect();
+    assert!(code.contains("Module not found in bundle"), "{code}");
+    assert!(code.contains("}.json`"), "{code}");
+    assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+#[test]
 fn esbuild_module_also_imported_statically_keeps_its_initializer() {
     // The bundle has too little evidence to split once nothing is inlined,
     // so it stays one module; either way the lazy loader stays.
@@ -8825,4 +8845,53 @@ var x=Object.defineProperty;var s=(r,e)=>()=>(r&&(e=r(r=0)),e);var m=(r,e)=>{for
         .collect();
     assert_eq!(imports, vec![r#"import { i, p } from "./a.js";"#]);
     assert_eq!(validate_output_modules(&pairs), vec![]);
+}
+
+/// producer esbuild@0.24.0 `--bundle --format=esm`: a JSON file that is only
+/// required is a CommonJS module, and one a lazy ES module imports is an
+/// `__esm` module.
+#[test]
+fn esbuild_json_modules_are_named_as_javascript_files() {
+    let source = r#"
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+var require_messages = __commonJS({
+  "src/messages.json"(exports, module) {
+    module.exports = { hello: "hi" };
+  }
+});
+var info_default;
+var init_info = __esm({
+  "src/info.json"() {
+    info_default = { version: "1.2.3" };
+  }
+});
+var label;
+var init_label = __esm({
+  "src/label.ts"() {
+    init_info();
+    label = info_default.version + "!";
+  }
+});
+init_label();
+console.log(label, require_messages().hello);
+"#;
+    for modules in [
+        expect_unpack(source, "bundle.js"),
+        expect_unpack_raw(source),
+    ] {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| name.as_str()).collect();
+        for expected in ["src/messages.json.js", "src/info.json.js", "src/label.ts"] {
+            assert!(names.contains(&expected), "missing {expected}: {names:?}");
+        }
+        assert!(
+            validate_output_modules(&modules).is_empty(),
+            "imports should follow the names: {modules:#?}"
+        );
+    }
 }

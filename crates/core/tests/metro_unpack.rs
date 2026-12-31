@@ -714,3 +714,25 @@ fn metro_decompiled_snapshots() {
         |name, code| insta::assert_snapshot!(name, code),
     );
 }
+
+#[test]
+fn names_json_modules_as_javascript_files() {
+    let source = r#"
+__d(function(g, r, i, a, m, e, d) { m.exports = { version: "1.2.3" }; }, "src/info.json", []);
+__d(function(g, r, i, a, m, e, d) { m.exports = r(d[0]).version; }, "src/label.js", ["src/info.json"]);
+__d(function(g, r, i, a, m, e, d) { console.log(r(d[0])); }, "src/index.js", ["src/label.js"]);
+__r("src/index.js");
+"#;
+    let output = unpack_raw(source, &DecompileOptions::default()).expect("raw unpack");
+    let label = output
+        .modules
+        .iter()
+        .find(|(name, _)| name == "src/label.js")
+        .map(|(_, code)| code.as_str())
+        .expect("label module");
+    assert!(label.contains("\"./info.json.js\""), "unexpected:\n{label}");
+    assert!(output
+        .modules
+        .iter()
+        .any(|(name, _)| name == "src/info.json.js"));
+}

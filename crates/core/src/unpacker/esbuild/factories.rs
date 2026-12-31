@@ -884,13 +884,13 @@ fn glob_map_binding(body_stmts: &[Stmt]) -> Option<&Atom> {
 }
 
 /// Convert a source-map style path (`../src/foo.js`, `webpack:///src/foo.js`) to a
-/// safe relative path suitable as a filename.
+/// safe relative filename.
 fn sanitize_path(raw: String) -> String {
     let s = raw
         .trim_start_matches("webpack://")
         .trim_start_matches("webpack:///")
         .trim_start_matches('/');
-    crate::unpacker::sanitize_relative_path(s, "module.js")
+    crate::unpacker::module_path_filename(s, "module.js")
 }
 
 pub(super) fn filter_helper_factory_declarators(
