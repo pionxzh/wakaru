@@ -1907,6 +1907,17 @@ pub(super) fn has_use_strict_directive(stmts: &[Stmt]) -> bool {
         .any(is_use_strict)
 }
 
+/// How many directives `body` starts with. A directive counts only at the start
+/// of the body, so a declaration added to an extracted module goes after them.
+pub(super) fn directive_prologue_len(body: &[ModuleItem]) -> usize {
+    body.iter()
+        .take_while(|item| {
+            matches!(item, ModuleItem::Stmt(Stmt::Expr(statement))
+                if matches!(&*statement.expr, Expr::Lit(swc_core::ecma::ast::Lit::Str(_))))
+        })
+        .count()
+}
+
 /// Whether code at the top level of `body` (a module, or the statements of
 /// a function body an unpacker treats as one) is strict: `body` has an import
 /// or export declaration, or a `"use strict"` prologue. An ES module input

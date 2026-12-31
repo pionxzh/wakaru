@@ -13,8 +13,8 @@ use crate::module_path::relative_import_specifier;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
 use crate::unpacker::refusal::{self, because, SplitRefusalReason};
 use crate::unpacker::{
-    deconflict_runtime_binding_renames, sanitize_relative_path, span_byte_range, BundleFormat,
-    DetectedBundle, PreparedModuleAst, UnpackResult, UnpackedModule,
+    deconflict_runtime_binding_renames, directive_prologue_len, sanitize_relative_path,
+    span_byte_range, BundleFormat, DetectedBundle, PreparedModuleAst, UnpackResult, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
@@ -439,7 +439,7 @@ fn normalize_metro_module(
     };
     if let Some(init) = &descriptor.dependency_map_expr {
         module.body.insert(
-            0,
+            directive_prologue_len(&module.body),
             dependency_map_declaration(&descriptor.params[FACTORY_PARAM_COUNT - 1], init.clone()),
         );
     }
@@ -727,7 +727,9 @@ fn dependency_map_declaration(sym: &Atom, init: Box<Expr>) -> ModuleItem {
 }
 
 fn dependency_map_binding(module: &Module) -> Option<(Atom, SyntaxContext)> {
-    let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = module.body.first()? else {
+    let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) =
+        module.body.get(directive_prologue_len(&module.body))?
+    else {
         return None;
     };
     let Pat::Ident(binding) = &var.decls.first()?.name else {
@@ -744,7 +746,7 @@ fn remove_dependency_map_declaration(
     if binding.0 != *"__metroDependencyMap" || binding.1 != dependency_map_ctxt {
         return None;
     }
-    module.body.remove(0);
+    module.body.remove(directive_prologue_len(&module.body));
     Some(())
 }
 

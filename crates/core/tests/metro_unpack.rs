@@ -277,6 +277,40 @@ __r(1);
 }
 
 #[test]
+fn keeps_factory_directives_before_the_dependency_map() {
+    let source = r#"
+__d(function(g, r, i, a, m, e, d) {
+  "use strict";
+  var receiver = function() { return this; };
+  m.exports = { receiver: receiver, lazy: d[0], paths: d.paths };
+}, 1, { 0: 2, paths: { 2: "/lazy.bundle" } });
+__d(function(g, r, i, a, m, e, d) { "use strict"; m.exports = r(d[0]); }, 2, [3]);
+__d(function(g, r, i, a, m, e, d) { m.exports = "leaf"; }, 3, []);
+__r(1);
+"#;
+
+    let output = unpack_raw(source, &DecompileOptions::default()).expect("raw unpack");
+    let module = |filename: &str| {
+        output
+            .modules
+            .iter()
+            .find(|(name, _)| name == filename)
+            .map(|(_, code)| code.as_str())
+            .unwrap_or_else(|| panic!("{filename} should exist"))
+    };
+    let entry = module("entry.js");
+    assert!(
+        entry.starts_with("\"use strict\";") && entry.contains("var __metroDependencyMap ="),
+        "a directive counts only at the start of the body:\n{entry}"
+    );
+    let consumer = module("module-2.js");
+    assert!(
+        consumer.starts_with("\"use strict\";") && !consumer.contains("__metroDependencyMap"),
+        "an unused dependency map is dropped:\n{consumer}"
+    );
+}
+
+#[test]
 fn rejects_a_factory_with_unbound_dependency_map_uses() {
     let source = r#"
 __d(function(g, r, i, a, m, e, d) {

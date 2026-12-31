@@ -43,9 +43,9 @@ use crate::unpacker::refusal::{self, because, SplitRefusalReason};
 use crate::unpacker::webpack5::{prepare_translated_webpack_factories, TranslatedWebpackFactory};
 use crate::unpacker::webpack_common::{numeric_id_from_expr, unique_webpack_module_filenames};
 use crate::unpacker::{
-    source_fallback_for_stmts, spans_byte_ranges, BundleFormat, DetectedBundle,
-    DetectedModuleFailure, DetectedModuleNote, PreparedModuleAst, TurbopackContextUse,
-    UnpackResult, UnpackedModule,
+    directive_prologue_len, source_fallback_for_stmts, spans_byte_ranges, BundleFormat,
+    DetectedBundle, DetectedModuleFailure, DetectedModuleNote, PreparedModuleAst,
+    TurbopackContextUse, UnpackResult, UnpackedModule,
 };
 use crate::utils::paren::{strip_parens, strip_parens_mut};
 
@@ -1363,19 +1363,9 @@ fn translate_factory(
                     TurbopackContextUse::Member('f'),
                 ));
             }
-            let directives = module
-                .body
-                .iter()
-                .take_while(|item| {
-                    matches!(item, ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) if matches!(&**expr, Expr::Lit(Lit::Str(_))))
-                })
-                .count();
             module.body.insert(
-                directives,
-                ModuleItem::Stmt(module_context_helper(
-                    &context_helper,
-                    !entry.object_form,
-                )),
+                directive_prologue_len(&module.body),
+                ModuleItem::Stmt(module_context_helper(&context_helper, !entry.object_form)),
             );
         }
         // The residual must stay free in the emitted module.
