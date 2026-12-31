@@ -8,6 +8,7 @@ use swc_core::ecma::ast::{
 };
 use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 
+use super::eval_utils::DirectEvalAnalyzer;
 use super::rename_utils::{rename_bindings_in_module, BindingId, BindingRename, RenameShadowIndex};
 
 /// Deduplicates and merges ESM imports.
@@ -112,6 +113,7 @@ fn dedup_imports(module: &mut Module) {
         .flatten()
         .collect();
     let shadow_index = RenameShadowIndex::for_bindings(module, &candidate_bindings);
+    let mut direct_eval: Option<DirectEvalAnalyzer> = None;
 
     // (module request, ImportKey) → canonical local (sym, ctxt)
     let mut canonical: HashMap<(ImportRequestKey, ImportKey), (Atom, SyntaxContext)> =
@@ -143,6 +145,14 @@ fn dedup_imports(module: &mut Module) {
                     // local names are not interchangeable at every use site.
                     // Keep this alias when the canonical name would resolve
                     // to a nested local after printing.
+                    continue;
+                }
+                if entry.0 != local_id.0
+                    && direct_eval
+                        .get_or_insert_with(|| DirectEvalAnalyzer::of(module))
+                        .may_observe(&local_id.0)
+                {
+                    // A direct eval may read this alias by name.
                     continue;
                 }
                 // This specifier is a duplicate. Remove the occurrence even

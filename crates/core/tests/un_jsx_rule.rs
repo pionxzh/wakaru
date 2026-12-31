@@ -1124,3 +1124,30 @@ const Foo = (undefined) => <p key={undefined}>{undefined}</p>;
 
     assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), expected);
 }
+
+#[test]
+fn keeps_a_component_name_a_direct_eval_may_read() {
+    for input in [
+        r#"const e = function () {}; React.createElement(e, null); eval("e");"#,
+        r#"const e = function () {}; React.createElement(e, null); eval(code);"#,
+        r#"function view() { const e = function () {}; eval("e"); return React.createElement(e, null); }"#,
+        r#"const c = styled.div; c.displayName = "FancyCard"; use(c, eval("c"));"#,
+    ] {
+        assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), input);
+    }
+}
+
+#[test]
+fn component_rename_takes_no_name_a_direct_eval_mentions() {
+    let input = r#"
+const c = styled.div;
+c.displayName = "FancyCard";
+use(c, eval("typeof FancyCard"));
+"#;
+    let expected = r#"
+const FancyCard1 = styled.div;
+FancyCard1.displayName = "FancyCard";
+use(FancyCard1, eval("typeof FancyCard"));
+"#;
+    assert_eq_normalized(&render_with_level(input, RewriteLevel::Standard), expected);
+}

@@ -9579,7 +9579,7 @@ fn strict_mode_names_that_esm_allows_still_convert() {
         ),
         (
             "exports.read = function () { return eval(arguments[0]); };",
-            "export const read = function () { return eval(arguments[0]); };",
+            "var _read = function () { return eval(arguments[0]); }; export { _read as read };",
         ),
         (
             "var counter = { value: 1 }; exports.drop = function () { return delete counter.value; };",
@@ -9722,4 +9722,43 @@ exports.run = () => a.view(`x`);
     assert!(output.contains(r#"from "dep-view""#), "{output}");
     assert!(output.contains("export const run"), "{output}");
     assert!(!output.contains("__esModule"), "{output}");
+}
+
+/// An export declares no module binding under a name a direct eval may refer
+/// to, and a local of that name keeps it.
+#[test]
+fn named_export_adds_no_binding_a_direct_eval_may_read() {
+    for (source, expected) in [
+        (
+            r#"exports.a = 1; exports.b = eval("typeof a");"#,
+            r#"var _a = 1; export { _a as a }; export const b = eval("typeof a");"#,
+        ),
+        (
+            r#"var a = 2; exports.a = 1; exports.f = function () { return eval("a"); };"#,
+            r#"var a = 2; var _a = 1; export { _a as a }; export const f = function () { return eval("a"); };"#,
+        ),
+        (
+            r#"var a = 2; exports.a = 1; exports.f = function (code) { return eval(code); };"#,
+            r#"var a = 2; var _a = 1; export { _a as a }; var _f = function (code) { return eval(code); }; export { _f as f };"#,
+        ),
+        (
+            r#"var n = 0; exports.a = n; n = 1; exports.b = eval("typeof a");"#,
+            r#"var n = 0; var _a = n; export { _a as a }; n = 1; export const b = eval("typeof a");"#,
+        ),
+        // The prefixed local avoids the names the source mentions too.
+        (
+            r#"exports.a = 1; exports.b = eval("typeof a + typeof _a");"#,
+            r#"var _a_2 = 1; export { _a_2 as a }; export const b = eval("typeof a + typeof _a");"#,
+        ),
+        // A local exported by its own name adds no binding.
+        (
+            r#"function read(code) { return eval(code); } exports.read = read;"#,
+            r#"function read(code) { return eval(code); } export { read };"#,
+        ),
+    ] {
+        let output = common::render_rule(source, |mark| {
+            wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+        });
+        assert_eq_normalized(&output, expected);
+    }
 }

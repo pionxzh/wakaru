@@ -135,3 +135,9 @@ function negZero(n) { return n === 0 && 1 / n == -Infinity; }
 "#;
     assert_eq_normalized(&render_pipeline_until(input, "FlipComparisons"), expected);
 }
+
+#[test]
+fn keeps_division_when_a_direct_eval_may_rebind_infinity_by_an_escaped_name() {
+    let input = r#"function f() { eval("var \\u0049nfinity = 5"); return 1 / 0; }"#;
+    assert_eq_normalized(&render_pipeline_until(input, "UnInfinity"), input);
+}

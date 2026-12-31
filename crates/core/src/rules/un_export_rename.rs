@@ -12,6 +12,7 @@ use swc_core::ecma::visit::VisitMut;
 use crate::analysis::binding_uses::BindingUseIndex;
 use crate::js_names::is_reserved_binding_name;
 
+use super::eval_utils::DirectEvalAnalyzer;
 use super::rename_utils::{
     collect_free_reference_names, collect_jsx_tag_bindings, collect_module_names,
     collect_top_level_binding_infos, rename_bindings_in_module, starts_with_lowercase, BindingId,
@@ -61,11 +62,6 @@ struct ExportRenamePlan {
 
 impl VisitMut for UnExportRename {
     fn visit_mut_module(&mut self, module: &mut Module) {
-        // Known bug: no `with` / direct `eval` guard yet. A local renamed to
-        // its export name breaks a direct `eval` that reads the old name
-        // (`var e = f; export { e as helper }; eval("e()")`). See "Dynamic
-        // Scope Limits" in docs/rewrite-assumptions.md for the required guard.
-        //
         // Names a rename target must not take: every name the module declares,
         // plus every free (unresolved) name it references. A local renamed to
         // `Error` or `fetch` would become a module binding that captures the
@@ -73,8 +69,16 @@ impl VisitMut for UnExportRename {
         let mut module_names = collect_module_names(module);
         module_names.extend(collect_free_reference_names(module, self.unresolved_mark));
         let mut binding_infos = collect_top_level_binding_infos(module);
+        // A name a direct eval may refer to stays with its binding, and no
+        // other binding takes it (dynamic-scope policy in
+        // docs/rewrite-assumptions.md; an ES module holds no `with`).
+        let direct_eval = DirectEvalAnalyzer::of(module);
+        if direct_eval.unknown_direct_eval {
+            return;
+        }
+        module_names.extend(direct_eval.known_source_names());
         for info in binding_infos.values_mut() {
-            if self.kept.contains(&info.id) {
+            if self.kept.contains(&info.id) || direct_eval.may_observe(&info.id.0) {
                 info.exported = true;
             }
         }

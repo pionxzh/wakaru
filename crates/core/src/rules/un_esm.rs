@@ -790,6 +790,7 @@ impl UnEsm {
         let unresolved_reference_names =
             collect_unresolved_reference_names(module, self.unresolved_mark);
         let all_declared_names = collect_all_declared_names(module);
+        let direct_eval = DirectEvalAnalyzer::of(module);
         // The name inventory already proves whether any CommonJS runtime
         // binding exists. Pure ESM still needs import ordering and export
         // cleanup below, but cannot use any of these CommonJS proofs.
@@ -1216,6 +1217,12 @@ impl UnEsm {
         // Find export names that clash with existing locals.
         // Export names take priority (meaningful from original source), so
         // rename the conflicting locals before building export items.
+        //
+        // A name a direct eval may refer to stays with its local, and an
+        // export of that name declares no binding for the eval to find: it is
+        // exported from a prefixed local instead, like an export whose name
+        // the module reads as a global.
+        let mut unbindable_export_names = unresolved_reference_names.clone();
         let mut export_names: HashSet<Atom> = HashSet::default();
         for (idx, c) in classified.iter().enumerate() {
             if drop_set.contains(&idx) {
@@ -1232,6 +1239,10 @@ impl UnEsm {
                 ..
             } = c
             {
+                if direct_eval.may_observe(name) {
+                    unbindable_export_names.insert(name.clone());
+                    continue;
+                }
                 let is_ident = matches!(expr.as_ref(), Expr::Ident(_));
                 if !is_ident && local_names.contains(name) {
                     export_names.insert(name.clone());
@@ -1275,9 +1286,11 @@ impl UnEsm {
         // binding-id renames to both kept items and export expressions.
         let mut used_export_binding_names = all_declared_names.clone();
         used_export_binding_names.extend(unresolved_reference_names.iter().cloned());
+        used_export_binding_names.extend(direct_eval.known_source_names());
         if !export_names.is_empty() {
             let mut used_names = all_declared_names.clone();
             used_names.extend(export_names.iter().cloned());
+            used_names.extend(direct_eval.known_source_names());
             let mut renames = Vec::new();
 
             collect_conflicting_import_renames(
@@ -1369,7 +1382,7 @@ impl UnEsm {
                             kind,
                             snapshot_ident,
                             &mut used_export_binding_names,
-                            &unresolved_reference_names,
+                            &unbindable_export_names,
                             &all_declared_names,
                         ));
                     }
@@ -4129,7 +4142,7 @@ fn build_export_items(
     kind: CjsExportKind,
     snapshot_ident: bool,
     used_names: &mut HashSet<Atom>,
-    unresolved_reference_names: &HashSet<Atom>,
+    unbindable_names: &HashSet<Atom>,
     declared_names: &HashSet<Atom>,
 ) -> Vec<ModuleItem> {
     match kind {
@@ -4175,7 +4188,7 @@ fn build_export_items(
                         name,
                         id,
                         used_names,
-                        unresolved_reference_names,
+                        unbindable_names,
                         declared_names,
                     );
                 }
@@ -4212,8 +4225,7 @@ fn build_export_items(
                         },
                     ))]
                 }
-            } else if is_reserved_binding_name(&name) || unresolved_reference_names.contains(&name)
-            {
+            } else if is_reserved_binding_name(&name) || unbindable_names.contains(&name) {
                 let local = fresh_binding_ident(fresh_prefixed_name(&name, used_names), DUMMY_SP);
                 vec![
                     ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(VarDecl {
@@ -4276,11 +4288,11 @@ fn build_named_export_snapshot(
     name: Atom,
     value: Ident,
     used_names: &mut HashSet<Atom>,
-    unresolved_reference_names: &HashSet<Atom>,
+    unbindable_names: &HashSet<Atom>,
     declared_names: &HashSet<Atom>,
 ) -> Vec<ModuleItem> {
     if !is_reserved_binding_name(&name)
-        && !unresolved_reference_names.contains(&name)
+        && !unbindable_names.contains(&name)
         && !declared_names.contains(&name)
     {
         return vec![ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {

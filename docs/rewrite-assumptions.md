@@ -2132,9 +2132,13 @@ removes, or re-kinds a binding the input program declared (params, vars) can
 break code a direct `eval` evaluates. Binding-oriented rules guard through
 `rules/eval_utils.rs`: `DirectEvalAnalyzer` classifies direct eval calls and
 their sources, and `js_source_mentions_binding` limits the bail-out to bindings
-a known source string mentions (an unknown source blocks all).
-`VarDeclToLetConst`, `DeadDecls`, `UnIife`, and `ArrowFunction` follow this
-pattern; each rule documents what it checks.
+a known source string mentions (an unknown source, or a known one with a `\u`
+escape, blocks all). `VarDeclToLetConst`, `DeadDecls`, `UnIife`, and
+`ArrowFunction` follow this pattern; each rule documents what it checks.
+`UnExportRename`, `UnImportRename`, `ImportDedup`, and `UnJsx` keep the name of
+a binding the source may refer to and give no other binding a name it mentions.
+`UnEsm` exports such a name from a prefixed local
+(`var _a = 1; export { _a as a }`), so the module still becomes ESM.
 
 A rule that reads a free name as the global, renames or removes a binding, or
 introduces a new binding guards against both constructs at this granularity:

@@ -21,6 +21,7 @@ use crate::analysis::binding_uses::BindingUseIndex;
 use crate::js_names::to_valid_identifier_name;
 
 use super::decl_utils::{fresh_binding_ident, BindingId};
+use super::eval_utils::DirectEvalAnalyzer;
 use super::expr_utils::{as_string_lit, is_unresolved_undefined, string_lit_value};
 use super::rename_utils::{
     collect_exported_binding_ids_from_items, rename_bindings, starts_with_lowercase, BindingRename,
@@ -56,6 +57,9 @@ pub struct UnJsx {
     string_consts: Vec<HashMap<BindingId, Str>>,
     import_pragmas: HashMap<BindingId, &'static str>,
     converted_classic_pragma: bool,
+    /// The module's direct evals: a binding they may refer to keeps its name,
+    /// and no renamed or new binding takes a name they mention.
+    direct_eval: DirectEvalAnalyzer,
 }
 
 impl UnJsx {
@@ -74,6 +78,7 @@ impl UnJsx {
             string_consts: Vec::new(),
             import_pragmas: HashMap::default(),
             converted_classic_pragma: false,
+            direct_eval: DirectEvalAnalyzer::default(),
         }
     }
 
@@ -143,8 +148,12 @@ impl UnJsx {
     fn process_module_items(&mut self, items: &mut Vec<ModuleItem>) {
         self.converted_classic_pragma = false;
         self.import_pragmas = collect_import_pragmas(items);
-        let (renames, name_registry) =
-            collect_module_renames(items, self.unresolved_mark, &self.import_pragmas);
+        let (renames, name_registry) = collect_module_renames(
+            items,
+            self.unresolved_mark,
+            &self.import_pragmas,
+            &self.direct_eval,
+        );
         rename_bindings(items, &renames);
 
         self.used_names.push(name_registry);
@@ -175,6 +184,7 @@ impl UnJsx {
             stmts,
             self.unresolved_mark,
             &self.import_pragmas,
+            &self.direct_eval,
             list_is_function_scope,
         );
         rename_bindings(stmts, &renames);
@@ -632,6 +642,7 @@ impl VisitMut for UnJsx {
         if self.level < RewriteLevel::Standard || !Self::should_run(module) {
             return;
         }
+        self.direct_eval = DirectEvalAnalyzer::of(module);
         self.process_module_items(&mut module.body);
     }
 
@@ -1196,13 +1207,15 @@ fn collect_module_renames(
     items: &[ModuleItem],
     unresolved_mark: Mark,
     import_pragmas: &HashMap<BindingId, &'static str>,
+    direct_eval: &DirectEvalAnalyzer,
 ) -> (Vec<BindingRename>, HashSet<Atom>) {
     let display_candidates = collect_display_name_candidates_in_module_items(items);
     let has_lc = has_lowercase_jsx_component_calls(items, import_pragmas, unresolved_mark);
-    if display_candidates.is_empty() && !has_lc {
-        return (Vec::new(), collect_names_in_module_items(items));
-    }
     let mut name_registry = collect_names_in_module_items(items);
+    name_registry.extend(direct_eval.known_source_names());
+    if display_candidates.is_empty() && !has_lc {
+        return (Vec::new(), name_registry);
+    }
     let mut renames = display_name_renames(display_candidates, &mut name_registry);
     if has_lc {
         renames.extend(collect_lowercase_component_renames_from_module_items(
@@ -1213,7 +1226,9 @@ fn collect_module_renames(
         ));
     }
     let exported_bindings = collect_exported_binding_ids_from_items(items);
-    renames.retain(|rename| !exported_bindings.contains(&rename.old));
+    renames.retain(|rename| {
+        !exported_bindings.contains(&rename.old) && !direct_eval.may_observe(&rename.old.0)
+    });
     (renames, name_registry)
 }
 
@@ -1221,14 +1236,16 @@ fn collect_stmt_renames(
     stmts: &[Stmt],
     unresolved_mark: Mark,
     import_pragmas: &HashMap<BindingId, &'static str>,
+    direct_eval: &DirectEvalAnalyzer,
     list_is_function_scope: bool,
 ) -> (Vec<BindingRename>, HashSet<Atom>) {
     let display_candidates = collect_display_name_candidates_in_stmts(stmts);
     let has_lc = has_lowercase_jsx_component_calls_stmts(stmts, import_pragmas, unresolved_mark);
-    if display_candidates.is_empty() && !has_lc {
-        return (Vec::new(), collect_names_in_stmts(stmts));
-    }
     let mut name_registry = collect_names_in_stmts(stmts);
+    name_registry.extend(direct_eval.known_source_names());
+    if display_candidates.is_empty() && !has_lc {
+        return (Vec::new(), name_registry);
+    }
     let mut renames = display_name_renames(display_candidates, &mut name_registry);
     if has_lc {
         renames.extend(collect_lowercase_component_renames_from_stmts(
@@ -1242,7 +1259,9 @@ fn collect_stmt_renames(
     // parameter, or a `let` of the enclosing body when this list is a nested
     // block) would keep its old name at the declaration and every other use.
     let renamable = collect_renamable_binding_ids(stmts, list_is_function_scope);
-    renames.retain(|rename| renamable.contains(&rename.old));
+    renames.retain(|rename| {
+        renamable.contains(&rename.old) && !direct_eval.may_observe(&rename.old.0)
+    });
     (renames, name_registry)
 }
 

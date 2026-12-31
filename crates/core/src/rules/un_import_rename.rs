@@ -7,6 +7,7 @@ use swc_core::ecma::visit::VisitMut;
 
 use crate::js_names::is_reserved_binding_name;
 
+use super::eval_utils::DirectEvalAnalyzer;
 use super::rename_utils::{
     collect_jsx_tag_bindings, collect_module_names, collect_unresolved_reference_names,
     rename_bindings_in_module, starts_with_lowercase, BindingId, BindingRename, RenameShadowIndex,
@@ -83,6 +84,14 @@ impl VisitMut for UnImportRename {
                 candidate_bindings.insert(local_id.clone());
                 candidates.push((local_id, imported));
             }
+        }
+
+        // A name a direct eval may refer to stays with its import, and no
+        // other import takes it.
+        if !candidates.is_empty() {
+            let direct_eval = DirectEvalAnalyzer::of(module);
+            candidates.retain(|(local_id, _)| !direct_eval.may_observe(&local_id.0));
+            all_names.extend(direct_eval.known_source_names());
         }
 
         let shadow_index = RenameShadowIndex::for_bindings(module, &candidate_bindings);

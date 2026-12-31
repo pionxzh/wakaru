@@ -171,3 +171,9 @@ fn skips_module_with_non_variable_undefined_bindings() {
         assert!(!output.contains("= undefined"), "{source}\n{output}");
     }
 }
+
+#[test]
+fn keeps_void_when_a_direct_eval_may_rebind_undefined_by_an_escaped_name() {
+    let input = r#"function f() { eval("var \\u0075ndefined = 5"); return [void 0]; }"#;
+    assert_eq_normalized(&render_pipeline_until(input, "RemoveVoid"), input);
+}

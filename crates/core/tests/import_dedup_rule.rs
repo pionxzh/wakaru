@@ -187,3 +187,15 @@ function locales(e) {
 "#;
     assert_eq_normalized(&render_pipeline(input), expected);
 }
+
+#[test]
+fn keeps_a_duplicate_a_direct_eval_may_read() {
+    for source in [r#""bar""#, "code"] {
+        let input =
+            format!(r#"import {{ foo, foo as bar }} from "pkg"; use(foo, bar, eval({source}));"#);
+        assert_eq_normalized(&render_rule(&input, |_| ImportDedup), &input);
+    }
+    let input = r#"import { foo, foo as bar } from "pkg"; use(foo, bar, eval("foo"));"#;
+    let expected = r#"import { foo } from "pkg"; use(foo, foo, eval("foo"));"#;
+    assert_eq_normalized(&render_rule(input, |_| ImportDedup), expected);
+}

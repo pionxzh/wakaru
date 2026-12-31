@@ -466,3 +466,20 @@ export const view = <Widget prop={kb}/>;
     let output = apply(input);
     assert_eq_normalized(&output, expected);
 }
+
+#[test]
+fn keeps_a_name_a_direct_eval_may_read() {
+    for input in [
+        r#"import { total as a } from "./x"; export const read = () => eval("a") + a;"#,
+        r#"import { total as a } from "./x"; export const read = (code) => eval(code) + a;"#,
+    ] {
+        assert_eq_normalized(&apply(input), input);
+    }
+}
+
+#[test]
+fn takes_no_name_a_direct_eval_mentions() {
+    let input = r#"import { total as a, count as b } from "./x"; use(a, b, eval("typeof total"));"#;
+    let expected = r#"import { total as total_1, count } from "./x"; use(total_1, count, eval("typeof total"));"#;
+    assert_eq_normalized(&apply(input), expected);
+}

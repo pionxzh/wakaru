@@ -8,7 +8,7 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::analysis::binding_uses::BindingUseIndex;
 
-use super::eval_utils::{js_source_mentions_binding, DirectEvalAnalyzer};
+use super::eval_utils::DirectEvalAnalyzer;
 
 /// Promotes `const X = class { ... }` to `class X { ... }`.
 ///
@@ -25,7 +25,7 @@ impl VisitMut for ClassExpressionToDeclaration {
         }
 
         let uses = BindingUseIndex::collect(module);
-        let direct_eval = analyze_direct_eval(module);
+        let direct_eval = DirectEvalAnalyzer::of(module);
         module.visit_mut_children_with(&mut ClassExpressionToDeclarationVisitor {
             uses: &uses,
             direct_eval: &direct_eval,
@@ -154,7 +154,7 @@ fn try_promote_var_decl(
     let binding = (binding_ident.sym.clone(), binding_ident.ctxt);
     if uses.has_direct_write(&binding)
         || class_references_binding(&class_expr.class, &binding_ident.sym, binding_ident.ctxt)
-        || direct_eval_may_observe_binding(direct_eval, &binding_ident.sym)
+        || direct_eval.may_observe(&binding_ident.sym)
     {
         return None;
     }
@@ -169,23 +169,6 @@ fn try_promote_var_decl(
         declare: false,
         class: class_expr.class.clone(),
     })
-}
-
-fn analyze_direct_eval<T>(node: &T) -> DirectEvalAnalyzer
-where
-    T: VisitWith<DirectEvalAnalyzer> + ?Sized,
-{
-    let mut analyzer = DirectEvalAnalyzer::default();
-    node.visit_with(&mut analyzer);
-    analyzer
-}
-
-fn direct_eval_may_observe_binding(analyzer: &DirectEvalAnalyzer, binding: &Atom) -> bool {
-    analyzer.unknown_direct_eval
-        || analyzer
-            .known_direct_eval_sources
-            .iter()
-            .any(|source| js_source_mentions_binding(source, binding))
 }
 
 fn class_references_binding(class: &Class, sym: &Atom, ctxt: SyntaxContext) -> bool {

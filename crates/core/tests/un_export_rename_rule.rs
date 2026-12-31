@@ -931,3 +931,31 @@ fn shadowed_alias_write_does_not_block_export_recovery() {
     let expected = "export const Current = 1; function update(alias) { alias++; } use(update);";
     assert_eq_normalized(&apply(input), expected);
 }
+
+#[test]
+fn keeps_a_name_a_direct_eval_may_read() {
+    for input in [
+        r#"const a = 1; export { a as total }; export function read() { return eval("a"); }"#,
+        r#"const a = 1; export { a as total }; export function read(code) { return eval(code); }"#,
+        r#"const a = 1; export const total = a; export function read() { return eval("a"); }"#,
+        // The new name would capture what the source reads.
+        r#"const a = 1; export { a as total }; export function read() { return eval("typeof total"); }"#,
+        r#"const a = 1; export { a as total }; export function read() { return eval("\\u0061"); }"#,
+    ] {
+        assert_eq_normalized(&apply(input), input);
+    }
+}
+
+#[test]
+fn renames_past_a_direct_eval_of_other_names() {
+    let input = r#"
+const a = 1;
+export { a as total };
+export function read() { return eval("other"); }
+"#;
+    let expected = r#"
+export const total = 1;
+export function read() { return eval("other"); }
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}

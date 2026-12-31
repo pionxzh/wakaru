@@ -37,6 +37,38 @@ pub(crate) struct DirectEvalAnalyzer {
     pub(crate) unknown_indirect_eval: bool,
 }
 
+impl DirectEvalAnalyzer {
+    pub(crate) fn of<T>(node: &T) -> Self
+    where
+        T: VisitWith<Self> + ?Sized,
+    {
+        let mut analyzer = Self::default();
+        node.visit_with(&mut analyzer);
+        analyzer
+    }
+
+    /// Whether code a direct eval runs may refer to `name`: a known source
+    /// mentions it, or some source is unknown. A binding of that name must
+    /// keep it, and no new binding may take it.
+    pub(crate) fn may_observe(&self, name: &Atom) -> bool {
+        self.unknown_direct_eval
+            || self
+                .known_direct_eval_sources
+                .iter()
+                .any(|source| js_source_mentions_binding(source, name))
+    }
+
+    /// Every word a known direct eval source holds, for a rule to add to the
+    /// names a new binding must avoid.
+    pub(crate) fn known_source_names(&self) -> impl Iterator<Item = Atom> + '_ {
+        self.known_direct_eval_sources
+            .iter()
+            .flat_map(|source| source.split(|ch| !is_js_ident_part(ch)))
+            .filter(|word| !word.is_empty())
+            .map(Atom::from)
+    }
+}
+
 impl Visit for DirectEvalAnalyzer {
     fn visit_call_expr(&mut self, expr: &swc_core::ecma::ast::CallExpr) {
         if let Some(source) = direct_eval_call_source(expr) {
@@ -231,10 +263,16 @@ pub(crate) fn is_require_read_source(source: &str) -> bool {
     }
 }
 
+/// Whether `source` may refer to `name`. This compares text without parsing,
+/// so a word in a comment or string counts. An identifier can spell any
+/// character as a `\u` escape, so a source with one may refer to every name.
 pub(crate) fn js_source_mentions_binding(source: &str, name: &Atom) -> bool {
     let name = name.as_ref();
     if name.is_empty() {
         return false;
+    }
+    if source.contains("\\u") {
+        return true;
     }
 
     let mut offset = 0;
@@ -350,13 +388,7 @@ pub(crate) fn module_blocks_global_reference(module: &Module, name: &str) -> boo
     if module_has_with_stmt(module) {
         return true;
     }
-    let mut analyzer = DirectEvalAnalyzer::default();
-    module.visit_with(&mut analyzer);
-    analyzer.unknown_direct_eval
-        || analyzer
-            .known_direct_eval_sources
-            .iter()
-            .any(|source| js_source_mentions_binding(source, &Atom::from(name)))
+    DirectEvalAnalyzer::of(module).may_observe(&Atom::from(name))
 }
 
 /// The dynamic-scope skip for a rule that reads `undefined` as the global:
@@ -435,7 +467,24 @@ impl Visit for ReceiverSensitivityAnalyzer {
 
 #[cfg(test)]
 mod tests {
-    use super::is_require_read_source;
+    use super::{is_require_read_source, js_source_mentions_binding};
+    use swc_core::atoms::Atom;
+
+    #[test]
+    fn source_mentions_whole_names_and_any_name_when_escaped() {
+        let name = Atom::from("Infinity");
+        for source in [
+            "var Infinity = 5",
+            "Infinity",
+            "var \\u0049nfinity = 5",
+            "var \\u{49}nfinity = 5",
+        ] {
+            assert!(js_source_mentions_binding(source, &name), "{source}");
+        }
+        for source in ["", "var Infinity2 = 5", "$Infinity", "'\\n'"] {
+            assert!(!js_source_mentions_binding(source, &name), "{source}");
+        }
+    }
 
     #[test]
     fn require_read_sources() {
