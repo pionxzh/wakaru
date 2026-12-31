@@ -1431,3 +1431,35 @@ fn unparsable_input_disables_the_input_comparison() {
         vec![(OutputFindingKind::ParseError, "bad.js")]
     );
 }
+
+#[test]
+fn scripts_inside_a_gtm_container_are_input_evidence() {
+    let inputs = modules(&[(
+        "gtm.js",
+        r#"var data = {"resource": {"version": "1",
+  "macros": [
+    {"function": "__v", "vtp_name": "user"},
+    {"function": "__jsm", "vtp_javascript": ["template", "(function(){return pageKind})();"]}
+  ],
+  "tags": [
+    {"function": "__html", "tag_id": 7,
+      "vtp_html": ["template", "<script>trackVisit(", ["escape", ["macro", 0], 8, 16], ");</script>"]},
+    {"function": "__html", "tag_id": 8, "vtp_html": "<script>if (broken {</script>"}
+  ],
+  "predicates": [], "rules": []}};"#,
+    )]);
+    let outputs = modules(&[
+        ("gtm/tags/html-7-0.js", "trackVisit(__gtm_macro_0);\n"),
+        ("gtm/variables/macro-1.js", "(() => pageKind)();\n"),
+        ("entry.js", "leftover();\n"),
+    ]);
+
+    let findings = wakaru_core::validate_output_modules_with_inputs(&outputs, &inputs);
+    assert_eq!(
+        findings
+            .iter()
+            .map(|f| (f.kind, f.filename.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(OutputFindingKind::UnresolvedReference, "entry.js")]
+    );
+}

@@ -101,9 +101,11 @@ cargo run -p wakaru-cli -- debug validate out/ --input bundle.js  # + free ident
 Pass the original bundle with `--input` when triaging a real-world output: a
 free identifier that the input never uses freely was introduced by wakaru,
 while everything the input already left free (host probes, define constants,
-upstream dependency bugs) stays silent. Without `--input`, free identifiers
-are reported only when exactly one other emitted module declares the name at
-module scope, the shape a split leaves when it drops an import/export edge.
+upstream dependency bugs) stays silent. For a Google Tag Manager container, the
+names its embedded scripts leave free count too. Without `--input`, free
+identifiers are reported only when exactly one other emitted module declares
+the name at module scope, the shape a split leaves when it drops an
+import/export edge.
 
 Point it at **normal** unpack output only — `--raw` output promises only "no
 readability transforms" and carries no module-graph contract, so raw-only

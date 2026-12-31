@@ -117,7 +117,8 @@ pub fn validate_output_modules(modules: &[(String, String)]) -> Vec<OutputFindin
 /// probes, and dependency bugs that the input already contains stay silent,
 /// while a name the rewrite pipeline or the splitter left undeclared does
 /// not. An input that fails to parse is reported as a
-/// [`OutputFindingKind::ParseError`] on the input filename. With no inputs
+/// [`OutputFindingKind::ParseError`] on the input filename. The scripts inside
+/// a Google Tag Manager container count as input too. With no inputs
 /// this is [`validate_output_modules`].
 pub fn validate_output_modules_with_inputs(
     modules: &[(String, String)],
@@ -243,6 +244,7 @@ fn unresolved_reference_findings(
             Ok(names) => {
                 if let Some(free_names) = input_free_names.as_mut() {
                     free_names.extend(names);
+                    free_names.extend(gtm_script_free_names(source));
                 }
             }
             Err(error) => {
@@ -338,6 +340,20 @@ fn collect_input_free_names(
         .into_iter()
         .map(|(name, _)| name)
         .collect())
+}
+
+/// The free names of the scripts a Google Tag Manager container holds as
+/// strings, `__gtm_macro_<n>` references included. Each script is an output
+/// file of its own, so its names are input evidence like those of the
+/// container's code. A script that is only a fragment does not parse and adds
+/// none: its output does not parse either and is reported for that.
+fn gtm_script_free_names(source: &str) -> HashSet<Atom> {
+    crate::gtm::extract_from_source(source)
+        .into_iter()
+        .flat_map(|container| container.scripts)
+        .filter_map(|script| collect_input_free_names("gtm.js", &script.source).ok())
+        .flatten()
+        .collect()
 }
 
 /// Free names that emitted modules carry on purpose: CommonJS/AMD runtime
