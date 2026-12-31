@@ -1226,11 +1226,16 @@ fn normalize_extracted_webpack_module(
     );
 
     let post_rename_require_sym = Atom::from("require");
-    require_rewrite(
-        &post_rename_require_sym,
-        unresolved_mark,
-        &mut synthetic_module,
-    );
+    // Without a loader parameter, `require` is the host's. An external's
+    // factory (`module.exports = require("fs")`) calls it with a request that
+    // is also the external's own module id.
+    if param_syms.len() > 2 {
+        require_rewrite(
+            &post_rename_require_sym,
+            unresolved_mark,
+            &mut synthetic_module,
+        );
+    }
 
     // Step 1c: rewrite require.n(expr) to an explicit getter and normalize `.a` accesses.
     rewrite_require_n_accesses(

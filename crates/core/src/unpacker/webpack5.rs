@@ -5725,20 +5725,25 @@ fn normalize_extracted_webpack_module(
 
         let require_sym = Atom::from("require");
 
-        let mut id_rewriter = RequireIdRewriter {
-            require_sym: require_sym.clone(),
-            unresolved_mark,
-            from_filename: &descriptor.filename,
-            id_to_filename,
-        };
-        synthetic_module.visit_mut_with(&mut id_rewriter);
-        let mut str_rewriter = RequireStringIdRewriter {
-            require_sym: require_sym.clone(),
-            unresolved_mark,
-            from_filename: &descriptor.filename,
-            id_to_filename: str_id_to_filename,
-        };
-        synthetic_module.visit_mut_with(&mut str_rewriter);
+        // Without a loader parameter, `require` is the host's. An external's
+        // factory (`module.exports = require("node:fs")`) calls it with a
+        // request that is also the external's own module id.
+        if param_syms.len() > 2 {
+            let mut id_rewriter = RequireIdRewriter {
+                require_sym: require_sym.clone(),
+                unresolved_mark,
+                from_filename: &descriptor.filename,
+                id_to_filename,
+            };
+            synthetic_module.visit_mut_with(&mut id_rewriter);
+            let mut str_rewriter = RequireStringIdRewriter {
+                require_sym: require_sym.clone(),
+                unresolved_mark,
+                from_filename: &descriptor.filename,
+                id_to_filename: str_id_to_filename,
+            };
+            synthetic_module.visit_mut_with(&mut str_rewriter);
+        }
 
         rewrite_require_n_accesses(&mut synthetic_module, require_sym.clone(), unresolved_mark);
 

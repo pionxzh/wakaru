@@ -5088,6 +5088,59 @@ fn webpack5_string_id_collisions_and_queries_keep_distinct_edges() {
 }
 
 #[test]
+fn webpack_external_requires_the_host_module_its_id_names() {
+    // producer webpack@5.111.1 `moduleIds: "named"`, target node: an external's
+    // id is its request, and its factory takes no loader.
+    let table = r#"{
+    "node:fs": function(module) { module.exports = require("node:fs"); },
+    "./src/index.js": function(module, exports, __webpack_require__) {
+      module.exports = __webpack_require__("node:fs").readFileSync;
+    }
+  }"#;
+    let webpack5 = format!(
+        r#"(() => {{
+  var __webpack_modules__ = {table};
+  var __webpack_module_cache__ = {{}};
+  function __webpack_require__(moduleId) {{
+    var module = __webpack_module_cache__[moduleId] = {{ exports: {{}} }};
+    __webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+    return module.exports;
+  }}
+  __webpack_require__("./src/index.js");
+}})();"#
+    );
+    let webpack4 = format!(
+        r#"(function(modules) {{
+  var installedModules = {{}};
+  function __webpack_require__(moduleId) {{
+    if (installedModules[moduleId]) return installedModules[moduleId].exports;
+    var module = installedModules[moduleId] = {{ i: moduleId, l: false, exports: {{}} }};
+    modules[moduleId].call(module.exports, module, module.exports, __webpack_require__);
+    module.l = true;
+    return module.exports;
+  }}
+  __webpack_require__.m = modules;
+  __webpack_require__.c = installedModules;
+  return __webpack_require__(__webpack_require__.s = "./src/index.js");
+}})({table});"#
+    );
+    for source in [webpack5, webpack4] {
+        let raw = unpack_raw(&source, &DecompileOptions::default()).expect("raw unpack");
+        let full = unpack(&source, DecompileOptions::default()).expect("unpack");
+        for (output, specifier) in [(raw, "../module-node_fs.js"), (full, "node:fs")] {
+            let code = |file: &str| {
+                let module = output.modules.iter().find(|(name, _)| name == file);
+                &module.unwrap_or_else(|| panic!("missing {file}")).1
+            };
+            let external = code("module-node_fs.js");
+            assert!(external.contains(r#"require("node:fs")"#), "{external}");
+            let index = code("src/index.js");
+            assert!(index.contains(&format!("\"{specifier}\"")), "{index}");
+        }
+    }
+}
+
+#[test]
 fn webpack5_string_module_id_with_overlapping_dots_cannot_emit_parent_path() {
     let source = r#"
 (() => {

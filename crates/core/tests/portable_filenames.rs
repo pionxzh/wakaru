@@ -59,26 +59,26 @@ fn assert_names(label: &str, source: &str, names: &[&str], edges: &[(&str, &str)
 
 #[test]
 fn webpack_ids_without_a_path() {
-    // producer webpack@5.111.1 `moduleIds: "named"`, target node: a node
-    // builtin's id is its request.
+    // shape: hypothetical for `*` and `|`; webpack's `moduleIds: "named"`
+    // gives an external such as `node:fs` an id with a colon.
     let table = r#"{
-    "node:fs": (module) => { module.exports = require("node:fs"); },
+    "pkg:core": (module) => { module.exports = "core"; },
     "a*b": (module) => { module.exports = "star"; },
     "a|b": (module) => { module.exports = "bar"; },
     "./src/index.js": (module, exports, __webpack_require__) => {
-      const fs = __webpack_require__("node:fs");
-      module.exports = [fs, __webpack_require__("a*b"), __webpack_require__("a|b")];
+      const core = __webpack_require__("pkg:core");
+      module.exports = [core, __webpack_require__("a*b"), __webpack_require__("a|b")];
     }
   }"#;
     let names = [
-        "module-node_fs.js",
+        "module-pkg_core.js",
         "module-a_b.js",
         "module-a_b_2.js",
         "src/index.js",
         "entry.js",
     ];
     let edges = [
-        ("src/index.js", "../module-node_fs.js"),
+        ("src/index.js", "../module-pkg_core.js"),
         ("src/index.js", "../module-a_b.js"),
         ("src/index.js", "../module-a_b_2.js"),
     ];
