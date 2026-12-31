@@ -498,9 +498,11 @@ rationale, or level gating appear.
   (identifier, literal, member read, unary, or one binary operator between
   two of those), the alternate is not `undefined`/`void 0`, and the test
   holds no assignment, update, sequence, ternary, or function. A nested
-  chain therefore still becomes an `if` chain or a `switch`. UnCurlyBraces
-  uses the same predicate to leave such an arrow body as an expression;
-  ArrowReturn cannot fold a split body back. Switch recovery is limited to
+  chain therefore still becomes an `if` chain or a `switch`. The split
+  applies the predicate again to each consequent, so
+  `return t ? (u ? a : b) : c` becomes `if (t) { return u ? a : b; }
+  return c;`. UnCurlyBraces uses the same predicate to leave such an arrow
+  body as an expression; ArrowReturn cannot fold a split body back. Switch recovery is limited to
   strict equality over one identifier with literal cases. The second pass is
   the final pipeline rule: SmartInline, ArrowFunction/ArrowReturn, and
   UnReturn expose conditionals the first pass could not see. Only the second

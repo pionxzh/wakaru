@@ -175,6 +175,7 @@ fn wraps_arrow_ternary_body_that_unconditionals_splits() {
     let input = r#"
 const call = (alpha) => alpha ? first() : second;
 const chain = (alpha, beta) => alpha ? first : beta ? second : third;
+const inner = (alpha, beta) => alpha ? (beta ? first : second) : third;
 "#;
     let expected = r#"
 const call = (alpha) => {
@@ -182,6 +183,9 @@ const call = (alpha) => {
 };
 const chain = (alpha, beta) => {
     return alpha ? first : beta ? second : third;
+};
+const inner = (alpha, beta) => {
+    return alpha ? beta ? first : second : third;
 };
 "#;
     assert_eq_normalized(&apply(input), expected);

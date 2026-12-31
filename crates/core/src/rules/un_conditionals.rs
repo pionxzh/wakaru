@@ -761,7 +761,9 @@ const SIMPLE_BINARY_BRANCHES: bool = true;
 /// [`SIMPLE_BINARY_BRANCHES`], one binary operator between two simple values
 /// counts too. A branch that is itself a ternary keeps the split, so a nested
 /// chain still becomes an `if` chain or a `switch`, and a branch that calls,
-/// assigns, or holds a sequence keeps it as well.
+/// assigns, or holds a sequence keeps it as well. The split then checks each
+/// consequent on its own: one this predicate accepts stays a ternary, so
+/// `return t ? u ? a : b : c` becomes `if (t) { return u ? a : b; } return c;`.
 ///
 /// An `undefined` or `void 0` alternate keeps the split: a minifier writes
 /// `if (t) return a;` at the end of a function as `return t ? a : void 0`,
@@ -920,9 +922,12 @@ fn build_return_chain(
     }
 }
 
+/// The body of the `if` a return ternary's consequent becomes. A consequent
+/// ternary splits again unless [`is_concise_ternary`] keeps it, the same
+/// choice a `return` of it on its own gets.
 fn return_stmts_from_expr(expr: Expr, span: Span, mode: Mode) -> Vec<Stmt> {
     match expr {
-        Expr::Cond(_) => {
+        Expr::Cond(ref cond) if !is_concise_ternary(cond) => {
             try_split_return_ternary(expr, span, mode).expect("checked it is Cond above")
         }
         other => return_stmts(span, Box::new(other), mode),

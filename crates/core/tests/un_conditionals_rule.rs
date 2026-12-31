@@ -1096,13 +1096,10 @@ function lookup(alpha) {
 }
 
 #[test]
-fn return_ternary_nested_chain_of_simple_branches_still_splits() {
+fn return_ternary_nested_alternate_chain_still_splits() {
     let input = r#"
 function pick(alpha, beta) {
   return alpha ? first : beta ? second : third;
-}
-function inner(alpha, beta) {
-  return alpha ? beta ? first : second : third;
 }
 "#;
     let expected = r#"
@@ -1115,17 +1112,137 @@ function pick(alpha, beta) {
   }
   return third;
 }
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn return_ternary_splits_outer_level_and_keeps_concise_consequent() {
+    let input = r#"
+function inner(alpha, beta) {
+  return alpha ? beta ? first : second : third;
+}
+function call(alpha, beta) {
+  return alpha ? (beta ? first : second.value) : compute(alpha);
+}
+function tail(alpha, beta) {
+  return alpha ? beta ? 1 : 2 : void 0;
+}
+function chain(alpha, beta, gamma) {
+  return alpha ? first : beta ? gamma ? second : third : fourth;
+}
+"#;
+    let expected = r#"
 function inner(alpha, beta) {
   if (alpha) {
+    return beta ? first : second;
+  }
+  return third;
+}
+function call(alpha, beta) {
+  if (alpha) {
+    return beta ? first : second.value;
+  }
+  return compute(alpha);
+}
+function tail(alpha, beta) {
+  if (alpha) {
+    return beta ? 1 : 2;
+  }
+  return void 0;
+}
+function chain(alpha, beta, gamma) {
+  if (alpha) {
+    return first;
+  }
+  if (beta) {
+    return gamma ? second : third;
+  }
+  return fourth;
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn return_ternary_with_consequent_that_is_not_concise_splits_fully() {
+    let input = r#"
+function call(alpha, beta) {
+  return alpha ? beta ? first() : second : third;
+}
+function deeper(alpha, beta, gamma) {
+  return alpha ? beta ? first : gamma ? second : third : fourth;
+}
+function tail(alpha, beta) {
+  return alpha ? beta ? first : void 0 : second;
+}
+"#;
+    let expected = r#"
+function call(alpha, beta) {
+  if (alpha) {
     if (beta) {
-      return first;
+      return first();
     }
     return second;
   }
   return third;
 }
+function deeper(alpha, beta, gamma) {
+  if (alpha) {
+    if (beta) {
+      return first;
+    }
+    if (gamma) {
+      return second;
+    }
+    return third;
+  }
+  return fourth;
+}
+function tail(alpha, beta) {
+  if (alpha) {
+    if (beta) {
+      return first;
+    }
+    return void 0;
+  }
+  return second;
+}
 "#;
     assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn pipeline_splits_outer_level_of_consequent_ternary() {
+    let input = r#"
+export function pick(alpha, beta) {
+  return alpha ? beta ? 1 : 2 : 3;
+}
+export const choose = (alpha, beta) => alpha ? (beta ? first : second) : third;
+export function tail(alpha, beta) {
+  return alpha ? beta ? first : second : void 0;
+}
+"#;
+    let expected = r#"
+export function pick(alpha, beta) {
+  if (alpha) {
+    return beta ? 1 : 2;
+  }
+  return 3;
+}
+export const choose = (alpha, beta) => {
+  if (alpha) {
+    return beta ? first : second;
+  }
+  return third;
+};
+export function tail(alpha, beta) {
+  if (alpha) {
+    return beta ? first : second;
+  }
+}
+"#;
+    assert_eq_normalized(&common::render(input), expected);
 }
 
 #[test]

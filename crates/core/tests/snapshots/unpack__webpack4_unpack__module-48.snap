@@ -2469,10 +2469,7 @@ const Ar = Or.extend({
         const t = jr;
         jr = e.screenX;
         if (Nr) {
-            if (e.type === "mousemove") {
-                return e.screenX - t;
-            }
-            return 0;
+            return e.type === "mousemove" ? e.screenX - t : 0;
         }
         Nr = true;
         return 0;
@@ -2484,10 +2481,7 @@ const Ar = Or.extend({
         const t = Rr;
         Rr = e.screenY;
         if (Mr) {
-            if (e.type === "mousemove") {
-                return e.screenY - t;
-            }
-            return 0;
+            return e.type === "mousemove" ? e.screenY - t : 0;
         }
         Mr = true;
         return 0;
