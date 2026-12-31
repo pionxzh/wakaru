@@ -2059,6 +2059,21 @@ fn unpack_webpack5(
     output
 }
 
+/// The raw output of `module-0.js`, before any decompile rule runs. Module 1
+/// is the entry.
+fn unpack_webpack5_raw(factories: &str) -> String {
+    let output = unpack_raw(
+        &webpack5_bundle(factories, 1),
+        &DecompileOptions {
+            filename: "webpack5-parameter-reuse.js".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("webpack5 raw unpack should succeed");
+    assert_eq!(output.detected_formats, [BundleFormat::Webpack5]);
+    module_code(&output, "module-0.js")
+}
+
 #[test]
 fn webpack5_exports_bridge_in_a_library_iife_keeps_the_exports_writes() {
     // shape: producer webpack@5.109.0 mode=production (the guarded bridge
@@ -2313,14 +2328,14 @@ fn webpack5_exports_writes_stay_opaque_where_keeping_them_is_unproven() {
     // shape: hypothetical. Only the `exports` parameter has a CommonJS
     // counterpart; a loader write, a written `exports` that webpack's runtime
     // helpers also define getters on, and a redeclaration in a `for` head
-    // still isolate their factory.
+    // still isolate their factory when a later read may see either value.
     for (factory, parameter) in [
         ("if (globalThis.flag) n = n(2); e.exports = n;", "require"),
         (
-            "n.r(t); n.d(t, { alpha: () => r }); var r = 1; if (globalThis.flag) (t = t.Meta || (t.Meta = {})).x = 1;",
+            "n.r(t); n.d(t, { alpha: () => r }); var r = 1; if (globalThis.flag) t = t.Meta || (t.Meta = {}); t.x = 1;",
             "exports",
         ),
-        ("t.first = 1; for (var t in globalThis.source) console.log(t);", "exports"),
+        ("t.first = 1; for (var t in globalThis.source) console.log(t); t.last = 1;", "exports"),
     ] {
         let output = unpack_webpack5(
             &format!(
@@ -2671,10 +2686,10 @@ fn webpack5_module_parameter_enum_temp_in_an_initializer_sequence_starts_its_loc
 }
 
 #[test]
-fn webpack5_enum_temp_writes_that_cannot_start_a_lifetime_stay_opaque() {
-    // shape: hypothetical. Each write sits where the old value is read first
-    // (in its own right-hand side, the assignment target's object, an earlier
-    // argument or operand) or where it may not run (a conditional). The
+fn webpack5_parameter_reads_that_may_see_either_value_stay_opaque() {
+    // shape: hypothetical. After each write there is a read that sees the
+    // written value on one path and the runtime value on another, or a
+    // closure from before the write that may run on either side of it. The
     // harmony getters rule out keeping the writes on `exports`.
     let harmony_factory = |write: &str| {
         format!(
@@ -2691,13 +2706,13 @@ fn webpack5_enum_temp_writes_that_cannot_start_a_lifetime_stay_opaque() {
     assert!(module_code(&control, "module-0.js").contains("_t.x = 1"));
 
     for factory in [
-        "(t = r = t.seed || {}).x = 1",
-        "t.alpha = (t = r = r || {}).beta",
-        "consume(t, (t = r = r || {}).x = 1)",
-        "t.alpha + (t = r = r || {}).beta",
-        "globalThis.flag && ((t = r = r || {}).x = 1)",
-        "globalThis.flag ? (t = r = r || {}).x = 1 : 0",
-        "(observe(), t = r = r || {}).x = 1",
+        "globalThis.flag && (t = r = r || {}), t.x = 1",
+        "globalThis.flag ? t = r = {} : 0, t.x = 1",
+        "globalThis.flag?.(t = r = {}), t.x = 1",
+        "r ||= (t = {}), t.x = 1",
+        "consume(() => t), (t = r = r || {}).x = 1",
+        "observe((t += 1))",
+        "eval(''), observe(1, t = {})",
     ] {
         let output = unpack_webpack5(&harmony_factory(factory), 1);
         assert_opaque_factory(&output, "module-0.js", "exports", factory);
@@ -2706,16 +2721,115 @@ fn webpack5_enum_temp_writes_that_cannot_start_a_lifetime_stay_opaque() {
         assert!(consumer.contains("./module-2.js"), "{factory}: {consumer}");
     }
 
-    // The loader's old value is read in the same element before the write.
-    let output = unpack_webpack5(
-        r#"
-    0: ((e, t, n) => { var r; n.r(t); n.d(t, { alpha: () => r }), observe(), consume(n(2), (n = r = r || {}).x = 1); }),
-    1: ((e, t, n) => { console.log(n(0), n(2)); }),
-    2: ((e) => { e.exports = "stable"; }),
-"#,
-        1,
-    );
-    assert_opaque_factory(&output, "module-0.js", "require", "loader call argument");
+    for statement in [
+        "for (var i = 0; i < 2; i++) { t.x = i; t = {}; }",
+        "while (observe(t.x)) t = {};",
+        "do { if (observe()) continue; t = {}; } while (t.x);",
+        "for (t in globalThis.source) observe(t); t.x = 1;",
+        "try { observe(); t = {}; } catch { t.x = 1; }",
+        "try { observe(); t = {}; } finally { t.x = 1; }",
+        "switch (observe()) { case 1: t = {}; case 2: t.x = 1; }",
+        "out: { if (observe()) break out; t = {}; } t.x = 1;",
+    ] {
+        let output = unpack_webpack5(&harmony_factory(&format!("0; {statement}")), 1);
+        assert_opaque_factory(&output, "module-0.js", "exports", statement);
+    }
+}
+
+#[test]
+fn webpack5_parameter_written_inside_an_expression_splits_in_evaluation_order() {
+    // shape: hypothetical, apart from the computed-key temp, which tsc emits
+    // for ES5 and UglifyJS merges into the loader. Each write stays in place;
+    // references evaluated before it keep the runtime value.
+    for (body, expected) in [
+        (
+            "t.first = 1; t.kinds = ((n = {})[n(2)] = 0, n);",
+            "",
+        ),
+        (
+            "var k = n(2); e.exports = { kinds: ((n = {})[k.A] = 0, n[k.B] = 1, n) };",
+            "((_n = {})[k.A] = 0, _n[k.B] = 1, _n)",
+        ),
+        (
+            "consume(n(2), (n = {}).x = 1); e.exports = n;",
+            "consume(require(\"./module-2.js\"), (_n = {}).x = 1);",
+        ),
+        (
+            "for (var r = [n(2), n(3)], i = 0; i < r.length; i++) { n = r[i]; for (var a in n) t[a] = n[a]; }",
+            "_n = r[i];",
+        ),
+        (
+            "if (globalThis.flag) { n = n(2); observe(n); }",
+            "_n = require(\"./module-2.js\");",
+        ),
+        (
+            "(globalThis.flag ? n(2) : n(3)).x = (n = {}).y;",
+            "(globalThis.flag ? require(\"./module-2.js\") : require(\"./module-3.js\")).x = (_n = {}).y;",
+        ),
+    ] {
+        let output = unpack_webpack5_raw(&format!(
+            r#"
+    0: ((e, t, n) => {{ {body} }}),
+    1: ((e, t, n) => {{ console.log(n(0), n(2)); }}),
+    2: ((e) => {{ e.exports = "stable"; }}),
+    3: ((e) => {{ e.exports = "other"; }}),
+"#
+        ));
+        if expected.is_empty() {
+            // `n(2)` runs after the write: it calls the written value.
+            assert!(
+                output.contains("((_n = {})[_n(2)] = 0, _n)"),
+                "{body}: {output}"
+            );
+            continue;
+        }
+        assert!(output.contains("var _n;"), "{body}: {output}");
+        let compact = |code: &str| code.split_whitespace().collect::<String>();
+        assert!(
+            compact(&output).contains(&compact(expected)),
+            "{body}: {output}"
+        );
+    }
+}
+
+#[test]
+fn webpack5_harmony_exports_write_after_its_getters_takes_a_local() {
+    // The getters stay on the module's exports object, and the value the
+    // factory reads before its first write is the runtime one.
+    for (write, expected) in [
+        (
+            "(t = r = t.seed || {}).x = 1",
+            "(_t = r = exports.seed || {}).x = 1",
+        ),
+        (
+            "consume(t, (t = r = r || {}).x = 1)",
+            "consume(exports, (_t = ",
+        ),
+        ("globalThis.flag && ((t = r = r || {}).x = 1)", "_t = "),
+        ("for (var t in globalThis.source) observe(t)", "observe(_t)"),
+    ] {
+        let output = unpack_webpack5(
+            &format!(
+                r#"
+    0: ((e, t, n) => {{ var r; n.r(t); n.d(t, {{ alpha: () => r }}); {write}; }}),
+    1: ((e, t, n) => {{ console.log(n(0).alpha); }}),
+"#
+            ),
+            1,
+        );
+        assert_no_factory_recovery_failure(&output);
+        assert!(
+            module_code(&output, "module-1.js").contains("./module-0.js"),
+            "{write}"
+        );
+        let raw = unpack_webpack5_raw(&format!(
+            r#"
+    0: ((e, t, n) => {{ var r; n.r(t); n.d(t, {{ alpha: () => r }}); {write}; }}),
+    1: ((e, t, n) => {{ console.log(n(0).alpha); }}),
+"#
+        ));
+        assert!(raw.contains(expected), "{write}: {raw}");
+    }
 }
 
 /// `modules` without statements that only read `local`.
@@ -2837,16 +2951,38 @@ fn webpack5_module_parameter_rebound_to_its_exports_value_starts_a_local_lifetim
 }
 
 #[test]
-fn webpack5_module_parameter_rebinds_that_read_its_old_value_stay_opaque() {
-    // shape: hypothetical. Only `param = param.exports = value` whose value
-    // does not read the parameter is a lifetime boundary.
+fn webpack5_module_parameter_rebinds_read_its_old_members_before_the_write() {
+    // shape: hypothetical. A member read or write evaluated before the
+    // rebinding is on the runtime `module`.
+    for (body, expected) in [
+        ("e = e.exports = e.id;", "_e = module.exports = module.id;"),
+        ("e = e.other = {};", "_e = module.other = {};"),
+        (
+            "e = e.exports.inner = {};",
+            "_e = module.exports.inner = {};",
+        ),
+        ("e = e.exports += 1;", "_e = module.exports += 1;"),
+    ] {
+        let output = unpack_webpack5_raw(&format!(
+            r#"
+    0: ((e, t, n) => {{ {body} e.marker = n(2); }}),
+    1: ((e, t, n) => {{ console.log(n(0), n(2)); }}),
+    2: ((e) => {{ e.exports = "stable"; }}),
+"#
+        ));
+        assert!(output.contains(expected), "{body}: {output}");
+        assert!(output.contains("_e.marker = "), "{body}: {output}");
+    }
+}
+
+#[test]
+fn webpack5_module_parameter_rebinds_that_need_the_module_object_stay_opaque() {
+    // shape: hypothetical. The recovered module has no standalone value for
+    // the `module` object, and a conditional rebinding leaves a later read
+    // undecided.
     for factory in [
         "e = e.exports = { self: e };",
-        "e = e.exports = e.id;",
-        "e = e.exports = (e.loaded, {});",
-        "e = e.other = {};",
-        "e = e.exports.inner = {};",
-        "e = e.exports += 1;",
+        "e = observe(e);",
         "globalThis.flag && (e = e.exports = {});",
     ] {
         let output = unpack_webpack5(
@@ -4432,52 +4568,17 @@ fn webpack5_reused_loader_splits_a_top_level_sequence_in_order() {
 }
 
 #[test]
-fn webpack5_reused_loader_keeps_consumed_mid_sequence_opaque() {
-    let source = r#"
-(() => {
-  var modules = ({
-    0: ((module, exports, load) => {
-      const value = (observe("before"), load = load(1)).value;
-      module.exports = value;
-    }),
-    1: ((module) => {
-      module.exports = { value: "stable" };
-    }),
-    2: ((module) => {
-      module.exports = "independent";
-    })
-  });
-  var cache = {};
-  (function load(id) {
-    var module = cache[id] = { exports: {} };
-    modules[id](module, module.exports, load);
-    return module.exports;
-  })(2);
-})();
-"#;
-
-    let output = unpack(
-        source,
-        DecompileOptions {
-            filename: "webpack5-consumed-loader-sequence.js".to_string(),
-            ..Default::default()
-        },
-    )
-    .expect("an unsupported factory should stay isolated");
-
-    assert_eq!(output.detected_formats, [BundleFormat::Webpack5]);
-    assert!(output.warnings.iter().any(|warning| {
-        warning.filename == "module-0.js"
-            && warning.kind == wakaru_core::UnpackWarningKind::WebpackFactoryRecoveryFailed
-    }));
-    let opaque = output
-        .modules
-        .iter()
-        .find(|(filename, _)| filename == "module-0.js")
-        .map(|(_, code)| code)
-        .expect("expected opaque factory");
-    assert!(opaque.contains("observe(\"before\")"), "{opaque}");
-    assert_eq!(validate_output_modules(&output.modules), vec![]);
+fn webpack5_reused_loader_write_in_a_consumed_sequence_stays_in_place() {
+    let output = unpack_webpack5_raw(
+        r#"
+    0: ((module, exports, load) => { const value = (observe("before"), load = load(1)).value; module.exports = value; }),
+    1: ((module) => { module.exports = { value: "stable" }; }),
+"#,
+    );
+    assert!(
+        output.contains(r#"(observe("before"), _load = require("./module-1.js")).value"#),
+        "{output}"
+    );
 }
 
 #[test]
@@ -4535,9 +4636,7 @@ fn webpack5_reused_loader_keeps_bare_old_lifetime_values_opaque() {
 (() => {
   var modules = ({
     0: ((module, exports, load) => {
-      load = typeof factory === "function"
-        ? factory.call(exports, load, exports, module)
-        : factory;
+      load = register(load);
       module.exports = load;
     }),
     1: ((module) => {
@@ -4573,8 +4672,26 @@ fn webpack5_reused_loader_keeps_bare_old_lifetime_values_opaque() {
         .find(|(filename, _)| filename == "module-0.js")
         .map(|(_, code)| code)
         .expect("expected opaque factory");
-    assert!(opaque.contains("factory.call(exports, load"), "{opaque}");
+    assert!(opaque.contains("register(load)"), "{opaque}");
     assert_eq!(validate_output_modules(&output.modules), vec![]);
+}
+
+#[test]
+fn webpack5_amd_factory_result_written_to_the_loader_takes_a_local() {
+    // webpack passes the runtime values to an `define(factory)` callback as
+    // plain arguments, and the recovered module keeps that call. UglifyJS
+    // merges the result variable into the loader.
+    let output = unpack_webpack5_raw(
+        r#"
+    0: ((e, t, n) => { var r, o; void 0 !== (n = "function" == typeof (r = o = function () { return { set: 1 }; }) ? r.call(t, n, t, e) : r) && (e.exports = n); }),
+    1: ((e, t, n) => { console.log(n(0)); }),
+"#,
+    );
+    assert!(
+        output.contains("r.call(exports, require, exports, module)"),
+        "{output}"
+    );
+    assert!(output.contains("module.exports = _n"), "{output}");
 }
 
 #[test]

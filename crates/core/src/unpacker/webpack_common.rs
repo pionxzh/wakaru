@@ -21,6 +21,7 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::emit_esm::{dedup_filename, FilenameDedupStyle};
 use super::webpack4::require_id_arg_index;
+use super::webpack_parameter_lifetime::split_reused_parameter_in_place;
 use super::DetectedModuleFailure;
 use crate::analysis::binding_uses::{BindingId, BindingUseIndex, UseKind};
 use crate::module_path::relative_import_specifier;
@@ -451,6 +452,44 @@ impl ReusedLoaderModuleIds<'_> {
     }
 }
 
+/// Separate a written factory parameter from its runtime value, by the first
+/// of these that applies:
+///
+/// 1. [`localize_reused_runtime_parameter`] lifts the first write into a
+///    `var` initializer.
+/// 2. [`keep_written_exports_parameter`] keeps a written `exports` as the
+///    module's own `exports` binding.
+/// 3. [`split_reused_parameter_in_place`] leaves every write where it stands.
+pub(super) fn separate_reused_runtime_parameter(
+    module: &mut Module,
+    parameter: &ReusedRuntimeParameter,
+    loader: Option<&Atom>,
+    unresolved_mark: Mark,
+    module_ids: &ReusedLoaderModuleIds<'_>,
+) -> Result<(), FactoryNormalizationError> {
+    if localize_reused_runtime_parameter(
+        module,
+        parameter.kind,
+        &parameter.source,
+        &parameter.binding,
+        unresolved_mark,
+        module_ids,
+    ) {
+        return Ok(());
+    }
+    let mut failure = FactoryNormalizationError::RuntimeParameterReuse(parameter.kind);
+    if parameter.kind == FactoryRuntimeParameter::Exports {
+        match keep_written_exports_parameter(module, parameter, loader, unresolved_mark) {
+            Ok(()) => return Ok(()),
+            Err(error) => failure = error,
+        }
+    }
+    if split_reused_parameter_in_place(module, parameter, unresolved_mark, module_ids) {
+        return Ok(());
+    }
+    Err(failure)
+}
+
 /// Recover a webpack factory runtime parameter's second lifetime as a real
 /// module-local binding before module calls and runtime helpers are normalized.
 ///
@@ -463,11 +502,10 @@ impl ReusedLoaderModuleIds<'_> {
 /// RHS) its canonical `module`, `exports`, or `require` spelling. It then lifts
 /// the write into a `var` initializer and scope-aware-renames every later use.
 /// Running the ordinary webpack normalizers afterwards therefore cannot
-/// mistake second-lifetime calls or member accesses for webpack operations. If
-/// the boundary is not a supported, unconditional write prefix, the caller
-/// must fail closed, except that a written `exports` parameter may keep its
-/// writes through [`keep_written_exports_parameter`].
-pub(super) fn localize_reused_runtime_parameter(
+/// mistake second-lifetime calls or member accesses for webpack operations.
+/// Returns `false` when the boundary is not a supported, unconditional write
+/// prefix.
+fn localize_reused_runtime_parameter(
     module: &mut Module,
     kind: FactoryRuntimeParameter,
     parameter: &Atom,
@@ -564,8 +602,8 @@ pub(super) fn localize_reused_runtime_parameter(
 /// binding in Node too, but `UnEsm` does not keep a module that writes its
 /// `module` binding CommonJS (`check_wrapper_write` marks only an `exports`
 /// write as an escape), so keeping a `module` write could leave a free
-/// `module` assignment in ESM output; it stays on the opaque-factory path. So
-/// does the loader, which must stay canonical for module-id calls.
+/// `module` assignment in ESM output, and it is not kept here. Neither is a
+/// loader write: the loader must stay canonical for module-id calls.
 ///
 /// A top-level `var t = value` redeclares the parameter in the original
 /// factory but resolves as a local in the wrapper-free module. Each such
@@ -578,7 +616,7 @@ pub(super) fn localize_reused_runtime_parameter(
 /// modules, and later recovery reads them as definitions on the module's
 /// exports object. A written `exports` passed to a loader member call breaks
 /// that reading, so that shape keeps the factory opaque.
-pub(super) fn keep_written_exports_parameter(
+fn keep_written_exports_parameter(
     module: &mut Module,
     parameter: &ReusedRuntimeParameter,
     loader: Option<&Atom>,
@@ -828,7 +866,7 @@ fn commonjs_alias_chains_have_stable_default(
     writes == 1 && !has_hoisted_function_capture(module, &module_id) && !eval.found
 }
 
-fn fresh_runtime_value_name(parameter: &Atom, used_names: &mut HashSet<Atom>) -> Atom {
+pub(super) fn fresh_runtime_value_name(parameter: &Atom, used_names: &mut HashSet<Atom>) -> Atom {
     let base = Atom::from(format!("_{parameter}"));
     if used_names.insert(base.clone()) {
         return base;
@@ -1759,6 +1797,26 @@ impl VisitMut for ImmediateLoaderCanonicalizer<'_, '_> {
     }
 }
 
+/// Give the loader in `load(<id>)` and `load.bind(load, <id>)` its canonical
+/// name and its id the output path. Returns `false` for a loader call that
+/// has no static id; a call of another loader member is left to the caller.
+pub(super) fn canonicalize_static_loader_call(
+    call: &mut CallExpr,
+    loader: &BindingId,
+    canonical_ctxt: SyntaxContext,
+    module_ids: &ReusedLoaderModuleIds<'_>,
+) -> bool {
+    let mut canonicalizer = ImmediateLoaderCanonicalizer {
+        target: loader,
+        module_ids,
+        canonical_ctxt,
+        conditional_depth: 0,
+        valid: true,
+    };
+    canonicalizer.validate_loader_call(call);
+    canonicalizer.valid
+}
+
 fn simple_assignment_ident(target: &AssignTarget) -> Option<&Ident> {
     match target {
         AssignTarget::Simple(SimpleAssignTarget::Ident(binding)) => Some(&binding.id),
@@ -1800,7 +1858,7 @@ fn var_binding_item(local: Ident, initializer: Box<Expr>) -> ModuleItem {
     })
 }
 
-fn var_binding_declaration_item(local: Ident) -> ModuleItem {
+pub(super) fn var_binding_declaration_item(local: Ident) -> ModuleItem {
     var_decl_item(VarDecl {
         span: DUMMY_SP,
         ctxt: SyntaxContext::empty(),
@@ -1881,9 +1939,9 @@ fn fresh_dependency_name(used_names: &mut HashSet<Atom>) -> Atom {
     }
 }
 
-struct BindingFinder<'a> {
-    target: &'a BindingId,
-    found: bool,
+pub(super) struct BindingFinder<'a> {
+    pub(super) target: &'a BindingId,
+    pub(super) found: bool,
 }
 
 impl Visit for BindingFinder<'_> {
@@ -1894,7 +1952,7 @@ impl Visit for BindingFinder<'_> {
     }
 }
 
-fn has_hoisted_function_capture(module: &Module, target: &BindingId) -> bool {
+pub(super) fn has_hoisted_function_capture(module: &Module, target: &BindingId) -> bool {
     struct HoistedFunctionCapture<'a> {
         target: &'a BindingId,
         found: bool,

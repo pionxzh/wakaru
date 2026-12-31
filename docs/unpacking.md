@@ -1300,11 +1300,8 @@ absent from the current table remain explicit `require(<number>)` runtime calls
 and never synthesize an ESM edge; so do string calls the detector recorded as
 absent, as `require("<id>")` with the id as written. Webpack 5's pure `.g` and `.amdO`
 runtime-member reads may occur in a conditional loader prefix because its
-normalizer consumes them. For the `module` and loader parameters, conditional
-first-write boundaries, hoisted or other deferred pre-write captures, unmapped
-string IDs, consumed mid-sequence assignment results, and `module` initializers
-that read the old runtime value remain failed/opaque rather than triggering
-control-flow or facade inference. One such read is exact:
+normalizer consumes them. One read of the old value in the write's own
+initializer is exact:
 `param = param.exports = value` (or `var param = param.exports = value`),
 which UglifyJS's default `merge_vars` emits for core-js 2's
 `var global = module.exports = ...` (producer `core-js@2.6.12` under
@@ -1316,7 +1313,8 @@ the `exports` parameter with any static property,
 `param = param.name = value` from `var local = exports.name = value` (same
 producers), which starts `var _param = exports.name = value` instead of
 taking the kept-write path below. `value` itself must not read the parameter
-unless it is a function value.
+unless it is a function value. Any other first write takes the in-place split
+below.
 
 A written `exports` parameter whose boundary cannot be proved (or that is
 already spelled `exports`) keeps every write instead: the parameter takes the
@@ -1335,13 +1333,32 @@ a bare `var t` is dropped; a redeclaration that is not a plain statement (a
 `for` head or a destructuring pattern) keeps the factory opaque. So does a
 written `exports` passed to a loader member call such as `require.d(exports,
 ...)`, because later recovery reads those calls as definitions on the module's
-exports object. A free `exports` reference in such a factory is a free-name
-capture, as above. The `module` parameter is a writable wrapper binding in
+exports object, unless the in-place split applies. A free `exports` reference
+in such a factory is a free-name capture, as above. The `module` parameter is a writable wrapper binding in
 Node too, but `UnEsm` does not keep a module that writes its `module` binding
 CommonJS (only an `exports` write counts as an escape), so a kept `module`
-write could reach ESM output as a free assignment; `module` reuse stays on the
-opaque path. So does loader reuse: a loader must stay canonical for module-id
+write could reach ESM output as a free assignment; a `module` write is never
+kept. Neither is a loader write: a loader must stay canonical for module-id
 calls.
+
+When neither path applies, `webpack_parameter_lifetime.rs` splits the
+parameter with every write left in place. It walks the factory body in
+evaluation order and tracks whether the parameter still holds the value webpack
+passed, already holds a value the factory wrote, or may hold either. A
+reference in the first state takes the canonical name; one in the second takes
+an uninitialized local (`var _n;`) declared before the statement with the first
+write. So `t.kinds = ((n = {})[k.A] = 0, n)`, a tsc ES5 computed key whose temp
+UglifyJS merged into the loader, becomes
+`exports.kinds = ((_n = {})[k.A] = 0, _n)`. Branches join, a loop that writes
+the parameter starts its body in the third state, and `try`, `switch`, and
+labeled blocks assume any exit point. The factory stays opaque when a reference
+is in the third state, when a closure, class, or hoisted function captures the
+parameter before the write, when the factory has a direct `eval`, or when a
+loader call before the write has no static, mapped id. Before the write, the
+`module` object and the loader may be used through a member or a call; as plain
+values they are accepted only as the arguments webpack passes to an AMD factory,
+`factory.call(exports, require, exports, module)`, which the recovered module
+keeps.
 
 Webpack 4 passes a module that reads `module` as a value through a generated
 decorator: `(function (m) { ... }).call(this, require(<id>)(module))`, where

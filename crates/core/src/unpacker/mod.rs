@@ -21,6 +21,7 @@ mod webpack5_cw;
 mod webpack5_nested;
 pub(crate) mod webpack5_runtime_id;
 mod webpack_common;
+mod webpack_parameter_lifetime;
 mod wrappers;
 
 use std::panic::{self, AssertUnwindSafe};
