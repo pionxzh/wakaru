@@ -992,6 +992,30 @@ copy. That recovery carries the same native-parent and overridden-`.call`
 differences listed above. With a native parent such as `Error` it also changes
 `instanceof` and method lookup on instances, in the direction of the source.
 
+### `function_length_unobserved`
+
+The program does not read the `length` of a function whose parameters are
+recovered. `length` counts the parameters before the first one with a default:
+
+```js
+function pad(text, width) { if (width === void 0) width = 2; /* … */ }
+pad.length; // 2
+function pad(text, width = 2) { /* … */ }
+pad.length; // 1
+```
+
+A parameter recovered from `var b = arguments[1]` can raise it instead. A
+compiler that lowered the parameters keeps `length` or changes it in the other
+direction, so for lowered code the recovery gives the value the source had.
+Code that was written with the guard gets a new value, which shows only where
+something reads it, such as a currying helper or a framework that picks a
+callback style by the number of parameters.
+
+Affects: `UnParameters`.
+
+Level: every level for a default recovered from a guard at the top of the body;
+`standard` and above for the `arguments[i]` forms.
+
 ### `class_members_not_constructed`
 
 A function member that class recovery turns into a method is not constructed
