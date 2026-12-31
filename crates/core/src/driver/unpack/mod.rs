@@ -259,7 +259,11 @@ fn prepare_detected_input(
     input_map: Option<sourcemap::SourceMap>,
     link: &mut Option<(LazyHelperLinkFacts, Option<String>)>,
 ) -> DriverResult<PreparedUnpackInput> {
-    let positions = SourcePositions::from_output_source_maps(record_positions);
+    // A nested split maps each child's ranges to the input through the
+    // positions of its parent, whether or not output source maps need them.
+    let positions = SourcePositions::from_output_source_maps(
+        record_positions || scope_hoist_policy.recursive(),
+    );
     let origin = record_positions.then(|| {
         Arc::new(source_index::InputOrigin::new(
             filename.clone(),
@@ -983,7 +987,9 @@ fn unpack_legacy_inputs(
                 input.filename,
                 input.source,
                 !raw,
-                if options.heuristic_split {
+                if nested_scope_split_enabled(&options) {
+                    ScopeHoistPolicy::Recursive
+                } else if options.heuristic_split {
                     ScopeHoistPolicy::Fallback
                 } else {
                     ScopeHoistPolicy::Disabled

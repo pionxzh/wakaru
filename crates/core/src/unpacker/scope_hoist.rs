@@ -2634,6 +2634,38 @@ fn build_cluster_symbol_links(
     }
 }
 
+/// The input span of each item. A rewrite that splits one statement into
+/// several items leaves the whole statement's span on each of them; such an
+/// item gets the span of the declarators or the expression it holds.
+fn item_spans(body: &[ModuleItem]) -> Vec<Span> {
+    let mut uses = HashMap::<Span, usize>::default();
+    for item in body {
+        *uses.entry(item.span()).or_default() += 1;
+    }
+    body.iter()
+        .map(|item| {
+            let span = item.span();
+            if uses[&span] == 1 {
+                return span;
+            }
+            let own = match item {
+                ModuleItem::Stmt(Stmt::Decl(Decl::Var(var)))
+                | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {
+                    decl: Decl::Var(var),
+                    ..
+                })) => var
+                    .decls
+                    .first()
+                    .zip(var.decls.last())
+                    .map(|(first, last)| first.span.to(last.span)),
+                ModuleItem::Stmt(Stmt::Expr(statement)) => Some(statement.expr.span()),
+                _ => None,
+            };
+            own.filter(|own| !own.is_dummy()).unwrap_or(span)
+        })
+        .collect()
+}
+
 fn emit_clusters(
     body: &[ModuleItem],
     items: &[TopLevelItem],
@@ -2646,6 +2678,7 @@ fn emit_clusters(
     let dynamic_require_helpers = collect_dynamic_require_helpers(body);
     let esbuild_to_esm_helpers = collect_esbuild_to_esm_helpers(body);
     let import_decls = collect_import_decls(body);
+    let item_spans = item_spans(body);
 
     // A fine cluster may use coarse component evidence only when every item
     // in that emitted module belongs to one write component. The synthetic
@@ -2677,7 +2710,7 @@ fn emit_clusters(
                 context_spans
                     .entry(context)
                     .or_default()
-                    .push(body[item].span());
+                    .push(item_spans[item]);
             }
         }
     }
@@ -2937,7 +2970,7 @@ fn emit_clusters(
             filename: filenames[ci].clone(),
             source_ranges: spans_byte_ranges(
                 &cm,
-                cluster.item_indices.iter().map(|&i| body[i].span()),
+                cluster.item_indices.iter().map(|&i| item_spans[i]),
             ),
             inspection_context_ranges: cluster_contexts
                 .as_ref()

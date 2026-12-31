@@ -97,13 +97,12 @@ pub struct UnpackedModule {
     pub source_input: String,
     /// Mapping points from this module's emitted code back to the original
     /// input source. Output source maps compose through them, and nested
-    /// scope splitting uses them for provenance when `mapped_in_every_mode`.
+    /// scope splitting uses them for the children's provenance.
     pub generated_source_map: Vec<GeneratedSourceMapPoint>,
     /// `generated_source_map` came from an emission that records points in
     /// every mode (prepared-module materialization, Closure segments), not
-    /// only under [`SourcePositions::Record`]. Nested scope splitting keys on
-    /// this instead of the points being present, so requesting output source
-    /// maps cannot change the unpacked code or its provenance.
+    /// only under [`SourcePositions::Record`]. Nested scope splitting tries
+    /// its ESM-recovered split only for these modules.
     pub mapped_in_every_mode: bool,
     /// Set when `code` is a byte-for-byte copy of the input starting at this
     /// offset, so every code offset maps to the input by a constant shift.
@@ -118,8 +117,9 @@ pub struct UnpackedModule {
 }
 
 /// Whether extraction records where printed code came from in the input
-/// (`UnpackedModule::generated_source_map`). Only output source maps need
-/// it, and recording costs emitter bookkeeping for every token.
+/// (`UnpackedModule::generated_source_map`). Only output source maps, input
+/// source maps and nested scope splitting need it, and recording costs emitter
+/// bookkeeping for every token.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SourcePositions {
     #[default]

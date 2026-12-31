@@ -1507,12 +1507,14 @@ see `add_innermost_mappings`). The line index is built only when maps
 are requested. Unpack maps name the input and omit `sourcesContent`, which
 would repeat the whole input in every module's map.
 
-Requesting maps must not change the unpacked code or provenance. Nested
-scope splitting therefore keys its ESM-recovered attempt and child
-provenance on `UnpackedModule::mapped_in_every_mode` (points recorded by
-prepared-module materialization and Closure emission, which happen in every
-mode), never on whether points are present. Recording points costs emitter
-bookkeeping per token, which is why extraction discards them by default.
+Requesting maps must not change the unpacked code or provenance. A run that
+splits nested modules (Inspect, and `auto` at aggressive) therefore always
+records points: each child's ranges are mapped to the input through its
+parent's. The ESM-recovered split attempt is keyed on
+`UnpackedModule::mapped_in_every_mode` (points recorded by prepared-module
+materialization and Closure emission), never on whether points are present.
+Recording points costs emitter bookkeeping per token, which is why extraction
+discards them in every other run.
 
 The map path prints a prepared module AST and parses it again, which gives
 every node a real span, and Phase 2 keys each `require()` edge by its call's

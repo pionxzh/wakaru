@@ -272,12 +272,8 @@ fn adopt_source_split(
     split_modules
         .into_iter()
         .map(|mut module| {
-            module.source_ranges = if parent.mapped_in_every_mode {
-                map_generated_ranges_to_source(&parent.generated_source_map, &module.source_ranges)
-                    .unwrap_or_default()
-            } else {
-                parent.source_ranges.clone()
-            };
+            module.source_ranges = input_ranges(parent, &module.source_ranges)
+                .unwrap_or_else(|| parent.source_ranges.clone());
             module.inspection_context_ranges = Vec::new();
             module.source_input = parent.source_input.clone();
             module.generated_source_map = InputOffsets::of(parent)
@@ -480,27 +476,13 @@ fn namespace_scope_hoisted_split(
 
     let mut modules = Vec::with_capacity(split_modules.len());
     for mut module in split_modules {
-        let has_generated_map = parent.mapped_in_every_mode;
-        let source_ranges = if has_generated_map {
-            map_generated_ranges_to_source(&parent.generated_source_map, &module.source_ranges)
-                .unwrap_or_default()
-        } else {
-            parent.source_ranges.clone()
-        };
-        let inspection_context_ranges = if has_generated_map {
-            map_generated_ranges_to_source(
-                &parent.generated_source_map,
-                &module.inspection_context_ranges,
-            )
-            .unwrap_or_default()
-        } else {
-            // Copying the parent's whole provenance is a conservative module
-            // fallback, but would falsely merge every nested context. Context
-            // is useful only when its narrower ranges map back exactly.
-            Vec::new()
-        };
-        module.source_ranges = source_ranges;
-        module.inspection_context_ranges = inspection_context_ranges;
+        module.source_ranges = input_ranges(parent, &module.source_ranges)
+            .unwrap_or_else(|| parent.source_ranges.clone());
+        // Copying the parent's whole provenance is a conservative module
+        // fallback, but would falsely merge every nested context. Context
+        // is useful only when its narrower ranges map back exactly.
+        module.inspection_context_ranges =
+            input_ranges(parent, &module.inspection_context_ranges).unwrap_or_default();
         module.source_input = parent.source_input.clone();
         // The child's points target the parent's code; carry them through the
         // parent's own offsets to the input.
@@ -538,6 +520,22 @@ pub(super) fn public_path_child_filename(
     } else {
         format!("{parent_dir}/{parent_stem}/{child_filename}")
     }
+}
+
+/// The input ranges that `ranges` of the parent's code came from, or `None`
+/// when the parent has no input offsets. Every run that splits nested modules
+/// records them (see `prepare_detected_input`), so the result does not depend
+/// on whether output source maps were requested.
+fn input_ranges(parent: &UnpackedModule, ranges: &[(u32, u32)]) -> Option<Vec<(u32, u32)>> {
+    Some(match InputOffsets::of(parent)? {
+        InputOffsets::Verbatim(start) => ranges
+            .iter()
+            .map(|&(lo, hi)| (start + lo, start + hi))
+            .collect(),
+        InputOffsets::Printed(points) => {
+            map_generated_ranges_to_source(points, ranges).unwrap_or_default()
+        }
+    })
 }
 
 fn map_generated_ranges_to_source(

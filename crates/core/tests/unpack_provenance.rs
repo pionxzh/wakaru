@@ -395,3 +395,122 @@ fn multi_source_unpack_attributes_provenance_to_inputs() {
         "some module should be attributed to chunk-b.js"
     );
 }
+
+#[test]
+fn nested_esbuild_scope_split_reports_child_original_ranges() {
+    // esbuild factories are printed directly, not through a prepared AST.
+    let source = r#"
+var y = (q,K)=>()=>(q&&(K=q(q=0)),K);
+var mod_a = y(() => { mod_a_val = 42; });
+var mod_b = y(() => { mod_b_val = 7; });
+var mod_c = y(() => { mod_c_val = 1; });
+var mod_d = y(() => { mod_d_val = 2; });
+var mod_e = y(() => { mod_e_val = 3; });
+mod_a();
+mod_b();
+mod_c();
+mod_d();
+mod_e();
+function helperA1() { return 1; }
+function helperA2() { return helperA1() + 1; }
+function helperA3() { return helperA2() * 2; }
+function helperA4() { return helperA3() + 5; }
+function publicA() { return helperA4(); }
+function helperB1() { return 10; }
+function helperB2() { return helperB1() + 10; }
+function helperB3() { return helperB2() * 20; }
+function helperB4() { return helperB3() + 50; }
+function publicB() { return helperB4(); }
+console.log(publicA() + publicB());
+"#;
+    let unpack_with_maps = |emit_source_map| {
+        unpack_raw(
+            source,
+            &DecompileOptions {
+                filename: "bundle.js".to_string(),
+                heuristic_split: true,
+                level: RewriteLevel::Aggressive,
+                emit_source_map,
+                ..Default::default()
+            },
+        )
+        .expect("raw unpack should succeed")
+    };
+    let output = unpack_with_maps(false);
+
+    let nested = output
+        .provenance
+        .iter()
+        .filter(|entry| entry.filename.starts_with("entry/"))
+        .map(|entry| (entry.filename.as_str(), range_text(source, entry)))
+        .collect::<Vec<_>>();
+    let family = |marker: &str| {
+        nested
+            .iter()
+            .find(|(_, texts)| texts.iter().any(|text| text.contains(marker)))
+            .unwrap_or_else(|| panic!("no nested module covers {marker}: {nested:?}"))
+            .1
+            .join("\n")
+    };
+    assert!(
+        !family("function helperA1").contains("helperB1"),
+        "{nested:#?}"
+    );
+    assert!(
+        !family("function helperB1").contains("helperA1"),
+        "{nested:#?}"
+    );
+
+    let entry = range_text(source, provenance_for(&output.provenance, "entry.js")).join("\n");
+    assert!(entry.contains("console.log(publicA() + publicB())"));
+    assert!(!entry.contains("function helper"), "{entry}");
+
+    assert_eq!(
+        output.provenance,
+        unpack_with_maps(true).provenance,
+        "requesting output source maps must not change provenance"
+    );
+}
+
+#[test]
+fn nested_scope_split_separates_the_declarators_of_one_statement() {
+    let source = r#"
+(self.webpackChunk_N_E = self.webpackChunk_N_E || []).push([
+  [0],
+  {
+    100: function(module, exports, require) {
+      "use strict";
+      const helperA1 = () => 1, helperA2 = () => helperA1() + 1, helperA3 = () => helperA2() * 2, helperA4 = () => helperA3() + 5, publicA = () => helperA4(), helperB1 = () => 10, helperB2 = () => helperB1() + 10, helperB3 = () => helperB2() * 20, helperB4 = () => helperB3() + 50, publicB = () => helperB4();
+      const result = publicA() + publicB();
+      require.r(exports);
+      require.d(exports, {
+        result: function() { return result; }
+      });
+    }
+  }
+]);
+"#;
+    let output = unpack_raw(
+        source,
+        &DecompileOptions {
+            filename: "chunk.js".to_string(),
+            heuristic_split: true,
+            level: RewriteLevel::Aggressive,
+            ..Default::default()
+        },
+    )
+    .expect("raw unpack should succeed");
+
+    let text =
+        |filename| range_text(source, provenance_for(&output.provenance, filename)).join("\n");
+    let parent = text("module-100.js");
+    let child = text("module-100/chunk_helperA1.js");
+    assert!(
+        child.contains("helperA1 =") && !child.contains("helperB1 ="),
+        "{child}"
+    );
+    assert!(
+        parent.contains("helperB1 =") && !parent.contains("helperA1 ="),
+        "{parent}"
+    );
+}
