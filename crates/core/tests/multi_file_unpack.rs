@@ -3,7 +3,12 @@ use crate::common;
 use std::fs;
 
 use wakaru_core::driver::test_support::{unpack, unpack_files, unpack_files_raw, UnpackInput};
-use wakaru_core::driver::{prepare_unpack_input, unpack_prepared_inputs};
+use wakaru_core::driver::{
+    link_imported_lazy_helpers, prepare_unpack_input, prepare_unpack_input_with_policy,
+    unpack_prepared_inputs, unpack_prepared_inputs_with_policy, InputHelperExports,
+    ScopeHoistPolicy,
+};
+use wakaru_core::rules::RewriteLevel;
 use wakaru_core::{validate_output_modules, DecompileOptions};
 
 fn fixture(path: &str) -> String {
@@ -6729,6 +6734,108 @@ fn helper_import_with_a_url_suffix_and_no_such_input_still_warns() {
                 if warning.starts_with("entry.js: ") && warning.contains(&format!("{specifier:?}"))),
             "{warnings:?}"
         );
+    }
+}
+
+/// A chunk with one factory of an imported helper and a concatenated body
+/// whose parts read other inputs: statically, by `import()`, and from another
+/// directory.
+const SPLIT_CONSUMER_CONCATENATED: &str = r#"import{b as e,d as w}from"./chunk-runtime.js?v=1";import{unit}from"../lib/unit.js";import{step}from"./step.js";
+var l=e((f,o)=>{o.exports={label:"alpha-provider"}});
+function a1(){return w(step).default}
+function a2(){return a1()+1}
+function a3(){return a2()*2}
+function a4(){return a3()+5}
+function firstTotal(){return a4()}
+function b1(){return unit+10}
+function b2(){return b1()+10}
+function b3(){return b2()*20}
+function b4(){return b3()+50}
+function secondTotal(){return b4()}
+function c1(){return import("./step.js")}
+function c2(){return c1()}
+function c3(){return c2()}
+function c4(){return c3()}
+function loadStep(){return c4()}
+const total=firstTotal()+secondTotal();
+console.log(total,l().label,await loadStep());
+export{total};
+"#;
+
+#[test]
+fn concatenated_body_beside_imported_helpers_splits_again() {
+    let files = [
+        ("app/assets/page.js", SPLIT_CONSUMER_CONCATENATED),
+        ("app/assets/chunk-runtime.js", SPLIT_RUNTIME_MINIFIED),
+        ("app/assets/step.js", "export const step = 7;\n"),
+        ("app/lib/unit.js", "export const unit = 1;\n"),
+    ];
+    for (policy, level) in [
+        (ScopeHoistPolicy::Inspect, RewriteLevel::Standard),
+        (ScopeHoistPolicy::Recursive, RewriteLevel::Aggressive),
+    ] {
+        for raw in [false, true] {
+            let mut inputs: Vec<_> = files
+                .iter()
+                .map(|(filename, source)| {
+                    prepare_unpack_input_with_policy(
+                        filename.to_string(),
+                        source.to_string(),
+                        !raw,
+                        policy,
+                        false,
+                    )
+                    .expect("input should prepare")
+                })
+                .collect();
+            let exports: Vec<InputHelperExports> =
+                inputs.iter().map(|input| input.helper_exports()).collect();
+            for input in &mut inputs {
+                let warnings = link_imported_lazy_helpers(input, &exports).expect("links");
+                assert!(warnings.is_empty(), "{warnings:?}");
+            }
+            let options = DecompileOptions {
+                level,
+                ..Default::default()
+            };
+            let modules: Vec<(String, String)> =
+                unpack_prepared_inputs_with_policy(inputs, options, raw, policy)
+                    .expect("inputs should unpack")
+                    .modules
+                    .into_iter()
+                    .map(|module| (module.filename, module.code))
+                    .collect();
+
+            // Raw output is flat: the entry keeps its provisional name.
+            let children = if raw { "entry/" } else { "assets/page/entry/" };
+            let child_holding = |needle: &str| {
+                modules
+                    .iter()
+                    .find(|(name, code)| name.contains(children) && code.contains(needle))
+                    .unwrap_or_else(|| {
+                        panic!("{policy:?} raw={raw}: no child holds {needle}: {modules:#?}")
+                    })
+            };
+            let up = if raw { "../" } else { "../../" };
+            let (_, first) = child_holding("a1()");
+            assert!(
+                first.contains(&format!("from \"{up}chunk-runtime.js?v=1\""))
+                    && first.contains(&format!("from \"{up}step.js\"")),
+                "{first}"
+            );
+            let (_, second) = child_holding("unit + 10");
+            assert!(
+                second.contains(&format!("from \"{up}../lib/unit.js\"")),
+                "{second}"
+            );
+            let (_, load) = child_holding("import(");
+            assert!(load.contains(&format!("import(\"{up}step.js\")")), "{load}");
+            // Raw output drops the inputs' directories, so `../lib` names no
+            // output there, in the unsplit module either.
+            if !raw {
+                assert_valid_module_graph(&modules);
+            }
+        }
     }
 }
 

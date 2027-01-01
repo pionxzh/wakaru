@@ -28,29 +28,34 @@ pub(super) fn maybe_split_scope_hoisted_modules(
     positions: SourcePositions,
     level: RewriteLevel,
 ) -> UnpackResult {
+    if !enabled {
+        return result;
+    }
     maybe_split_scope_hoisted_modules_excluding(
         result,
-        enabled,
         render_mode,
         &HashSet::default(),
         positions,
         level,
         None,
+        false,
     )
 }
 
+/// With `moves_to_public_path`, the bundle's modules move below their input's
+/// public path later, and [`super::filename_recovery::rewrite_import_sources_after_move`]
+/// reads every specifier that names no module of the bundle as the input wrote
+/// it. The children then carry such a specifier unchanged, as the detector's
+/// own modules do; otherwise it is rebased to the child's directory here.
 pub(super) fn maybe_split_scope_hoisted_modules_excluding(
     result: UnpackResult,
-    enabled: bool,
     render_mode: scope_hoist::ScopeHoistRenderMode,
     excluded_filenames: &HashSet<String>,
     positions: SourcePositions,
     level: RewriteLevel,
     by_source: Option<&InputOrigin>,
+    moves_to_public_path: bool,
 ) -> UnpackResult {
-    if !enabled {
-        return result;
-    }
     // Splitting along an input map's files links the modules without cycle
     // merging, so only the inspection policy uses it.
     let by_source = by_source.filter(|origin| {
@@ -75,21 +80,12 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
             if let Some(split) =
                 split_nested_module_by_source(&module, origin, &taken, positions, level)
             {
-                let split_modules = adopt_source_split(&module, split.modules);
+                let outside = OutsideImports::of(&module, &taken, moves_to_public_path);
+                let split_modules = adopt_source_split(&module, split.modules, &outside);
                 let mut available_filenames = taken.clone();
                 available_filenames
                     .extend(split_modules.iter().map(|module| module.filename.clone()));
-                // A specifier the unsplit module could not resolve either
-                // (an id outside the input) may stay unresolved.
-                available_filenames.extend(
-                    extract_static_relative_imports(&module.code)
-                        .into_iter()
-                        .filter_map(|spec| {
-                            resolve_relative_module_filename(&module.filename, &spec)
-                        })
-                        .filter(|filename| !taken.contains(filename)),
-                );
-                if scope_split_imports_resolve(&split_modules, &available_filenames)
+                if scope_split_imports_resolve(&split_modules, &available_filenames, &outside)
                     && scope_split_modules_parse(&split_modules)
                 {
                     did_split = true;
@@ -100,14 +96,19 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
             }
         }
         match split_nested_scope_hoisted_module(&module, render_mode, positions, level) {
-            Some(split) => {
+            // The split names its modules before it is namespaced, and a
+            // specifier of the parent that spells such a name would then read
+            // as an import of that module.
+            Some(split) if !imports_a_split_name(&module, &split.modules) => {
                 let parent_filename = module.filename.clone();
-                let split_modules = namespace_scope_hoisted_split(&module, split.modules);
+                let outside =
+                    OutsideImports::of(&module, &original_filenames, moves_to_public_path);
+                let split_modules = namespace_scope_hoisted_split(&module, split.modules, &outside);
                 let mut available_filenames = original_filenames.clone();
                 available_filenames.remove(&parent_filename);
                 available_filenames
                     .extend(split_modules.iter().map(|module| module.filename.clone()));
-                if scope_split_imports_resolve(&split_modules, &available_filenames)
+                if scope_split_imports_resolve(&split_modules, &available_filenames, &outside)
                     && scope_split_modules_parse(&split_modules)
                 {
                     did_split = true;
@@ -126,6 +127,46 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
         external_consumers: result.external_consumers,
         format: result.format,
     }
+}
+
+/// The imports of a module, before it is split, that name no module of its
+/// bundle: another input, or an id outside the input. A split may keep them;
+/// any other import its modules hold must resolve.
+#[derive(Default)]
+struct OutsideImports {
+    /// The specifiers as written, when the children carry them unchanged
+    /// (see [`maybe_split_scope_hoisted_modules_excluding`]).
+    carried: HashSet<String>,
+    /// The paths they resolve to from the unsplit module.
+    targets: HashSet<String>,
+}
+
+impl OutsideImports {
+    fn of(
+        module: &UnpackedModule,
+        bundle_filenames: &HashSet<String>,
+        moves_to_public_path: bool,
+    ) -> Self {
+        let mut outside = Self::default();
+        for specifier in extract_static_relative_imports(&module.code) {
+            let target = resolve_relative_module_filename(&module.filename, &specifier);
+            if bundle_filenames.contains(&target) {
+                continue;
+            }
+            outside.targets.insert(target);
+            if moves_to_public_path {
+                outside.carried.insert(specifier);
+            }
+        }
+        outside
+    }
+}
+
+fn imports_a_split_name(parent: &UnpackedModule, split_modules: &[UnpackedModule]) -> bool {
+    extract_static_relative_imports(&parent.code)
+        .iter()
+        .filter_map(|specifier| specifier.strip_prefix("./"))
+        .any(|name| split_modules.iter().any(|module| module.filename == name))
 }
 
 fn split_nested_scope_hoisted_module(
@@ -268,6 +309,7 @@ fn source_output_filename(source: &str) -> String {
 fn adopt_source_split(
     parent: &UnpackedModule,
     split_modules: Vec<UnpackedModule>,
+    outside: &OutsideImports,
 ) -> Vec<UnpackedModule> {
     split_modules
         .into_iter()
@@ -285,8 +327,12 @@ fn adopt_source_split(
                 module.is_entry = parent.is_entry;
             } else {
                 module.id = format!("{}/{}", parent.id, module.id);
-                let edits =
-                    rebase_relative_imports(&module.code, &parent.filename, &module.filename);
+                let edits = rebase_relative_imports(
+                    &module.code,
+                    &parent.filename,
+                    &module.filename,
+                    &outside.carried,
+                );
                 apply_text_edits(&mut module, edits);
             }
             module
@@ -295,38 +341,19 @@ fn adopt_source_split(
 }
 
 /// Edits that rewrite each relative specifier of `code`, written for a module
-/// at `from_filename`, for a module at `to_filename` instead.
+/// at `from_filename`, for a module at `to_filename` instead. Those in
+/// `carried` stay as written.
 fn rebase_relative_imports(
     code: &str,
     from_filename: &str,
     to_filename: &str,
+    carried: &HashSet<String>,
 ) -> Vec<(usize, usize, String)> {
-    let from_dir: Vec<&str> = from_filename
-        .rsplit_once('/')
-        .map(|(dir, _)| dir.split('/').filter(|part| !part.is_empty()).collect())
-        .unwrap_or_default();
     scan_static_relative_imports(code)
         .into_iter()
+        .filter(|import| !carried.contains(&import.specifier))
         .filter_map(|import| {
-            // The target relative to the output root; `..` segments that
-            // climb above it stay in front.
-            let mut climbs = 0usize;
-            let mut parts: Vec<&str> = from_dir.clone();
-            for part in import.specifier.split('/') {
-                match part {
-                    "" | "." => {}
-                    ".." => {
-                        if parts.pop().is_none() {
-                            climbs += 1;
-                        }
-                    }
-                    part => parts.push(part),
-                }
-            }
-            let target = std::iter::repeat_n("..", climbs)
-                .chain(parts)
-                .collect::<Vec<_>>()
-                .join("/");
+            let target = relative_target(from_filename, &import.specifier);
             let rebased = scope_hoist::relative_import_specifier(to_filename, &target);
             (rebased != import.specifier).then_some((import.start, import.end, rebased))
         })
@@ -465,6 +492,7 @@ fn references_commonjs_wrapper(
 fn namespace_scope_hoisted_split(
     parent: &UnpackedModule,
     split_modules: Vec<UnpackedModule>,
+    outside: &OutsideImports,
 ) -> Vec<UnpackedModule> {
     let (_, parent_stem, parent_basename) = split_parent_path_parts(&parent.filename);
     let entry_import_dir = parent_stem;
@@ -498,7 +526,12 @@ fn namespace_scope_hoisted_split(
         } else {
             module.id = format!("{}/{}", parent.id, module.id);
             module.filename = public_path_child_filename(&parent.filename, &module.filename);
-            scope_child_import_edits(&module.code, &parent_basename, &child_filenames)
+            scope_child_import_edits(
+                &module.code,
+                &parent_basename,
+                &child_filenames,
+                &outside.carried,
+            )
         };
         apply_text_edits(&mut module, edits);
         modules.push(module);
@@ -650,19 +683,24 @@ fn scope_child_import_edits(
     code: &str,
     parent_basename: &str,
     child_filenames: &HashSet<String>,
+    carried: &HashSet<String>,
 ) -> Vec<(usize, usize, String)> {
     scan_static_relative_imports(code)
         .into_iter()
+        .filter(|import| !carried.contains(&import.specifier))
         .filter_map(|import| {
             if import.specifier == "./entry.js" {
                 return Some((import.start, import.end, format!("../{parent_basename}")));
             }
 
-            let child_or_sibling = import.specifier.strip_prefix("./")?;
-            if child_filenames.contains(child_or_sibling) {
+            // A child sits one directory below its parent, whose directory
+            // every specifier but a child's name is written from.
+            let specifier = import.specifier.as_str();
+            let from_parent = specifier.strip_prefix("./").unwrap_or(specifier);
+            if child_filenames.contains(from_parent) {
                 return None;
             }
-            Some((import.start, import.end, format!("../{child_or_sibling}")))
+            Some((import.start, import.end, format!("../{from_parent}")))
         })
         .collect()
 }
@@ -670,13 +708,24 @@ fn scope_child_import_edits(
 fn scope_split_imports_resolve(
     modules: &[UnpackedModule],
     available_filenames: &HashSet<String>,
+    outside: &OutsideImports,
 ) -> bool {
+    // An outside import of a path that a split module now has would read as a
+    // link to that module.
+    if modules
+        .iter()
+        .any(|module| outside.targets.contains(&module.filename))
+    {
+        return false;
+    }
     modules.iter().all(|module| {
         extract_static_relative_imports(&module.code)
             .into_iter()
             .all(|spec| {
-                resolve_relative_module_filename(&module.filename, &spec)
-                    .is_some_and(|filename| available_filenames.contains(&filename))
+                let target = resolve_relative_module_filename(&module.filename, &spec);
+                available_filenames.contains(&target)
+                    || outside.targets.contains(&target)
+                    || outside.carried.contains(&spec)
             })
     })
 }
@@ -737,13 +786,15 @@ fn scan_static_relative_imports(code: &str) -> Vec<StaticRelativeImport> {
                 continue;
             }
         } else if starts_with_keyword(code, index, "import") {
-            if let Some(import) = scan_quoted_specifier(code, skip_ascii_ws(code, index + 6)) {
+            let import = scan_quoted_specifier(code, skip_ascii_ws(code, index + 6))
+                .or_else(|| scan_call_specifier(code, index + 6));
+            if let Some(import) = import {
                 imports.push(import);
                 index += 6;
                 continue;
             }
         } else if starts_with_keyword(code, index, "require") {
-            if let Some(import) = scan_require_specifier(code, index + 7) {
+            if let Some(import) = scan_call_specifier(code, index + 7) {
                 imports.push(import);
                 index += 7;
                 continue;
@@ -785,7 +836,9 @@ fn skip_ascii_ws(code: &str, mut index: usize) -> usize {
     index
 }
 
-fn scan_require_specifier(code: &str, index: usize) -> Option<StaticRelativeImport> {
+/// The specifier of a `require(...)` or `import(...)` call whose arguments
+/// start at `index`.
+fn scan_call_specifier(code: &str, index: usize) -> Option<StaticRelativeImport> {
     let index = skip_ascii_ws(code, index);
     if code.as_bytes().get(index) != Some(&b'(') {
         return None;
@@ -858,31 +911,42 @@ fn skip_block_comment(code: &str, index: usize) -> usize {
         .unwrap_or(code.len())
 }
 
-fn resolve_relative_module_filename(current_filename: &str, specifier: &str) -> Option<String> {
-    let normalized_current = current_filename.replace('\\', "/");
-    let mut parts: Vec<&str> = normalized_current
+/// The path `specifier`, written in `from_filename`, names relative to the
+/// output root. `..` segments that climb above the root stay in front.
+fn relative_target(from_filename: &str, specifier: &str) -> String {
+    let normalized = from_filename.replace('\\', "/");
+    let mut climbs = 0usize;
+    let mut parts: Vec<&str> = normalized
         .rsplit_once('/')
         .map(|(parent, _)| parent.split('/').filter(|part| !part.is_empty()).collect())
         .unwrap_or_default();
-
     for part in specifier.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                parts.pop()?;
+                if parts.pop().is_none() {
+                    climbs += 1;
+                }
             }
             part => parts.push(part),
         }
     }
+    std::iter::repeat_n("..", climbs)
+        .chain(parts)
+        .collect::<Vec<_>>()
+        .join("/")
+}
 
-    let mut resolved = parts.join("/");
+/// [`relative_target`] with `.js` added when the path has no script extension.
+fn resolve_relative_module_filename(current_filename: &str, specifier: &str) -> String {
+    let mut resolved = relative_target(current_filename, specifier);
     let has_script_extension = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]
         .iter()
         .any(|extension| resolved.ends_with(extension));
     if !has_script_extension {
         resolved.push_str(".js");
     }
-    Some(resolved)
+    resolved
 }
 
 #[cfg(test)]
@@ -916,6 +980,7 @@ mod tests {
             r#"import a from "./lib/a.js"; require("../vendor/b.js"); import "./c.js";"#,
             "src/entry.js",
             "src/feature/deep/child.js",
+            &HashSet::default(),
         );
         let rebased: Vec<&str> = edits.iter().map(|(_, _, new)| new.as_str()).collect();
         assert_eq!(
@@ -923,19 +988,30 @@ mod tests {
             ["../../lib/a.js", "../../../vendor/b.js", "../../c.js"]
         );
         // A specifier that climbs above the output root keeps climbing.
-        let edits = rebase_relative_imports(r#"import x from "../x.js";"#, "entry.js", "a/b.js");
+        let source = r#"import x from "../x.js"; const y = import("./y.js");"#;
+        let edits = rebase_relative_imports(source, "entry.js", "a/b.js", &HashSet::default());
         assert_eq!(edits[0].2, "../../x.js");
+        assert_eq!(edits[1].2, "../y.js");
+        // One the public-path move reads as the input wrote it stays.
+        let carried = HashSet::from_iter(["../x.js".to_string()]);
+        let edits = rebase_relative_imports(source, "entry.js", "a/b.js", &carried);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].2, "../y.js");
     }
 
     #[test]
     fn script_extensions_resolve_as_written() {
         assert_eq!(
-            resolve_relative_module_filename("src/app/view.js", "../Shell.jsx").as_deref(),
-            Some("src/Shell.jsx")
+            resolve_relative_module_filename("src/app/view.js", "../Shell.jsx"),
+            "src/Shell.jsx"
         );
         assert_eq!(
-            resolve_relative_module_filename("src/app/view.js", "./data.json").as_deref(),
-            Some("src/app/data.json.js")
+            resolve_relative_module_filename("src/app/view.js", "./data.json"),
+            "src/app/data.json.js"
+        );
+        assert_eq!(
+            resolve_relative_module_filename("view.js", "../lib/a.js"),
+            "../lib/a.js"
         );
     }
 
@@ -1070,6 +1146,121 @@ mod tests {
         );
     }
 
+    /// The nested fixture with one helper that reads an import of `source`.
+    fn nested_fixture_importing(source: &str) -> String {
+        format!(
+            "import {{ seed }} from \"{source}\";\n{}",
+            nested_scope_hoist_fixture().replace("return 1;", "return seed;")
+        )
+    }
+
+    fn split_nested(code: String, moves_to_public_path: bool) -> Vec<UnpackedModule> {
+        maybe_split_scope_hoisted_modules_excluding(
+            UnpackResult {
+                modules: vec![UnpackedModule {
+                    id: "100".to_string(),
+                    code,
+                    filename: "module-100.js".to_string(),
+                    ..Default::default()
+                }],
+                report_import_cycle_warnings: true,
+                external_consumers: false,
+                format: BundleFormat::Esbuild,
+            },
+            scope_hoist::ScopeHoistRenderMode::Executable,
+            &HashSet::default(),
+            SourcePositions::Discard,
+            RewriteLevel::Aggressive,
+            None,
+            moves_to_public_path,
+        )
+        .modules
+    }
+
+    #[test]
+    fn nested_split_keeps_an_import_from_outside_the_bundle() {
+        for (source, rebased) in [
+            ("./shared.js", "../shared.js"),
+            ("./shared.js?v=1", "../shared.js?v=1"),
+            ("../lib/shared.js", "../../lib/shared.js"),
+        ] {
+            // Modules that move to a public path later keep the specifier as
+            // the input wrote it: the move rebases it from the input's path.
+            for (moves_to_public_path, expected) in [(false, rebased), (true, source)] {
+                let modules = split_nested(nested_fixture_importing(source), moves_to_public_path);
+                assert!(modules.len() > 1, "{source} keeps the module whole");
+                let child = modules
+                    .iter()
+                    .find(|module| module.code.contains("return seed"))
+                    .expect("one child holds the helper");
+                assert!(child.filename.starts_with("module-100/"));
+                assert!(
+                    child.code.contains(&format!("from \"{expected}\"")),
+                    "{expected}:\n{}",
+                    child.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nested_split_is_refused_when_the_module_imports_a_split_name() {
+        // The split gives these names and this path to its own modules, so
+        // the import could not be told from a link.
+        let split = split_nested(nested_fixture_importing("./shared.js"), false);
+        assert!(split
+            .iter()
+            .any(|module| module.filename == "module-100/chunk_helperA1.js"));
+        for source in [
+            "./chunk_helperA1.js",
+            "./entry.js",
+            "./module-100/chunk_helperA1.js",
+        ] {
+            for moves_to_public_path in [false, true] {
+                let modules = split_nested(nested_fixture_importing(source), moves_to_public_path);
+                assert_eq!(modules.len(), 1, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_only_the_split_has_must_resolve() {
+        let parent = UnpackedModule {
+            code: "import { seed } from \"./shared.js\";".to_string(),
+            filename: "module-100.js".to_string(),
+            ..Default::default()
+        };
+        let bundle = HashSet::from_iter([parent.filename.clone()]);
+        for moves_to_public_path in [false, true] {
+            let outside = OutsideImports::of(&parent, &bundle, moves_to_public_path);
+            let resolves = |child_import: &str| {
+                let split = vec![
+                    UnpackedModule {
+                        is_entry: true,
+                        code: "import { a } from \"./chunk_a.js\";".to_string(),
+                        filename: "entry.js".to_string(),
+                        ..Default::default()
+                    },
+                    UnpackedModule {
+                        code: format!(
+                            "import {{ seed }} from \"./shared.js\"; import \"{child_import}\"; export const a = seed;"
+                        ),
+                        filename: "chunk_a.js".to_string(),
+                        ..Default::default()
+                    },
+                ];
+                let modules = namespace_scope_hoisted_split(&parent, split, &outside);
+                let available = modules
+                    .iter()
+                    .map(|module| module.filename.clone())
+                    .collect();
+                scope_split_imports_resolve(&modules, &available, &outside)
+            };
+            assert!(resolves("./entry.js"));
+            assert!(!resolves("./chunk_gone.js"));
+        }
+    }
+
     #[test]
     fn nested_inspection_split_keeps_cyclic_clusters_separate() {
         let split = |render_mode| {
@@ -1150,7 +1341,8 @@ export const value = init + 1;
             },
         ];
 
-        let modules = namespace_scope_hoisted_split(&parent, split_modules);
+        let outside = OutsideImports::default();
+        let modules = namespace_scope_hoisted_split(&parent, split_modules, &outside);
         assert_eq!(modules[0].id, "11111");
         assert_eq!(modules[0].filename, "module-11111.js");
         assert!(
@@ -1200,10 +1392,14 @@ export const value = init + 1;
             .map(|module| module.filename.clone())
             .collect();
         available.insert("module-44444.js".to_string());
-        assert!(scope_split_imports_resolve(&modules, &available));
+        assert!(scope_split_imports_resolve(&modules, &available, &outside));
 
         let missing_entry = HashSet::from_iter(["module-11111/chunk_value.js".to_string()]);
-        assert!(!scope_split_imports_resolve(&modules, &missing_entry));
+        assert!(!scope_split_imports_resolve(
+            &modules,
+            &missing_entry,
+            &outside
+        ));
     }
 
     #[test]
@@ -1250,7 +1446,8 @@ export const value = init + 1;
             },
         ];
 
-        let modules = namespace_scope_hoisted_split(&parent, split_modules);
+        let outside = OutsideImports::default();
+        let modules = namespace_scope_hoisted_split(&parent, split_modules, &outside);
         assert_eq!(modules[0].source_ranges, vec![(110, 120)]);
         assert_eq!(modules[1].source_ranges, vec![(120, 130)]);
         assert_eq!(modules[0].inspection_context_ranges, vec![(100, 130)]);
@@ -1277,6 +1474,7 @@ export const value = init + 1;
                 inspection_context_ranges: vec![(0, 30)],
                 ..Default::default()
             }],
+            &outside,
         );
         assert_eq!(without_map[0].source_ranges, vec![(500, 600)]);
         assert!(without_map[0].inspection_context_ranges.is_empty());

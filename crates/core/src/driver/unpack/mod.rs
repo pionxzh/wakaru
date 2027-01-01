@@ -768,6 +768,7 @@ fn unpack_prepared_inputs_impl(
                         scope_hoist_policy.render_mode(),
                         options.level,
                         origins.last().and_then(Option::as_deref),
+                        public_paths.facade.contains_key(&input_id),
                     )?
                 };
                 let (result, prepared, module_failures, module_notes) = detected.into_parts();
@@ -1265,6 +1266,7 @@ fn maybe_split_detected_bundle(
     render_mode: scope_hoist::ScopeHoistRenderMode,
     level: RewriteLevel,
     origin: Option<&source_index::InputOrigin>,
+    moves_to_public_path: bool,
 ) -> Result<DetectedBundle> {
     if !split_nested_scope && !materialize {
         return Ok(result);
@@ -1278,12 +1280,12 @@ fn maybe_split_detected_bundle(
             .collect::<HashSet<_>>();
         detected.result = maybe_split_scope_hoisted_modules_excluding(
             detected.result,
-            true,
             render_mode,
             &excluded,
             SourcePositions::from_output_source_maps(materialize),
             level,
             origin,
+            moves_to_public_path,
         );
         detected.prepared = std::iter::repeat_with(|| None)
             .take(detected.result.modules.len())

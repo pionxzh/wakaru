@@ -1406,10 +1406,20 @@ fallback is on by default for `--unpack` (disabled by `--unpack=strict`) and
 requires a minimum declaration count plus at least two clusters; otherwise
 the file goes through single-file decompile. The same splitter also runs on
 detected modules to break up scope-hoisted chunks nested inside another
-bundle format (aggressive level only). That nested split writes the parent and
+bundle format (at aggressive level, and at any level under
+`--unpack=inspect`). That nested split writes the parent and
 its children as ES modules linked by `import`, so it leaves a module whole
 when the module, run through `UnEsm` and the late factory-IIFE recovery, still
 references a free `module` or `exports` other than as a `typeof` operand.
+The split is also dropped when a module it makes imports a relative path that
+no module of the bundle has, unless the unsplit module already imported that
+path: another input (a shared runtime chunk), or an id outside the input.
+When the bundle's modules move below their input's public path, a child
+carries such a specifier as the input wrote it and the move rebases it, as it
+does for the detector's own modules; otherwise the split rebases it to the
+child's directory. A module that imports `./entry.js`, or a path the split
+gives to one of its own modules, stays whole, because that import would read
+as a link to the split.
 
 A classic script can declare one function name more than once. Concatenated
 scripts that each carry their own inline transpiler helpers have this shape
