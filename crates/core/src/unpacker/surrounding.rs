@@ -124,6 +124,14 @@ impl SurroundingCode {
         self.before.is_empty() && self.after.is_empty()
     }
 
+    /// The code has ES module exports: they, and not the bundle's entry, are
+    /// what entry.js exports.
+    pub(super) fn has_module_exports(&self) -> bool {
+        self.before.iter().chain(&self.after).any(|item| {
+            matches!(item, ModuleItem::ModuleDecl(decl) if !matches!(decl, ModuleDecl::Import(_)))
+        })
+    }
+
     /// The spans of the code entry.js holds.
     pub(super) fn spans(&self) -> impl Iterator<Item = Span> + '_ {
         let before: &[ModuleItem] = if self.prelude.is_some() {

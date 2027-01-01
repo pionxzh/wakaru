@@ -3098,12 +3098,13 @@ struct EntryEmitter<'a> {
 }
 
 impl EntryEmitter<'_> {
-    /// The entry's source ranges and code.
+    /// The entry's source ranges and code. The object `exports_sym` becomes
+    /// entry.js's `exports`, unless the surrounding code has exports itself.
     fn emit(
         &self,
-        body_stmts: Vec<Stmt>,
+        mut body_stmts: Vec<Stmt>,
         require_sym: Atom,
-        exports_sym: Option<Atom>,
+        mut exports_sym: Option<Atom>,
     ) -> (Vec<(u32, u32)>, Option<MappedCode>) {
         let ranges = spans_byte_ranges(
             self.cm,
@@ -3112,6 +3113,14 @@ impl EntryEmitter<'_> {
                 .map(Spanned::span)
                 .chain(self.surrounding.spans()),
         );
+        if self.surrounding.has_module_exports() {
+            if let Some(binding) = exports_sym
+                .take()
+                .filter(|binding| stmts_reference_ident(&body_stmts, binding))
+            {
+                declare_empty_object(&mut body_stmts, binding);
+            }
+        }
         let (mut synthetic_module, _, top_level_mark) = normalize_extracted_webpack_entry_module(
             body_stmts,
             self.id_to_filename,
@@ -3145,6 +3154,37 @@ impl EntryEmitter<'_> {
         .ok();
         (ranges, code)
     }
+}
+
+/// Declares `const binding = {}` after the directives of `stmts`.
+fn declare_empty_object(stmts: &mut Vec<Stmt>, binding: Atom) {
+    let declaration = VarDecl {
+        kind: VarDeclKind::Const,
+        decls: vec![VarDeclarator {
+            span: DUMMY_SP,
+            name: Pat::Ident(Ident::new_no_ctxt(binding, DUMMY_SP).into()),
+            init: Some(Box::new(Expr::Object(ObjectLit {
+                span: DUMMY_SP,
+                props: Vec::new(),
+            }))),
+            definite: false,
+        }],
+        ..Default::default()
+    };
+    stmts.insert(
+        directive_count(stmts),
+        Stmt::Decl(Decl::Var(Box::new(declaration))),
+    );
+}
+
+fn directive_count(stmts: &[Stmt]) -> usize {
+    stmts
+        .iter()
+        .take_while(|stmt| {
+            matches!(stmt, Stmt::Expr(ExprStmt { expr, .. })
+                if matches!(&**expr, Expr::Lit(Lit::Str(_))))
+        })
+        .count()
 }
 
 /// Normalize a webpack5 runtime entry body into a standalone module.
@@ -3856,19 +3896,20 @@ fn is_true_literal(expr: &Expr) -> bool {
     }
 }
 
-/// The body of a library build's strict-mode entry wrapper: the startup
-/// region `region` (its first statement declaring the exports object
-/// `binding` alone) is the wrapper `(() => { "use strict"; … })()` and a
-/// hand-off ([`strip_library_exports_handoff`]), and the wrapper's body
-/// passes the object to webpack's export helpers and uses it nowhere else.
+/// The body of the strict-mode entry wrapper after an exports object: the
+/// startup region `region` (its first statement declaring the object
+/// `binding` alone) is the wrapper `(() => { "use strict"; … })()`, in a
+/// library build followed by a hand-off ([`strip_library_exports_handoff`]),
+/// and the wrapper's body passes the object to webpack's export helpers and
+/// uses it nowhere else.
 /// Unwrapped, that body is the entry module and the object its `exports`.
 fn library_entry_wrapper_body(
     region: &[Stmt],
     require_sym: &Atom,
     binding: &Atom,
 ) -> Option<Vec<Stmt>> {
-    let stripped = strip_library_exports_handoff(region, binding)?;
-    let [anchor, wrapper] = stripped.as_slice() else {
+    let stripped = strip_library_exports_handoff(region, binding);
+    let [anchor, wrapper] = stripped.as_deref().unwrap_or(region) else {
         return None;
     };
     let body = extract_iife_stmt_body(wrapper)?;
@@ -3949,13 +3990,7 @@ fn open_global_library_entry(
         return None;
     }
 
-    let directives = body
-        .iter()
-        .take_while(|stmt| {
-            matches!(stmt, Stmt::Expr(ExprStmt { expr, .. })
-                if matches!(&**expr, Expr::Lit(Lit::Str(_))))
-        })
-        .count();
+    let directives = directive_count(body);
     let mut stmts = body[..directives].to_vec();
     stmts.push(anchor.clone());
     stmts.extend(body[directives..].iter().cloned());

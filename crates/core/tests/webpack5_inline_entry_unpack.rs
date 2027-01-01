@@ -1336,6 +1336,45 @@ fn library_entry_copying_unlisted_names_into_a_global_object_defines_them() {
 }
 
 #[test]
+fn strict_entry_wrapper_after_a_minified_exports_object_is_opened() {
+    // shape: producer webpack@5.111.1 mode=production target=node
+    // usedExports=false (Terser), ES module entry; runtime from
+    // `esm_library_bootstrap`. Nothing after the wrapper reads the object.
+    let source = strict_entry_library(
+        r#"let n={};(()=>{"use strict";t.r(n);var e=t(240);const o=e.q("run");window.started=o,t.d(n,["started",0,o])})()"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = assert_opened_entry(&pairs);
+    assert!(
+        entry.contains("import { q } from") && entry.contains("export const started"),
+        "the object is the entry's own exports, got:\n{entry}"
+    );
+}
+
+#[test]
+fn a_bundle_inside_an_es_module_does_not_export_its_entry() {
+    // shape: wild: an ES module bundler placed a webpack 5 bundle (the
+    // producer above) among its own code, whose exports are the file's.
+    let bundle = strict_entry_library(
+        r#"let n={};(()=>{"use strict";t.r(n);var e=t(240);const o=e.q("run");window.started=o,t.d(n,["default",0,o])})()"#,
+    );
+    let canonical = bundle
+        .replace("let n={}", "let __webpack_exports__={}")
+        .replace("t.r(n)", "t.r(__webpack_exports__)")
+        .replace("t.d(n,", "t.d(__webpack_exports__,");
+    for bundle in [bundle, canonical] {
+        let source = format!("{bundle}\nconst player = 1;\nexport default player;\n");
+        let pairs = expect_unpack(&source, "bundle.js");
+        let entry = assert_opened_entry(&pairs);
+        assert_eq!(
+            entry.matches("export ").count(),
+            1,
+            "only the code around the bundle exports, got:\n{entry}"
+        );
+    }
+}
+
+#[test]
 fn library_entry_wrapper_whose_binding_the_hand_off_also_names_stays_closed() {
     // shape: hypothetical (the entry declares a local named like the global
     // the hand-off writes).

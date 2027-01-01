@@ -486,14 +486,15 @@ the library's exports are the entry module's. This holds whether the entry
 code follows the anchor directly or sits in the strict-mode wrapper webpack
 places between the anchor and the hand-off
 (`let o = {}; (() => { "use strict"; r.r(o); r.d(o, {…}); … })(); module.exports = o`),
-whatever the anchor's name; the wrapper is unwrapped as above. The anchor
-stays a local when any other code reads it, when the hand-off's `module` or
-`exports` is a binding of the startup, or when the hand-off's alias or loop
-variable is used anywhere else. `entry.js` is then an ES module, so
-`require()` of it returns its namespace: the same export names, as live
-bindings rather than the copies `commonjs` and `commonjs-static` make, and
-with no `__esModule` property unless it has a default export (the bundle's
-library sets that property).
+whatever the anchor's name; the wrapper is unwrapped as above. So is a
+wrapper with no hand-off after it, when a build that keeps unused exports
+leaves the anchor behind. The anchor stays a local when any other code reads
+it, when the hand-off's `module` or `exports` is a binding of the startup,
+or when the hand-off's alias or loop variable is used anywhere else.
+`entry.js` is then an ES module, so `require()` of it returns its namespace:
+the same export names, as live bindings rather than the copies `commonjs`
+and `commonjs-static` make, and with no `__esModule` property unless it has
+a default export (the bundle's library sets that property).
 
 A library stored on a global (`output.library` of type `window`, `assign`, or
 `var`) hands the anchor to that global instead
@@ -504,9 +505,9 @@ body uses the anchor only through webpack's export helpers and none of its
 top-level bindings has a name that the statements after the wrapper mention;
 otherwise the wrapper stays.
 
-Entry declarations and side effects before
-an authored trailing call remain in `entry.js`, including entry expressions
-merged into the last runtime sequence. Terser can also merge the wrapper itself
+Entry declarations and side effects before an authored trailing call remain
+in `entry.js`, including entry expressions merged into the last runtime
+sequence. Terser can also merge the wrapper itself
 into that sequence (`r.d = ..., r.o = ..., (() => { ... })()`); the wrapper at
 the end of the sequence is unwrapped like a standalone one. Raw extraction uses
 the same boundary.
@@ -783,6 +784,10 @@ go to `entry.js` verbatim, in source order around the startup. When the
 startup only marks an entry module, `entry.js` is written anyway, with that
 module's `require` between the two parts. Directives and empty statements
 alone do not write `entry.js`.
+
+When the surrounding code has ES module exports (an ES module bundler placed
+a webpack bundle among its own code), those are the exports of `entry.js`. The
+bundle entry's exports object then stays a local.
 
 The entry's top-level bindings were bootstrap locals. One whose name the
 surrounding code declares at its top level or reads as a global is renamed,
