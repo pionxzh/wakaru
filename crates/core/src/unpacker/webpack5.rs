@@ -3236,10 +3236,11 @@ fn extract_trailing_entry_body(
         stmts: startup,
         require_sym,
         entry_declaration,
+        entry_functions,
     } = extract_webpack5_startup_region(bootstrap_body, modules_sym, require_plan)?;
     // The wrapper's body alone would lose a binding declared outside it; the
     // inline startup keeps the whole region with that declaration.
-    if entry_declaration.is_some() {
+    if entry_declaration.is_some() || !entry_functions.is_empty() {
         return None;
     }
     let entry_stmt = match startup.as_slice() {
@@ -3345,6 +3346,7 @@ fn extract_webpack5_inline_startup(
         stmts: entry_region,
         require_sym,
         entry_declaration,
+        entry_functions,
     } = extract_webpack5_startup_region(bootstrap_body, modules_sym, require_plan)?;
 
     // The anchor, when present, is the *first* statement of the startup section
@@ -3375,10 +3377,12 @@ fn extract_webpack5_inline_startup(
             // An entry that needs strict mode runs in a wrapper between the
             // declaration and the hand-off; its helper calls are not in the
             // startup scope, so the evidence above does not see them.
-            let wrapper_body =
-                (!evidence.helper && var_decl.decls.len() == 1 && entry_declaration.is_none())
-                    .then(|| library_entry_wrapper_body(&entry_region, &require_sym, &binding))
-                    .flatten();
+            let wrapper_body = (!evidence.helper
+                && var_decl.decls.len() == 1
+                && entry_declaration.is_none()
+                && entry_functions.is_empty())
+            .then(|| library_entry_wrapper_body(&entry_region, &require_sym, &binding))
+            .flatten();
             if let Some(body) = wrapper_body {
                 (body, Some(binding))
             } else if evidence.helper && !evidence.other_uses {
@@ -3386,7 +3390,9 @@ fn extract_webpack5_inline_startup(
                 // ...)`): drop the declaration and rename the binding to
                 // `exports` so the export helpers are recovered.
                 (without_anchor, Some(binding))
-            } else if !stmts_reference_ident(&without_anchor, &binding) {
+            } else if !stmts_reference_ident(&without_anchor, &binding)
+                && !functions_read_anchor(&entry_region[0], &binding, &entry_functions)
+            {
                 // A dead `__webpack_exports__ = {}` (app entries with no
                 // exports): drop the inert declaration, but do not rename.
                 (without_anchor, None)
@@ -3401,6 +3407,8 @@ fn extract_webpack5_inline_startup(
         None => (entry_region.clone(), None),
     };
 
+    // The declarations hoist, so the statements keep their order behind them.
+    let body_stmts: Vec<Stmt> = entry_functions.into_iter().chain(body_stmts).collect();
     // Require the recovered entry to actually call the require binding so a
     // bundle with no startup does not synthesize a bogus entry.
     if body_stmts.is_empty() || !stmts_call_require(&body_stmts, &require_sym) {
@@ -3940,18 +3948,26 @@ pub(super) fn extract_webpack5_startup_region(
         return None;
     }
 
+    let split = runtime_boundary
+        .as_ref()
+        .and_then(|boundary| boundary.seq_expr_idx);
+    let entry_functions =
+        entry_functions_in_runtime(&probe_stmts, startup_scan_from, split, &require_id);
     let entry_declaration = entry_declaration_in_runtime(
         &bootstrap_body.stmts,
         &probe_stmts,
         startup_scan_from,
-        runtime_boundary
-            .as_ref()
-            .and_then(|boundary| boundary.seq_expr_idx),
+        split,
+        &entry_functions,
     );
     Some(StartupRegion {
         stmts: entry_region,
         require_sym,
         entry_declaration,
+        entry_functions: entry_functions
+            .into_iter()
+            .map(|idx| bootstrap_body.stmts[idx].clone())
+            .collect(),
     })
 }
 
@@ -3961,6 +3977,79 @@ pub(super) struct StartupRegion {
     /// `var a, b;` for the entry's own bindings that a minifier declared in
     /// a runtime statement (see [`entry_declaration_in_runtime`]).
     pub(super) entry_declaration: Option<Stmt>,
+    /// The entry's function declarations that a minifier moved in front of
+    /// the runtime statements (see [`entry_functions_in_runtime`]).
+    pub(super) entry_functions: Vec<Stmt>,
+}
+
+/// The statements before the startup that declare an entry function. Terser's
+/// `hoist_funs` moves the function declarations of a scope to its top, so the
+/// functions of an entry inlined into the bootstrap land beside the require
+/// function, before the last `require.x = …` assignment.
+///
+/// The runtime cannot know a function of the entry, so a declaration is the
+/// entry's when nothing in the runtime reaches it: the other statements
+/// before the startup, the module table and the require function among them,
+/// and the functions these mention. The parameters are those of
+/// [`entry_declaration_in_runtime`].
+fn entry_functions_in_runtime(
+    probe: &[Stmt],
+    startup_from: usize,
+    split: Option<usize>,
+    require_id: &Id,
+) -> Vec<usize> {
+    let declarations: HashMap<Id, usize> = probe[..startup_from]
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, stmt)| match stmt {
+            Stmt::Decl(Decl::Fn(declaration)) => Some((declaration.ident.to_id(), idx)),
+            _ => None,
+        })
+        .filter(|(id, _)| id != require_id)
+        .collect();
+    if declarations.is_empty() {
+        return Vec::new();
+    }
+    let ids: HashSet<Id> = declarations.keys().cloned().collect();
+    let mut runtime = IdOccurrences {
+        ids: &ids,
+        counts: HashMap::default(),
+    };
+    for (idx, stmt) in probe[..startup_from].iter().enumerate() {
+        match (stmt, split) {
+            (Stmt::Decl(Decl::Fn(declaration)), _)
+                if declarations.contains_key(&declaration.ident.to_id()) => {}
+            (Stmt::Expr(ExprStmt { expr, .. }), Some(split)) if idx + 1 == startup_from => {
+                if let Expr::Seq(seq) = strip_parens(expr) {
+                    seq.exprs[..=split].visit_with(&mut runtime);
+                }
+            }
+            _ => stmt.visit_with(&mut runtime),
+        }
+    }
+    let mut pending: Vec<Id> = runtime.counts.keys().cloned().collect();
+    let mut reached: HashSet<Id> = HashSet::default();
+    while let Some(id) = pending.pop() {
+        let Some(idx) = declarations.get(&id) else {
+            continue;
+        };
+        if !reached.insert(id) {
+            continue;
+        }
+        let mut mentioned = IdOccurrences {
+            ids: &ids,
+            counts: HashMap::default(),
+        };
+        probe[*idx].visit_with(&mut mentioned);
+        pending.extend(mentioned.counts.into_keys());
+    }
+    let mut entry: Vec<usize> = declarations
+        .into_iter()
+        .filter(|(id, _)| !reached.contains(id))
+        .map(|(_, idx)| idx)
+        .collect();
+    entry.sort_unstable();
+    entry
 }
 
 /// The entry bindings a minifier declared in the runtime section: Terser
@@ -3973,12 +4062,14 @@ pub(super) struct StartupRegion {
 /// never mention its binding, and the startup region does. `probe` is
 /// `stmts` resolved, so bindings compare by identity; `startup_from` is the
 /// first startup statement, and `split`, when set, the last runtime
-/// expression of the sequence just before it.
+/// expression of the sequence just before it. `entry_functions` are the
+/// statements before it that belong to the entry.
 fn entry_declaration_in_runtime(
     stmts: &[Stmt],
     probe: &[Stmt],
     startup_from: usize,
     split: Option<usize>,
+    entry_functions: &[usize],
 ) -> Option<Stmt> {
     // (statement, declarator) positions and the binding each one declares.
     let mut candidates: Vec<(usize, usize, Id)> = Vec::new();
@@ -4013,7 +4104,8 @@ fn entry_declaration_in_runtime(
     };
     let split_stmt = split.map(|_| startup_from - 1);
     for (stmt_idx, stmt) in probe.iter().enumerate() {
-        match (stmt_idx < startup_from, split_stmt == Some(stmt_idx)) {
+        let in_runtime = stmt_idx < startup_from && !entry_functions.contains(&stmt_idx);
+        match (in_runtime, split_stmt == Some(stmt_idx)) {
             (true, true) => {
                 let (Stmt::Expr(ExprStmt { expr, .. }), Some(split)) = (stmt, split) else {
                     return None;
@@ -4333,6 +4425,27 @@ impl Visit for AnchorUseCounter {
             self.count += 1;
         }
     }
+}
+
+/// Whether one of `functions` mentions the `binding` that `anchor` declares.
+/// Compared by identity: minified functions reuse the name for their locals.
+fn functions_read_anchor(anchor: &Stmt, binding: &Atom, functions: &[Stmt]) -> bool {
+    if !stmts_reference_ident(functions, binding) {
+        return false;
+    }
+    let stmts: Vec<Stmt> = std::iter::once(anchor).chain(functions).cloned().collect();
+    let Some((probe, _)) = resolve_probe(&stmts) else {
+        return true;
+    };
+    let Some(id) = declared_binding_id(&probe[0], binding) else {
+        return true;
+    };
+    let mut finder = IdRefFinder {
+        ids: vec![&id],
+        found: false,
+    };
+    probe[1..].visit_with(&mut finder);
+    finder.found
 }
 
 /// Whether `sym` is referenced anywhere in `stmts`.

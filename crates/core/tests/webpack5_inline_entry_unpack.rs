@@ -2137,6 +2137,122 @@ fn startup_binding_joined_with_the_module_table_keeps_its_declaration() {
     );
 }
 
+/// A bootstrap in the order of Terser's `hoist_funs`: every function
+/// declaration of the scope stands in front of the module table.
+/// producer webpack@5.114.5 + terser@5.51.4 `compress.hoist_funs`, reduced
+fn hoisted_functions_bootstrap(functions: &str, runtime: &str, startup: &str) -> String {
+    format!(
+        r#"
+(() => {{
+  "use strict";
+  function r(e) {{
+    var t = i[e];
+    if (void 0 !== t) return t.exports;
+    var o = (i[e] = {{ exports: {{}} }});
+    return n[e](o, o.exports, r), o.exports;
+  }}
+  {functions}
+  var n = {{ 215(r, e, t) {{ t.d(e, {{ M: () => o }}); const o = "mode"; }} }}, i = {{}};
+  (r.d = (e, t) => {{ for (var o in t) r.o(t, o) && !r.o(e, o) && Object.defineProperty(e, o, {{ enumerable: !0, get: t[o] }}); }}),
+    {runtime}(r.o = (r, e) => Object.prototype.hasOwnProperty.call(r, e));
+  {startup}
+}})();
+"#
+    )
+}
+
+#[test]
+fn entry_functions_hoisted_above_the_runtime_stay_in_the_entry() {
+    let source = hoisted_functions_bootstrap(
+        r#"function e(r) { return t(r) + a.M; }
+  function t(r) { return "prefix" + r + u; }"#,
+        "",
+        r#"var a = r(215); const u = typeof globalThis.window; globalThis.out = [e("a"), t("b")];"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = entry_of(&pairs);
+    assert!(
+        entry.contains("function e(") && entry.contains("function t("),
+        "the entry keeps its functions, got:\n{entry}"
+    );
+    assert!(
+        entry.contains(r#"import { M } from "./module-215.js";"#)
+            && !entry.contains("function r(")
+            && !entry.contains("hasOwnProperty"),
+        "the runtime is still removed, got:\n{entry}"
+    );
+}
+
+#[test]
+fn hoisted_entry_function_nothing_calls_stays_in_the_entry() {
+    // hypothetical: an authored function without a caller is still entry code.
+    let source = hoisted_functions_bootstrap(
+        r#"function unused() { return "unused-tag"; }"#,
+        "",
+        "globalThis.out = r(215).M;",
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = entry_of(&pairs);
+    assert!(
+        entry.contains("unused-tag"),
+        "the entry keeps the function, got:\n{entry}"
+    );
+}
+
+#[test]
+fn hoisted_function_the_runtime_reaches_is_not_entry_code() {
+    // hypothetical: `r.g` calls `e`, which calls `t`.
+    let source = hoisted_functions_bootstrap(
+        r#"function e() { return t(); }
+  function t() { return "runtime-tag"; }"#,
+        "(r.g = e()), ",
+        "globalThis.out = r(215).M;",
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = entry_of(&pairs);
+    assert!(
+        !entry.contains("runtime-tag"),
+        "a runtime function is dropped with the runtime, got:\n{entry}"
+    );
+}
+
+#[test]
+fn hoisted_entry_function_reusing_the_exports_name_keeps_its_parameter() {
+    // hypothetical: a library entry exports the hoisted `e`, whose parameter
+    // has the minified name of the exports object.
+    let source = hoisted_functions_bootstrap(
+        r#"function e(a) { return a + "tag"; }"#,
+        "",
+        r#"var a = {}; r.d(a, { greet: () => e }); globalThis.out = r(215).M; module.exports = a;"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = entry_of(&pairs);
+    assert!(
+        entry.contains("export function greet(a)") && entry.contains("${a}tag"),
+        "the export is recovered and the parameter stays, got:\n{entry}"
+    );
+}
+
+#[test]
+fn entry_state_read_only_by_hoisted_functions_keeps_its_declaration() {
+    // hypothetical: the startup begins with `const a = {}`, which has the
+    // form of webpack's exports object; the bare `let s` stands with the
+    // runtime. Only the hoisted functions mention either of them.
+    let source = hoisted_functions_bootstrap(
+        r#"let s;
+  function e(r) { a[r] = s; }
+  function t(r) { s = r; }"#,
+        "",
+        r#"const a = {}; globalThis.out = [r(215).M, e, t];"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = entry_of(&pairs);
+    assert!(
+        entry.contains("const a = {}") && entry.contains("let s;"),
+        "both declarations stay, got:\n{entry}"
+    );
+}
+
 #[test]
 fn startup_binding_hoisted_into_a_leading_let_keeps_its_declaration() {
     // Terser hoists the entry's `let`s into one `let e;` at the top of the

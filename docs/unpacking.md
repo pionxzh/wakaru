@@ -505,6 +505,12 @@ at the top of the bootstrap; nothing before the startup mentions those
 bindings, so `entry.js` declares them the same way. A trailing wrapper that writes such a binding is not
 unwrapped, since its body alone would lose the declaration.
 
+Terser's `hoist_funs` moves the entry's function declarations to the top of the
+bootstrap, in front of the runtime. A function declared there goes to
+`entry.js` when nothing in the runtime mentions it, directly or through
+another function; the functions the runtime reaches are dropped with it. A
+trailing wrapper beside such functions is not unwrapped.
+
 Terser can inline a single-use require function into the startup and call it
 with the entry id (`!function r(id) { ... }(100)`). Its body is runtime, never
 entry code. The statement holding the call and every statement after it are

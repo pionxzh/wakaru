@@ -358,7 +358,10 @@ fn nested_entry_id(body: &FunctionBody, table: &Atom) -> Option<String> {
                 return None;
             }
             let startup = extract_webpack5_startup_region(body, table, Some(&plan))?;
-            if startup.stmts.len() != 1 || startup.entry_declaration.is_some() {
+            if startup.stmts.len() != 1
+                || startup.entry_declaration.is_some()
+                || !startup.entry_functions.is_empty()
+            {
                 return None;
             }
             module_id_literal(expr)
