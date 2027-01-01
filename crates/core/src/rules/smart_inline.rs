@@ -3,9 +3,9 @@ use crate::collections::{HashMap, HashSet};
 use swc_core::atoms::Atom;
 use swc_core::common::{Mark, Span, Spanned, DUMMY_SP};
 use swc_core::ecma::ast::{
-    ArrayPat, ArrowExpr, ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, BindingIdent,
-    Callee, CatchClause, ComputedPropName, Constructor, Decl, Expr, ExprStmt, ForInStmt, ForOfStmt,
-    Function, GetterProp, Ident, ImportSpecifier, JSXElementName, JSXObject, KeyValuePatProp, Lit,
+    ArrayPat, ArrowExpr, AssignExpr, AssignOp, AssignTarget, BindingIdent, Callee, CatchClause,
+    ComputedPropName, Constructor, Decl, Expr, ExprStmt, ForInStmt, ForOfStmt, Function,
+    GetterProp, Ident, ImportSpecifier, JSXElementName, JSXObject, KeyValuePatProp, Lit,
     MemberExpr, MemberProp, Module, ModuleExportName, ModuleItem, Number, ObjectPat, ObjectPatProp,
     Pat, PropName, SetterProp, SimpleAssignTarget, StaticBlock, Stmt, VarDecl, VarDeclKind,
     VarDeclarator, WithStmt,
@@ -26,7 +26,6 @@ use super::decl_utils::{
 };
 use super::eval_utils::{has_dynamic_scope_construct, is_direct_eval_call};
 use super::helper_matcher::BindingKey;
-use super::rename_utils::RenameShadowIndex;
 use super::RewriteLevel;
 
 pub struct SmartInline {
@@ -103,12 +102,7 @@ impl VisitMut for SmartInline {
             PatchedBuiltinPaths::collect(module, self.unresolved_mark),
         );
 
-        // Step 0a: Inline zero-param arrow ident wrappers (const X = () => Y) globally.
-        // These are often produced by `require.n` rewriting and used inside nested functions,
-        // so they need cross-boundary inlining before per-stmt processing.
-        inline_module_arrow_wrappers(module);
-
-        // Step 0b: Inline builtin global aliases (const c = Object.defineProperty) globally.
+        // Step 0: Inline builtin global aliases (const c = Object.defineProperty) globally.
         // This depends on the standard+ `stable_builtins` assumption: the alias
         // captures the global/property now, while inlining reads it later.
         if self.level >= RewriteLevel::Standard {
@@ -589,207 +583,6 @@ fn process_stmts_in_module_run(
         module_ref_counts,
         unresolved_mark,
     )
-}
-
-// ============================================================
-// Module-level arrow wrapper inlining
-// Handles: const X = () => Y  (zero-param arrow with ident body)
-// These are typically require.n-generated getters used inside nested functions.
-// Inlines globally (including across nested function/arrow boundaries).
-// After inlining, the second UnIife pass converts (() => Y)(...) → Y(...).
-// ============================================================
-
-fn try_extract_zero_param_arrow_ident(expr: &Expr) -> Option<Box<Expr>> {
-    let Expr::Arrow(arrow) = expr else {
-        return None;
-    };
-    if !arrow.params.is_empty() {
-        return None;
-    }
-    if let ArrowFunctionBody::Expr(body_expr) = arrow.body.as_ref() {
-        if matches!(body_expr.as_ref(), Expr::Ident(_)) {
-            return Some(body_expr.clone());
-        }
-    }
-    None
-}
-
-#[derive(Default)]
-struct GlobalUsageStats {
-    callable_uses: usize,
-    blocked_uses: usize,
-}
-
-fn inline_module_arrow_wrappers(module: &mut Module) {
-    // Collect candidates: const X = () => identY at module level (Stmt items only).
-    // Use (sym, ctxt) keys so inner-scope variables with the same name are NOT replaced.
-    let mut candidates: HashMap<BindingKey, Box<Expr>> = HashMap::default();
-    for item in &module.body {
-        let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
-            continue;
-        };
-        if var.kind != VarDeclKind::Const || var.decls.len() != 1 {
-            continue;
-        }
-        let decl = &var.decls[0];
-        let Pat::Ident(bi) = &decl.name else { continue };
-        let Some(init) = &decl.init else { continue };
-        if try_extract_zero_param_arrow_ident(init).is_some() {
-            candidates.insert((bi.id.sym.clone(), bi.id.ctxt), init.clone());
-        }
-    }
-
-    if candidates.is_empty() {
-        return;
-    }
-
-    // Count usages globally (including inside nested functions), excluding the definition stmts.
-    // Keyed by (sym, ctxt) so only the exact binding is counted.
-    let mut usage_count: HashMap<BindingKey, GlobalUsageStats> = candidates
-        .keys()
-        .map(|k| (k.clone(), GlobalUsageStats::default()))
-        .collect();
-
-    for item in &module.body {
-        // Skip the definition stmt itself
-        if let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item {
-            if var.kind == VarDeclKind::Const && var.decls.len() == 1 {
-                if let Pat::Ident(bi) = &var.decls[0].name {
-                    if candidates.contains_key(&(bi.id.sym.clone(), bi.id.ctxt)) {
-                        continue;
-                    }
-                }
-            }
-        }
-        let mut counter = GlobalIdentCounter {
-            counts: &mut usage_count,
-        };
-        item.visit_with(&mut counter);
-    }
-
-    // Keep only those with at least one usage elsewhere
-    candidates.retain(|key, _| {
-        usage_count
-            .get(key)
-            .is_some_and(|stats| stats.callable_uses >= 1)
-    });
-    if candidates.is_empty() {
-        return;
-    }
-
-    // The call `X()` reads the module's `Y` from any scope, but the inlined
-    // `Y` reads whatever that scope calls `Y`. Minifiers reuse the name freely
-    // in a function that only calls `X`. Keep such a wrapper whole instead of
-    // inlining some of its calls.
-    let shadow_index =
-        RenameShadowIndex::for_bindings(module, &candidates.keys().cloned().collect());
-    let to_inline: HashMap<BindingKey, Box<Expr>> = candidates
-        .into_iter()
-        .filter(|(key, init)| {
-            let Some(body) = try_extract_zero_param_arrow_ident(init) else {
-                return false;
-            };
-            matches!(body.as_ref(), Expr::Ident(target)
-                if !shadow_index.rename_causes_shadowing(key, &target.sym))
-        })
-        .collect();
-
-    if to_inline.is_empty() {
-        return;
-    }
-
-    // Remove the definition stmts from the module body
-    module.body.retain(|item| {
-        if let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item {
-            if var.kind == VarDeclKind::Const && var.decls.len() == 1 {
-                if let Pat::Ident(bi) = &var.decls[0].name {
-                    let key = (bi.id.sym.clone(), bi.id.ctxt);
-                    if to_inline.contains_key(&key)
-                        && usage_count
-                            .get(&key)
-                            .map(|stats| stats.blocked_uses == 0)
-                            .unwrap_or(false)
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    });
-
-    // Replace all usages globally (including inside nested functions)
-    let mut inliner = GlobalIdentInliner { map: &to_inline };
-    module.visit_mut_with(&mut inliner);
-}
-
-/// Counts ident usages everywhere, including inside nested functions/arrows.
-/// Only direct call callee positions are safe to inline for wrapper aliases.
-struct GlobalIdentCounter<'a> {
-    counts: &'a mut HashMap<BindingKey, GlobalUsageStats>,
-}
-
-impl Visit for GlobalIdentCounter<'_> {
-    fn visit_ident(&mut self, id: &Ident) {
-        if let Some(stats) = self.counts.get_mut(&(id.sym.clone(), id.ctxt)) {
-            stats.blocked_uses += 1;
-        }
-    }
-    fn visit_call_expr(&mut self, call: &swc_core::ecma::ast::CallExpr) {
-        if let swc_core::ecma::ast::Callee::Expr(callee) = &call.callee {
-            if let Expr::Ident(id) = callee.as_ref() {
-                if let Some(stats) = self.counts.get_mut(&(id.sym.clone(), id.ctxt)) {
-                    stats.callable_uses += 1;
-                } else {
-                    callee.visit_with(self);
-                }
-            } else {
-                callee.visit_with(self);
-            }
-        }
-        call.args.visit_with(self);
-    }
-    // Skip non-computed member props and prop names (not value positions)
-    fn visit_member_prop(&mut self, prop: &MemberProp) {
-        if let MemberProp::Computed(c) = prop {
-            c.visit_with(self);
-        }
-    }
-    fn visit_prop_name(&mut self, prop: &PropName) {
-        if let PropName::Computed(computed) = prop {
-            computed.visit_with(self);
-        }
-    }
-}
-
-/// Replaces direct call callee usages everywhere, including inside nested functions/arrows.
-struct GlobalIdentInliner<'a> {
-    map: &'a HashMap<BindingKey, Box<Expr>>,
-}
-
-impl VisitMut for GlobalIdentInliner<'_> {
-    fn visit_mut_call_expr(&mut self, call: &mut swc_core::ecma::ast::CallExpr) {
-        if let swc_core::ecma::ast::Callee::Expr(callee) = &mut call.callee {
-            if let Expr::Ident(id) = callee.as_ref() {
-                let key = (id.sym.clone(), id.ctxt);
-                if let Some(replacement) = self.map.get(&key) {
-                    *callee = replacement.clone();
-                }
-            }
-        }
-        call.visit_mut_children_with(self);
-    }
-    fn visit_mut_member_prop(&mut self, prop: &mut MemberProp) {
-        if let MemberProp::Computed(c) = prop {
-            c.visit_mut_with(self);
-        }
-    }
-    fn visit_mut_prop_name(&mut self, prop: &mut PropName) {
-        if let PropName::Computed(computed) = prop {
-            computed.visit_mut_with(self);
-        }
-    }
-    // NOTE: intentionally does NOT stop at function/arrow/class boundaries
 }
 
 // ============================================================

@@ -93,7 +93,7 @@ pub(crate) fn drop_discarded_iife_prefix(stmt: &mut ExprStmt) {
 }
 
 /// Simplifies `(() => expr)()` to `expr` (zero-param arrow with expression body, called with no args).
-/// This handles the output of `require.n(r)` to `() => r` after inlining.
+/// Minifiers leave this form when they inline a function.
 fn try_simplify_arrow_expr_iife(call: &CallExpr) -> Option<Box<Expr>> {
     // Must have no arguments
     if !call.args.is_empty() {

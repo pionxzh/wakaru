@@ -97,7 +97,6 @@ UnPrototypeClass ───────────→ UnClassCallCheck2
 ArgRest ────────────→ UnRestArrayCopy
 ArrowFunction ──────→ ArrowReturn
 UnWebpackDefineGetters → UnWebpackObjectGetters
-SmartInline ────────→ UnIife2
 UnNullishCoalescing ┬→ UnConditionals
 UnOptionalChaining ─┘
 UnToConsumableArray ┐
@@ -469,7 +468,8 @@ rationale, or level gating appear.
   then rewrites. It skips a run with module facts, where
   `provider_namespace_repair` decides, and a run that stops at UnEsm, which
   is unpack's first phase, before those facts exist.
-- **UnIife** — two passes; the second catches IIFEs created by SmartInline.
+- **UnIife** — two passes; the second runs after SmartRename, whose argument
+  names make IIFE parameters readable.
   Exposes class IIFEs for UnEs6Class and enum IIFEs for UnEnum. Gating:
   param cleanup and literal hoisting are `standard+`; `.call()` unwrapping on
   arrows runs at all levels. Positional argument/parameter pairing stops at
@@ -862,8 +862,9 @@ rationale, or level gating appear.
   declarations; both rename via `BindingRenamer`.
 - **SmartInline** — needs stable import/export bindings, so it runs after
   the rename rules. It removes alias declarations (`var h = p`) — any rule
-  that needs aliases intact must run earlier. It can create new IIFEs, so
-  UnIife2 must follow. Generic temp-var inlining is limited to generated-looking
+  that needs aliases intact must run earlier. Getter functions
+  (`const get = () => x`) stay: webpack's `require.n` getters belong to
+  UnWebpackInterop, and any other is authored. Generic temp-var inlining is limited to generated-looking
   `const` aliases of proven-frozen local sources whose sole use is in the
   immediately following statement. Existing `let` and long-lived aliases
   remain available for SmartRename to recover use-site names; imports,

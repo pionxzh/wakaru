@@ -428,7 +428,6 @@ fn documented_rule_dependencies_are_declared() {
         ("ArgRest", "UnRestArrayCopy"),
         ("ArrowFunction", "ArrowReturn"),
         ("UnWebpackDefineGetters", "UnWebpackObjectGetters"),
-        ("SmartInline", "UnIife2"),
         ("UnNullishCoalescing", "UnConditionals"),
         ("UnOptionalChaining", "UnConditionals"),
         ("UnToConsumableArray", "UnSpreadArrayLiteral"),

@@ -245,10 +245,10 @@ impl VisitMut for RequireStringIdRewriter<'_> {
     }
 }
 
-/// Rewrites `require.n(expr)` to `() => expr`.
+/// Rewrites `require.n(r)` to `() => r && r.__esModule ? r.default : r`.
 /// webpack's `__webpack_require__.n` wraps a module in a default-export getter.
-/// After ESM conversion, `require.n(r)` is equivalent to `() => r`.
-/// The call sites `o()` are later simplified by UnIife's expression-body IIFE handling.
+/// `UnWebpackInterop` replaces the call sites `o()` with the module and removes
+/// the getter.
 ///
 /// webpack also writes the call for an import nothing reads (`var r = n(1); n.n(r);`).
 /// It only builds a getter, so a call whose result is discarded is dropped.

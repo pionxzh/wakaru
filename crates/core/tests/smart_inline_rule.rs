@@ -1166,66 +1166,18 @@ const { x, y } = obj;
     assert_eq_normalized(&output, expected);
 }
 
-// ============================================================
-// Zero-param arrow wrapper inlining (require.n / webpack4 pattern)
-// ============================================================
-
 #[test]
-fn inline_arrow_wrapper_into_nested_function() {
-    // `const o = () => r` used once inside a nested function should be inlined
-    // globally across the function boundary, and the resulting (() => r)() call
-    // should collapse to just `r` via the second UnIife pass.
-    let input = r#"
-const o = () => r;
-export function foo() {
-    return o();
-}
-"#;
-    let expected = r#"
-export function foo() {
-    return r;
-}
-"#;
-    let output = apply_pipeline(input);
-    assert_eq_normalized(&output, expected);
-}
-
-#[test]
-fn inline_arrow_wrapper_at_all_use_sites() {
-    // Arrow wrappers are inlined everywhere regardless of use count —
-    // they are pure aliases with no semantic value (e.g. require.n wrappers).
-    let input = r#"
-const o = () => r;
-export function foo() { return o(); }
-export function bar() { return o(); }
-"#;
-    let expected = r#"
-export function foo() { return r; }
-export function bar() { return r; }
-"#;
-    let output = apply_pipeline(input);
-    assert_eq_normalized(&output, expected);
-}
-
-#[test]
-fn arrow_wrapper_stays_when_a_caller_shadows_its_target() {
-    let input = r#"
-let active = true;
-const isActive = () => active;
-export function inParameter(active) { return [isActive(), active]; }
-export function unaffected() { return isActive(); }
-"#;
-    let output = apply_pipeline(input);
-    assert_eq_normalized(&output, input);
-}
-
-#[test]
-fn arrow_wrapper_stays_when_its_call_initializes_a_same_named_local() {
+fn getter_function_and_its_calls_stay() {
+    // An authored getter names what it reads, and a caller's local may have
+    // the same name as the getter's target.
     let input = r#"
 let scope;
 const getScope = () => scope;
 export function enter(value) {
     scope = value;
+}
+export function leave() {
+    enter(getScope().parent);
 }
 export function create(parent) {
     const scope = {
@@ -1236,67 +1188,6 @@ export function create(parent) {
 }
 "#;
     let output = apply_pipeline(input);
-    assert_eq_normalized(&output, input);
-}
-
-#[test]
-fn arrow_wrapper_stays_when_an_accessor_shadows_its_target() {
-    let input = r#"
-let active = true;
-const isActive = () => active;
-const readActive = () => active;
-export const inSetter = {
-    set value(active) {
-        report(isActive(), active);
-    }
-};
-export const inGetter = {
-    get value() {
-        const active = load();
-        return [readActive(), active];
-    }
-};
-"#;
-    let output = apply(input);
-    assert_eq_normalized(&output, input);
-}
-
-#[test]
-fn arrow_wrapper_is_inlined_beside_an_unrelated_shadow() {
-    let input = r#"
-let active = true;
-const isActive = () => active;
-export function shadows(active) { return active; }
-export function reads() { return isActive(); }
-"#;
-    let expected = r#"
-let active = true;
-export function shadows(active) { return active; }
-export function reads() { return active; }
-"#;
-    let output = apply_pipeline(input);
-    assert_eq_normalized(&output, expected);
-}
-
-#[test]
-fn arrow_wrapper_dot_a_accessor_stays_as_is() {
-    let input = r#"
-const o = () => r;
-function foo() {
-    return o.a;
-}
-"#;
-    let output = apply(input);
-    assert_eq_normalized(&output, input);
-}
-
-#[test]
-fn known_bug_arrow_wrapper_dot_a_non_webpack_shape_not_inlined() {
-    let input = r#"
-const o = () => r;
-console.log(o.a);
-"#;
-    let output = apply(input);
     assert_eq_normalized(&output, input);
 }
 

@@ -1005,8 +1005,7 @@ define_rule_registry! {
     ]),
     // SmartRename can recover argument names that make IIFE params readable.
     ("UnIife2", Cleanup, run_un_iife, always_enabled, requires: [
-        "SmartRename",
-        "SmartInline"
+        "SmartRename"
     ]),
     ("ExtractInlinedFunction", Cleanup, run_extract_inlined_function, always_enabled, requires: [
         "UnIife2"
