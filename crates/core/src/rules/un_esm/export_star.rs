@@ -47,13 +47,19 @@
 //! // [`guarded_getter_export_star`]):
 //! var _source = require("./source.js");
 //! require.o(_source, "name") && require.d(exports, { name: () => _source.name });
+//!
+//! // webpack 4, when a consumer may read any name (see
+//! // [`webpack_loop_export_star`]):
+//! for (var key in _source) if (["own", "default"].indexOf(key) < 0) (function (key) {
+//!   require.d(exports, key, function () { return _source[key]; });
+//! })(key);
 //! ```
 //!
 //! Minifiers rewrite the guards as `&&` / `||` chains, so every loop body is
 //! read as a set of skip conditions plus one copy action ([`CopyBody`]). A
 //! loop is a re-export only when it skips `default`, skips the module's own
-//! keys (`__esModule`, keys the target already owns, or Babel's
-//! `_exportNames`), and its only effect is copying `source[key]` to the
+//! keys (`__esModule`, keys the target already owns, Babel's `_exportNames`,
+//! or webpack 4's name list), and its only effect is copying `source[key]` to the
 //! target. Inline
 //! helpers must have that body; tslib and `@swc/helpers` helpers are trusted
 //! by their module path, like the other runtime helpers.
@@ -67,10 +73,13 @@ use crate::rules::transpiler_helper_utils::{
     collect_tslib_namespace_bindings, ts_expr_matches_helper_kind, tslib_require_member_name,
     LocalHelperContext, TranspilerHelperKind, TsHelperKind,
 };
+use crate::rules::un_webpack_interop::object_prototype_has_own_property_call_callee;
 
 use swc_core::ecma::ast::{BinExpr, ExprOrSpread, KeyValueProp, MethodProp};
 
-use super::export_getters::{esbuild_re_export_helpers, is_has_own_property};
+use super::export_getters::{
+    enumerable_getter, esbuild_re_export_helpers, is_has_own_property, object_define_property_call,
+};
 
 use super::*;
 
@@ -156,8 +165,9 @@ fn recognize_export_stars(
     let requires = collect_require_bindings(module, &uses, unresolved_mark);
     let interop = OnceCell::new();
     let re_exports = OnceCell::new();
+    let exported_names = OnceCell::new();
 
-    module
+    let mut recovered: HashMap<usize, RecoveredExportStar> = module
         .body
         .iter()
         .enumerate()
@@ -178,9 +188,21 @@ fn recognize_export_stars(
                     )
                 })
                 .or_else(|| guarded_getter_export_star(item, &requires, unresolved_mark))
+                .or_else(|| {
+                    webpack_loop_export_star(item, &requires, unresolved_mark, |name| {
+                        exported_names
+                            .get_or_init(|| {
+                                webpack_exported_names(module, &local_exports, unresolved_mark)
+                            })
+                            .contains(name)
+                    })
+                })
                 .map(|recovered| (index, recovered))
         })
-        .collect()
+        .collect();
+    keep_loops_with_a_shared_key(&mut recovered, module, &uses);
+    order_webpack_loops_by_require(&mut recovered, module);
+    recovered
 }
 
 fn make_namespace_import(source: &str, local: Ident) -> ModuleItem {
@@ -208,9 +230,12 @@ fn make_export_all(source: &str, span: Span) -> ModuleItem {
 
 /// A top-level `Object.keys(x).forEach(...)` loop, a two-argument call
 /// whose second argument is `exports`, a declarator that wraps such a
-/// call (see [`namespace_export_star`]), or a guarded webpack getter.
+/// call (see [`namespace_export_star`]), a guarded webpack getter, or a
+/// webpack 4 copy loop.
 fn is_export_star_candidate(item: &ModuleItem, unresolved_mark: Mark) -> bool {
-    if guarded_getter(item, unresolved_mark).is_some() {
+    if guarded_getter(item, unresolved_mark).is_some()
+        || webpack_copy_loop(item, unresolved_mark).is_some()
+    {
         return true;
     }
     if nested_star_call(item).is_some_and(|(_, star)| {
@@ -603,6 +628,7 @@ fn helper_call_export_star(
         consumed,
         namespace: None,
         one_name: false,
+        loop_key: None,
     })
 }
 
@@ -696,6 +722,7 @@ fn namespace_export_star(
         consumed,
         namespace: Some(binding.id.clone()),
         one_name: false,
+        loop_key: None,
     })
 }
 
@@ -742,6 +769,7 @@ fn re_export_star(
         consumed: vec![key],
         namespace: None,
         one_name: false,
+        loop_key: None,
     })
 }
 
@@ -767,6 +795,7 @@ fn guarded_getter_export_star(
         consumed: vec![key],
         namespace: None,
         one_name: true,
+        loop_key: None,
     })
 }
 
@@ -801,6 +830,69 @@ pub(super) fn remove_getter_guards(
             span: module_item_span(&module.body[index]),
             expr,
         }));
+    }
+}
+
+/// Whether the module copies a source whose names `export *` does not reach
+/// with a webpack 4 loop. Only the loop can export those names, so the module
+/// stays CommonJS.
+pub(super) fn copies_default_members(
+    module: &Module,
+    unresolved_mark: Mark,
+    names_are_default_members: impl Fn(&str) -> bool,
+) -> bool {
+    recognize_export_stars(module, unresolved_mark)
+        .values()
+        .any(|star| star.loop_key.is_some() && names_are_default_members(&star.source))
+}
+
+/// Rewrites the `require.d(exports, key, getter)` of webpack 4's copy loops
+/// as the definition it makes, for a module that stays CommonJS:
+///
+/// ```text
+/// Object.prototype.hasOwnProperty.call(exports, key) ||
+///   Object.defineProperty(exports, key, { enumerable: true, get: getter });
+/// ```
+pub(super) fn lower_webpack_copy_loops(module: &mut Module, unresolved_mark: Mark) {
+    for item in &mut module.body {
+        if webpack_copy_loop(item, unresolved_mark).is_some() {
+            item.visit_mut_with(&mut KeyedGetterLowerer { unresolved_mark });
+        }
+    }
+}
+
+struct KeyedGetterLowerer {
+    unresolved_mark: Mark,
+}
+
+impl VisitMut for KeyedGetterLowerer {
+    fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        let Expr::Call(call) = expr else {
+            expr.visit_mut_children_with(self);
+            return;
+        };
+        let defines = matches!(&call.callee, Callee::Expr(callee)
+            if is_unresolved_member_expr(callee, "require", "d", self.unresolved_mark));
+        if !defines || call.args.len() != 3 {
+            expr.visit_mut_children_with(self);
+            return;
+        }
+        let getter = call.args.pop().expect("length checked").expr;
+        let own_key = Expr::Call(CallExpr {
+            span: DUMMY_SP,
+            ctxt: Default::default(),
+            callee: object_prototype_has_own_property_call_callee(self.unresolved_mark),
+            args: call.args.clone(),
+            type_args: None,
+        });
+        let mut args: Vec<Box<Expr>> = call.args.drain(..).map(|arg| arg.expr).collect();
+        args.push(enumerable_getter(getter));
+        *expr = Expr::Bin(BinExpr {
+            span: call.span,
+            op: BinaryOp::LogicalOr,
+            left: Box::new(own_key),
+            right: Box::new(object_define_property_call(args, self.unresolved_mark)),
+        });
     }
 }
 
@@ -944,7 +1036,174 @@ fn loop_export_star(
         consumed,
         namespace: None,
         one_name: false,
+        loop_key: None,
     })
+}
+
+/// webpack 4's re-export of a module whose exports it cannot list, for a
+/// module whose consumers may read any name:
+///
+/// ```text
+/// for (var key in binding) if (["own", "default"].indexOf(key) < 0) (function (key) {
+///   require.d(exports, key, function () { return binding[key]; });
+/// })(key);
+/// ```
+///
+/// The list holds `default` and the names the module exports itself, which
+/// shadow star exports in ESM; without such names webpack tests
+/// `key !== "default"`. A listed name the module does not export would be
+/// skipped by the loop but re-exported by `export *`. `require.d` keeps a key
+/// that `exports` already has. The binding may have other uses, as in
+/// [`guarded_getter_export_star`].
+fn webpack_loop_export_star(
+    item: &ModuleItem,
+    requires: &HashMap<BindingKey, String>,
+    unresolved_mark: Mark,
+    exports_name: impl Fn(&Atom) -> bool,
+) -> Option<RecoveredExportStar> {
+    let (binding, loop_key, copy) = webpack_copy_loop(item, unresolved_mark)?;
+    let binding = binding_key(binding);
+    let source = requires.get(&binding)?;
+    if !copy.skipped_names.iter().all(exports_name) {
+        return None;
+    }
+    let loop_key = binding_key(loop_key);
+    Some(RecoveredExportStar {
+        source: source.clone(),
+        span: module_item_span(item),
+        consumed: vec![binding, loop_key.clone()],
+        namespace: None,
+        one_name: false,
+        loop_key: Some(loop_key),
+    })
+}
+
+/// The source binding, the key variable, and the body of a top-level
+/// `for (key in binding)` whose one effect is webpack's keyed getter. A
+/// minifier may declare the key in an earlier `var` statement.
+fn webpack_copy_loop(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+) -> Option<(&Ident, &Ident, CopyBody)> {
+    let ModuleItem::Stmt(Stmt::ForIn(for_in)) = item else {
+        return None;
+    };
+    let Expr::Ident(source) = strip_parens(&for_in.right) else {
+        return None;
+    };
+    let key = match &for_in.left {
+        ForHead::VarDecl(_) => for_in_declared_key(for_in)?,
+        ForHead::Pat(pat) => match pat.as_ref() {
+            Pat::Ident(key) => &key.id,
+            Pat::Expr(expr) => match strip_parens(expr) {
+                Expr::Ident(key) => key,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let target = CopyTarget::Exports(unresolved_mark);
+    let mut matcher = CopyMatcher::new(source, target, unresolved_mark);
+    matcher.key = Some(key.clone());
+    matcher.stmts(std::slice::from_ref(for_in.body.as_ref()))?;
+    let copy = matcher.body;
+    (copy.skips_default
+        && copy.action == Some(CopyAction::WebpackGetter)
+        && copy.export_names.is_none())
+    .then_some((source, key, copy))
+}
+
+/// The names a webpack module exports itself: its `require.d(exports, ...)`
+/// getters and its writes to `exports`.
+fn webpack_exported_names(
+    module: &Module,
+    local_exports: &LocalExports,
+    unresolved_mark: Mark,
+) -> HashSet<Atom> {
+    let getters = module
+        .body
+        .iter()
+        .filter_map(|item| extract_direct_webpack_export_getters(item, unresolved_mark))
+        .flatten()
+        .map(|(name, _)| name);
+    getters.chain(local_exports.names.iter().cloned()).collect()
+}
+
+/// Leaves the webpack 4 loops whose key variable something else uses: a read
+/// after the loop sees the last key it visited.
+fn keep_loops_with_a_shared_key(
+    recovered: &mut HashMap<usize, RecoveredExportStar>,
+    module: &Module,
+    uses: &BindingUseIndex,
+) {
+    let mut loop_refs: HashMap<BindingKey, usize> = HashMap::default();
+    for (index, star) in recovered.iter() {
+        if let Some(key) = &star.loop_key {
+            *loop_refs.entry(key.clone()).or_default() +=
+                count_binding_refs(&module.body[*index], key);
+        }
+    }
+    if loop_refs.is_empty() {
+        return;
+    }
+    // `var key;` and nothing else.
+    for item in &module.body {
+        let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
+            continue;
+        };
+        for decl in &var.decls {
+            if let (Pat::Ident(binding), None) = (&decl.name, &decl.init) {
+                if let Some(refs) = loop_refs.get_mut(&binding_key(&binding.id)) {
+                    *refs += 1;
+                }
+            }
+        }
+    }
+    loop_refs
+        .retain(|key, refs| uses.has_declaration(key) && count_binding_refs(module, key) == *refs);
+    recovered.retain(|_, star| {
+        star.loop_key
+            .as_ref()
+            .is_none_or(|key| loop_refs.contains_key(key))
+    });
+}
+
+/// webpack 4 writes the loops of several `export *` in the reverse order of
+/// the `require` calls. The re-exports take the order of the calls, which is
+/// the order the sources run in.
+fn order_webpack_loops_by_require(
+    recovered: &mut HashMap<usize, RecoveredExportStar>,
+    module: &Module,
+) {
+    let mut indices: Vec<usize> = recovered
+        .iter()
+        .filter(|(_, star)| star.loop_key.is_some())
+        .map(|(index, _)| *index)
+        .collect();
+    if indices.len() < 2 {
+        return;
+    }
+    indices.sort_unstable();
+    let mut positions: HashMap<BindingKey, usize> = HashMap::default();
+    for item in &module.body {
+        if let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item {
+            for decl in &var.decls {
+                if let Pat::Ident(binding) = &decl.name {
+                    let position = positions.len();
+                    positions
+                        .entry(binding_key(&binding.id))
+                        .or_insert(position);
+                }
+            }
+        }
+    }
+    let mut stars: Vec<RecoveredExportStar> = indices
+        .iter()
+        .filter_map(|index| recovered.remove(index))
+        .collect();
+    stars.sort_by_key(|star| positions.get(&star.consumed[0]).copied());
+    recovered.extend(indices.into_iter().zip(stars));
 }
 
 struct RecoveredExportStar {
@@ -958,6 +1217,8 @@ struct RecoveredExportStar {
     namespace: Option<Ident>,
     /// The statement copies one name, so several of them make one re-export.
     one_name: bool,
+    /// The key variable of a webpack 4 copy loop.
+    loop_key: Option<BindingKey>,
 }
 
 /// `binding` in `Object.keys(binding).forEach(...)`.
@@ -1049,6 +1310,8 @@ enum CopyAction {
     DefineGetter,
     /// TypeScript `__createBinding(target, source, key)`
     CreateBinding,
+    /// webpack 4's `(function (key) { require.d(target, key, function () { return source[key]; }); })(key)`
+    WebpackGetter,
 }
 
 /// A key-copy loop body: what it skips and how it copies.
@@ -1058,6 +1321,9 @@ struct CopyBody {
     skips_target_own: bool,
     /// Babel's `Object.prototype.hasOwnProperty.call(_exportNames, key)`.
     export_names: Option<Ident>,
+    /// The names of webpack 4's `["own", "default"].indexOf(key) < 0`, other
+    /// than `default`.
+    skipped_names: Vec<Atom>,
     action: Option<CopyAction>,
     create_binding: Option<Ident>,
     /// A helper that copies into the free `exports` and takes only the
@@ -1080,13 +1346,14 @@ impl CopyBody {
         self.skips_default
             && self.skips_target_own
             && self.export_names.is_none()
+            && self.skipped_names.is_empty()
             && match self.action {
                 Some(CopyAction::CreateBinding) => self
                     .create_binding
                     .as_ref()
                     .is_some_and(|helper| create_bindings.contains(&binding_key(helper))),
-                Some(_) => true,
-                None => false,
+                Some(CopyAction::Assign | CopyAction::DefineGetter) => true,
+                Some(CopyAction::WebpackGetter) | None => false,
             }
     }
 
@@ -1100,6 +1367,7 @@ impl CopyBody {
     ) -> bool {
         if !self.skips_default
             || !self.skips_module_keys()
+            || !self.skipped_names.is_empty()
             || !matches!(
                 self.action,
                 Some(CopyAction::Assign | CopyAction::DefineGetter)
@@ -1238,21 +1506,26 @@ fn match_for_in(
     if !matches!(strip_parens(&for_in.right), Expr::Ident(id) if same_ident(id, source)) {
         return None;
     }
+    let key = for_in_declared_key(for_in)?;
+    let mut matcher = CopyMatcher::new(source, target, unresolved_mark);
+    matcher.key = Some(key.clone());
+    matcher.stmts(std::slice::from_ref(for_in.body.as_ref()))?;
+    Some(matcher.body)
+}
+
+/// `key` of `for (var key in source)`.
+fn for_in_declared_key(for_in: &ForInStmt) -> Option<&Ident> {
     let ForHead::VarDecl(var) = &for_in.left else {
         return None;
     };
-    let [VarDeclarator {
-        name: Pat::Ident(key),
-        init: None,
-        ..
-    }] = var.decls.as_slice()
-    else {
-        return None;
-    };
-    let mut matcher = CopyMatcher::new(source, target, unresolved_mark);
-    matcher.key = Some(key.id.clone());
-    matcher.stmts(std::slice::from_ref(for_in.body.as_ref()))?;
-    Some(matcher.body)
+    match var.decls.as_slice() {
+        [VarDeclarator {
+            name: Pat::Ident(key),
+            init: None,
+            ..
+        }] => Some(&key.id),
+        _ => None,
+    }
 }
 
 struct CopyMatcher<'a> {
@@ -1275,6 +1548,7 @@ impl<'a> CopyMatcher<'a> {
                 skips_es_module: false,
                 skips_target_own: false,
                 export_names: None,
+                skipped_names: Vec::new(),
                 action: None,
                 create_binding: None,
                 copies_into_exports: false,
@@ -1388,6 +1662,19 @@ impl<'a> CopyMatcher<'a> {
 
     fn skip_atom(&mut self, expr: &Expr, truthy: bool) -> Option<()> {
         if let Expr::Bin(binary) = expr {
+            if let Some(names) = self.names_without_key(binary) {
+                if truthy {
+                    return None;
+                }
+                for name in names {
+                    if name == "default" {
+                        self.body.skips_default = true;
+                    } else {
+                        self.body.skipped_names.push(name);
+                    }
+                }
+                return Some(());
+            }
             let skips_on_equal = match binary.op {
                 BinaryOp::EqEqEq | BinaryOp::EqEq => truthy,
                 BinaryOp::NotEqEq | BinaryOp::NotEq => !truthy,
@@ -1435,6 +1722,47 @@ impl<'a> CopyMatcher<'a> {
         }
         self.body.export_names = Some(names.clone());
         Some(())
+    }
+
+    /// The names of `["a", "b"].indexOf(key) < 0`.
+    fn names_without_key(&self, binary: &BinExpr) -> Option<Vec<Atom>> {
+        if binary.op != BinaryOp::Lt
+            || !matches!(strip_parens(&binary.right), Expr::Lit(Lit::Num(num)) if num.value == 0.0)
+        {
+            return None;
+        }
+        let Expr::Call(call) = strip_parens(&binary.left) else {
+            return None;
+        };
+        let Callee::Expr(callee) = &call.callee else {
+            return None;
+        };
+        let Expr::Member(member) = strip_parens(callee) else {
+            return None;
+        };
+        let Expr::Array(names) = strip_parens(&member.obj) else {
+            return None;
+        };
+        let [key] = call.args.as_slice() else {
+            return None;
+        };
+        if !member_prop_name(&member.prop, "indexOf")
+            || key.spread.is_some()
+            || !self.is_key(&key.expr)
+        {
+            return None;
+        }
+        names
+            .elems
+            .iter()
+            .map(|name| match name {
+                Some(ExprOrSpread { spread: None, expr }) => match strip_parens(expr) {
+                    Expr::Lit(Lit::Str(name)) => name.value.as_str().map(Atom::from),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
     }
 
     /// `key === "name"` or `"name" === key`.
@@ -1545,6 +1873,11 @@ impl<'a> CopyMatcher<'a> {
         if call.args.iter().any(|arg| arg.spread.is_some()) {
             return None;
         }
+        if matches!(strip_parens(callee), Expr::Fn(_) | Expr::Arrow(_)) {
+            return self
+                .is_webpack_getter_call(strip_parens(callee), &call.args)
+                .then_some(CopyAction::WebpackGetter);
+        }
         if is_unresolved_member_expr(callee, "Object", "defineProperty", self.unresolved_mark) {
             let [target, key, descriptor] = call.args.as_slice() else {
                 return None;
@@ -1570,6 +1903,64 @@ impl<'a> CopyMatcher<'a> {
         }
         self.body.create_binding = Some(helper.clone());
         Some(CopyAction::CreateBinding)
+    }
+
+    /// `(function (k) { require.d(target, k, function () { return source[k]; }); })(key)`
+    fn is_webpack_getter_call(&mut self, callee: &Expr, args: &[ExprOrSpread]) -> bool {
+        let [arg] = args else {
+            return false;
+        };
+        if !self.is_key(&arg.expr) {
+            return false;
+        }
+        let (param, body) = match callee {
+            Expr::Fn(function) => {
+                let function = &function.function;
+                let [param] = function.params.as_slice() else {
+                    return false;
+                };
+                let Some(body) = &function.body else {
+                    return false;
+                };
+                if function.is_async || function.is_generator {
+                    return false;
+                }
+                (&param.pat, single_expr_stmt(&body.stmts))
+            }
+            Expr::Arrow(arrow) => {
+                let [param] = arrow.params.as_slice() else {
+                    return false;
+                };
+                if arrow.is_async || arrow.is_generator {
+                    return false;
+                }
+                let body = match arrow.body.as_ref() {
+                    ArrowFunctionBody::FunctionBody(body) => single_expr_stmt(&body.stmts),
+                    ArrowFunctionBody::Expr(expr) => Some(expr.as_ref()),
+                };
+                (param, body)
+            }
+            _ => return false,
+        };
+        let (Pat::Ident(param), Some(Expr::Call(define))) = (param, body.map(strip_parens)) else {
+            return false;
+        };
+        let Callee::Expr(define_callee) = &define.callee else {
+            return false;
+        };
+        let [target, name, getter] = define.args.as_slice() else {
+            return false;
+        };
+        if define.args.iter().any(|arg| arg.spread.is_some())
+            || !is_unresolved_member_expr(define_callee, "require", "d", self.unresolved_mark)
+            || !self.target.matches(&target.expr)
+        {
+            return false;
+        }
+        let loop_key = self.key.replace(param.id.clone());
+        let copies_key = self.is_key(&name.expr) && self.returns_source_key(&getter.expr);
+        self.key = loop_key;
+        copies_key
     }
 
     /// `{ enumerable: true, get: function () { return source[key]; } }`
@@ -1656,6 +2047,13 @@ impl<'a> CopyMatcher<'a> {
     fn body_returns_source_key(&self, stmts: &[Stmt]) -> bool {
         matches!(stmts, [Stmt::Return(ReturnStmt { arg: Some(arg), .. })]
             if self.is_keyed_member(arg, |object| self.is_source(object)))
+    }
+}
+
+fn single_expr_stmt(stmts: &[Stmt]) -> Option<&Expr> {
+    match stmts {
+        [Stmt::Expr(statement)] => Some(&statement.expr),
+        _ => None,
     }
 }
 

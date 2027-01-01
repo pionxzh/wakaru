@@ -2584,6 +2584,14 @@ pub(super) fn lexer_visible_export_getters(module: &mut Module, unresolved_mark:
 }
 
 fn object_define_property(span: Span, args: Vec<Box<Expr>>, unresolved_mark: Mark) -> ModuleItem {
+    ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+        span,
+        expr: Box::new(object_define_property_call(args, unresolved_mark)),
+    }))
+}
+
+/// `Object.defineProperty(...args)`
+pub(super) fn object_define_property_call(args: Vec<Box<Expr>>, unresolved_mark: Mark) -> Expr {
     let callee = Expr::Member(MemberExpr {
         span: DUMMY_SP,
         obj: Box::new(Expr::Ident(make_unresolved_ident(
@@ -2592,15 +2600,23 @@ fn object_define_property(span: Span, args: Vec<Box<Expr>>, unresolved_mark: Mar
         ))),
         prop: MemberProp::Ident(IdentName::new("defineProperty".into(), DUMMY_SP)),
     });
-    ModuleItem::Stmt(Stmt::Expr(ExprStmt {
-        span,
-        expr: Box::new(Expr::Call(CallExpr {
-            span: DUMMY_SP,
-            ctxt: Default::default(),
-            callee: Callee::Expr(Box::new(callee)),
-            args: args.into_iter().map(|expr| expr.as_arg()).collect(),
-            type_args: None,
-        })),
+    Expr::Call(CallExpr {
+        span: DUMMY_SP,
+        ctxt: Default::default(),
+        callee: Callee::Expr(Box::new(callee)),
+        args: args.into_iter().map(|expr| expr.as_arg()).collect(),
+        type_args: None,
+    })
+}
+
+/// `{ enumerable: true, get: getter }`
+pub(super) fn enumerable_getter(getter: Box<Expr>) -> Box<Expr> {
+    Box::new(Expr::Object(ObjectLit {
+        span: DUMMY_SP,
+        props: vec![
+            key_value("enumerable", bool_lit(true)),
+            key_value("get", *getter),
+        ],
     }))
 }
 

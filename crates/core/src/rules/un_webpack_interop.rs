@@ -1052,7 +1052,8 @@ fn is_require_o_call(call: &CallExpr, unresolved_mark: Mark) -> bool {
         && matches!(&member.prop, MemberProp::Ident(prop) if prop.sym.as_ref() == "o")
 }
 
-fn object_prototype_has_own_property_call_callee(unresolved_mark: Mark) -> Callee {
+/// `Object.prototype.hasOwnProperty.call`
+pub(crate) fn object_prototype_has_own_property_call_callee(unresolved_mark: Mark) -> Callee {
     // Carry the unresolved mark so downstream scope-aware matchers recognize
     // the synthesized global.
     let object = Expr::Ident(Ident::new(

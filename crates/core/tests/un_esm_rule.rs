@@ -9874,6 +9874,96 @@ fn a_guarded_getter_of_another_name_is_not_an_export_star() {
     }
 }
 
+fn un_esm(source: &str) -> String {
+    common::render_rule(source, |mark| {
+        wakaru_core::rules::UnEsm::new(mark, RewriteLevel::Standard)
+    })
+}
+
+// shape: producer webpack@4.47, alone and minified by terser@5.51. webpack
+// tests the key against the names the module exports itself, or against
+// `default` alone when there are none.
+#[test]
+fn webpack4_copy_loops_become_export_star() {
+    for (source, expected) in [
+        (
+            r#"var dep = require("./dep.js");
+for (var key in dep) if (key !== "default") (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key));"#,
+            r#"export * from "./dep.js";"#,
+        ),
+        (
+            r#"var r = require("./dep.js");
+for (var o in r) ["default"].indexOf(o) < 0 && function (e) { require.d(exports, e, (function () { return r[e]; })); }(o);"#,
+            r#"export * from "./dep.js";"#,
+        ),
+        // The key declared with the binding.
+        (
+            r#"var o, r = require("./dep.js");
+for (o in r) ["default"].indexOf(o) < 0 && function (e) { require.d(exports, e, (function () { return r[e]; })); }(o);"#,
+            r#"export * from "./dep.js";"#,
+        ),
+        // Names the module exports itself.
+        (
+            r#"require.d(exports, "own", function () { return own; });
+var dep = require("./dep.js");
+for (var key in dep) if (["default", "own"].indexOf(key) < 0) (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key));
+const own = 1;"#,
+            r#"export * from "./dep.js"; export const own = 1;"#,
+        ),
+        // webpack shares the binding with the module's own imports.
+        (
+            r#"var dep = require("./dep.js");
+for (var key in dep) if (key !== "default") (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key));
+console.log(dep.alpha);"#,
+            r#"import dep from "./dep.js"; export * from "./dep.js"; console.log(dep.alpha);"#,
+        ),
+    ] {
+        assert_eq_normalized(&un_esm(source), expected);
+    }
+}
+
+// shape: producer webpack@4.47. It writes the loops in the reverse order of
+// the `require` calls, which run the sources in the order of the source's
+// `export * from` declarations.
+#[test]
+fn webpack4_copy_loops_of_several_sources_take_the_order_of_the_requires() {
+    let output = un_esm(
+        r#"var a = require("./a.js"), b = require("./b.js");
+for (var key in b) if (["default"].indexOf(key) < 0) (function (name) { require.d(exports, name, function () { return b[name]; }); }(key));
+for (var key in a) if (["default"].indexOf(key) < 0) (function (name) { require.d(exports, name, function () { return a[name]; }); }(key));"#,
+    );
+    assert_eq_normalized(
+        &output,
+        r#"export * from "./a.js"; export * from "./b.js";"#,
+    );
+}
+
+#[test]
+fn a_keyed_getter_loop_that_is_not_a_re_export_is_not_an_export_star() {
+    for statements in [
+        // `export *` leaves `default` out.
+        r#"for (var key in dep) if (["own"].indexOf(key) < 0) (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key));"#,
+        // The loop skips a name that `export *` would add.
+        r#"for (var key in dep) if (["default", "missing"].indexOf(key) < 0) (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key));"#,
+        // Copies the listed names.
+        r#"for (var key in dep) if (["default"].indexOf(key) >= 0) (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key));"#,
+        // Reads another source.
+        r#"for (var key in dep) if (key !== "default") (function (name) { require.d(exports, name, function () { return other[name]; }); }(key));"#,
+        // The getter reads the loop's key, the last one by then.
+        r#"for (var key in dep) if (key !== "default") (function (name) { require.d(exports, name, function () { return dep[key]; }); }(key));"#,
+        // Something reads the key after the loop.
+        r#"for (var key in dep) if (key !== "default") (function (name) { require.d(exports, name, function () { return dep[name]; }); }(key)); console.log(key);"#,
+        // More than the copy.
+        r#"for (var key in dep) if (key !== "default") (function (name) { require.d(exports, name, function () { return dep[name]; }); seen(name); }(key));"#,
+    ] {
+        let source = format!(
+            r#"var dep = require("./dep.js"), other = require("./other.js"); {statements} require.d(exports, "own", function () {{ return 1; }});"#
+        );
+        let output = un_esm(&source);
+        assert!(!output.contains("export *"), "{source}\n{output}");
+    }
+}
+
 #[test]
 fn commonjs_strings_written_as_template_literals_recover() {
     // Some Rolldown releases print `require` specifiers and the `__esModule`

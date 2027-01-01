@@ -6597,6 +6597,49 @@ fn webpack5_guarded_re_exports_two_sources_share_keep_their_guards() {
     assert_eq!(barrel.matches("hasOwnProperty").count(), 2, "{barrel}");
 }
 
+// shape: producer webpack@4.47, minified by terser@5.51: the entry reads the
+// whole namespace of a module that is its own export and `export * from` the
+// given CommonJS factory.
+fn unpack_webpack4_copy_loop_of(provider: &str) -> wakaru_core::driver::test_support::UnpackOutput {
+    let source = format!(
+        r#"!function(e){{var t={{}};function r(n){{if(t[n])return t[n].exports;var o=t[n]={{i:n,l:!1,exports:{{}}}};return e[n].call(o.exports,o,o.exports,r),o.l=!0,o.exports}}r.m=e,r.c=t,r.d=function(e,t,n){{r.o(e,t)||Object.defineProperty(e,t,{{enumerable:!0,get:n}})}},r.r=function(e){{Object.defineProperty(e,"__esModule",{{value:!0}})}},r.o=function(e,t){{return Object.prototype.hasOwnProperty.call(e,t)}},r.p="",r(r.s=2)}}([function(e,t){{{provider}}},function(e,t,r){{"use strict";r.r(t),r.d(t,"own",(function(){{return i}}));var n=r(0);for(var o in n)["default","own"].indexOf(o)<0&&function(e){{r.d(t,e,(function(){{return n[e]}}))}}(o);const i="own-value"}},function(e,t,r){{"use strict";r.r(t);var n=r(1);globalThis.sink=n}}]);"#
+    );
+    unpack(&source, DecompileOptions::default()).expect("bundle should unpack")
+}
+
+#[test]
+fn webpack4_copy_loop_becomes_export_star() {
+    let output = unpack_webpack4_copy_loop_of(
+        r#"t.alpha="alpha-value",t.beta=function(){return"beta-value"}"#,
+    );
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    assert_eq_normalized(
+        &unpacked_module(&output, "module-1.js"),
+        r#"export * from "./module-0.js"; export const own = "own-value";"#,
+    );
+}
+
+#[test]
+fn webpack4_copy_loop_of_a_whole_value_stays_a_commonjs_loop() {
+    // The names are members of the provider's default export, which
+    // `export *` leaves out.
+    let output =
+        unpack_webpack4_copy_loop_of(r#"e.exports=n();function n(){return{alpha:"alpha-value"}}"#);
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let barrel = unpacked_module(&output, "module-1.js");
+    assert!(!barrel.contains("export "), "{barrel}");
+    assert!(!barrel.contains("import "), "{barrel}");
+    assert!(!barrel.contains("require.d"), "{barrel}");
+    assert!(
+        barrel.contains("Object.prototype.hasOwnProperty.call(exports, "),
+        "{barrel}"
+    );
+    assert!(
+        barrel.contains("Object.defineProperty(exports, "),
+        "{barrel}"
+    );
+}
+
 #[test]
 fn webpack5_module_calling_require_apply_with_a_leftover_exports_use_stays_commonjs() {
     // `require.apply` is `Function.prototype.apply`, not a webpack runtime

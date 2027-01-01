@@ -66,7 +66,10 @@ pub(crate) use export_getters::{
     lower_webpack_export_definitions, lowers_to_commonjs_namespace, marks_es_module_through_helper,
     EsbuildImportHelpers,
 };
-use export_star::{remove_getter_guards, rewrite_commonjs_export_stars};
+use export_star::{
+    copies_default_members, lower_webpack_copy_loops, remove_getter_guards,
+    rewrite_commonjs_export_stars,
+};
 pub(crate) use harmony_requires::is_webpack_harmony_module;
 pub(crate) use hoist_barrier::first_barrier_declarator as first_hoisting_barrier_declarator;
 pub(crate) use strict_mode::{has_nested_strict_only_syntax, has_strict_only_syntax};
@@ -368,6 +371,12 @@ impl UnEsm {
             remove_getter_guards(module, self.unresolved_mark, |source| {
                 self.names_are_default_members(source)
             });
+            if copies_default_members(module, self.unresolved_mark, |source| {
+                self.names_are_default_members(source)
+            }) {
+                self.keep_commonjs(module);
+                return;
+            }
         }
         // A whole-value `module.exports` assignment `UnEsm` cannot convert
         // (in a top-level branch or a function body) would stay in the ESM
@@ -517,6 +526,7 @@ impl UnEsm {
     /// the exports and the marker the runtime calls would have, in a form an
     /// ES module importer sees.
     fn lower_webpack_runtime_calls(&self, module: &mut Module) {
+        lower_webpack_copy_loops(module, self.unresolved_mark);
         if harmony_requires::is_webpack_harmony_module(module, self.unresolved_mark) {
             lower_webpack_export_definitions(module, self.unresolved_mark);
             export_getters::lower_webpack_esmodule_marker(module, self.unresolved_mark);
