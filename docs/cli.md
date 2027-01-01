@@ -539,7 +539,10 @@ directly. It does not need Node:
 Wakaru recovers modules in parallel, one worker thread per CPU core. Set
 `RAYON_NUM_THREADS=1` to recover one module at a time, which lowers peak
 memory. Peak memory grows with the largest module, not with the whole input:
-a bundle that Wakaru does not split is one large module.
+a bundle that Wakaru does not split is one large module. With several inputs,
+each worker also detects and splits one input at a time, largest first, so
+the largest inputs are in memory together while they are split; one thread
+splits them one after another.
 
 Under an address-space limit, Wakaru shrinks its thread stacks to fit. An
 expression nested thousands of levels deep can then overflow the stack and

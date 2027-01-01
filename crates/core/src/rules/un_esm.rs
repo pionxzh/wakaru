@@ -697,6 +697,18 @@ impl UnEsm {
         } else {
             PropertyStoragePlan::default()
         };
+        // Debug builds still run what a module without those names skips,
+        // and check that it finds and changes nothing.
+        if cfg!(debug_assertions) && !commonjs {
+            let plan = property_storage_plan(module, self.unresolved_mark);
+            debug_assert!(!plan.keep_commonjs && plan.names.is_empty());
+            debug_assert!(!has_unhandled_named_export_chain(
+                module,
+                self.unresolved_mark,
+                &plan.names
+            ));
+            debug_assert!(!uses_whole_exports_object(module, self.unresolved_mark));
+        }
         if has_local_self_require {
             // The property-storage rewrite skips these modules (see below),
             // but the module gate still applies.
@@ -800,6 +812,16 @@ impl UnEsm {
         // otherwise skip the pre-pass entirely.
         hoist_toplevel_require_default_member_args(module, self.unresolved_mark);
         debug_assert!(commonjs || !names_commonjs_variable(module, self.unresolved_mark));
+        if cfg!(debug_assertions) && !commonjs {
+            let mut rewritten = module.clone();
+            split_called_module_exports_assignments(&mut rewritten, self.unresolved_mark);
+            split_chained_local_module_exports_assignments(&mut rewritten, self.unresolved_mark);
+            split_compound_exports(&mut rewritten, self.unresolved_mark);
+            rewrite_commonjs_export_stars(&mut rewritten, self.unresolved_mark, |source| {
+                self.names_are_default_members(source)
+            });
+            debug_assert!(rewritten == *module);
+        }
         if commonjs {
             split_called_module_exports_assignments(module, self.unresolved_mark);
             split_chained_local_module_exports_assignments(module, self.unresolved_mark);
@@ -829,6 +851,11 @@ impl UnEsm {
         // `exports` object, which a module binding cannot represent; those
         // modules stay on the statement path, which proves its own cases.
         debug_assert!(commonjs || !names_commonjs_variable(module, self.unresolved_mark));
+        if cfg!(debug_assertions) && !commonjs && !has_local_self_require {
+            let mut rewritten = module.clone();
+            recover_export_storage(&mut rewritten, self.unresolved_mark);
+            debug_assert!(rewritten == *module);
+        }
         if commonjs && !has_local_self_require {
             recover_export_storage(module, self.unresolved_mark);
         }
