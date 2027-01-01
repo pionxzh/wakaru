@@ -1676,10 +1676,22 @@ pub(super) fn unpack_multi_module_with_plan(
                     options.level,
                 ));
             }
-            module.visit_mut_with(&mut UnOptionalChaining::new(unresolved_mark, options.level));
-            module.visit_mut_with(&mut UnConditionalsAssignmentOnly::new(unresolved_mark));
+            crate::rules::run_named(
+                "UnOptionalChaining",
+                &mut module,
+                &mut UnOptionalChaining::new(unresolved_mark, options.level),
+            );
+            crate::rules::run_named(
+                "UnConditionalsAssignmentOnly",
+                &mut module,
+                &mut UnConditionalsAssignmentOnly::new(unresolved_mark),
+            );
             // Unpack counterpart of the pipeline's UnConditionals2 cleanup pass.
-            module.visit_mut_with(&mut UnConditionals::with_nested_actions(unresolved_mark));
+            crate::rules::run_named(
+                "UnConditionals",
+                &mut module,
+                &mut UnConditionals::with_nested_actions(unresolved_mark),
+            );
 
             // Source-map-enhanced passes: names from the map of the input
             // this module was extracted from.
@@ -1822,11 +1834,19 @@ pub(super) fn unpack_multi_module_with_plan(
             // the remap, so an import is named after its final source.
             // Gated like `SmartRename`; the registry range skips it here.
             if options.level >= RewriteLevel::Standard {
-                module.visit_mut_with(&mut ImportSourceRename::new(unresolved_mark));
+                crate::rules::run_named(
+                    "ImportSourceRename",
+                    &mut module,
+                    &mut ImportSourceRename::new(unresolved_mark),
+                );
             }
             // After every rename, like its gated registry entry: a keep-names
             // wrapper goes only when its string equals the final name.
-            module.visit_mut_with(&mut UnEsbuildKeepNames::new(unresolved_mark));
+            crate::rules::run_named(
+                "UnEsbuildKeepNames",
+                &mut module,
+                &mut UnEsbuildKeepNames::new(unresolved_mark),
+            );
 
             if !matches!(options.level, RewriteLevel::Minimal) {
                 crate::rules::strip_redundant_sentry_source_file(&mut module, final_filename);

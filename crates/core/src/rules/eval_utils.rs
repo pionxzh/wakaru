@@ -1,11 +1,86 @@
+use std::cell::Cell;
+
 use swc_core::atoms::Atom;
 use swc_core::common::Mark;
 use swc_core::ecma::ast::{
-    CallExpr, Callee, Expr, Function, Ident, Lit, Module, SuperPropExpr, ThisExpr, WithStmt,
+    CallExpr, Callee, Expr, Function, Ident, IdentName, Lit, Module, Stmt, Str, SuperPropExpr,
+    ThisExpr, TplElement, WithStmt,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::utils::paren::strip_parens;
+
+thread_local! {
+    /// See [`StaticScope`].
+    static STATIC_SCOPE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, the rules on this thread work on a module that held no
+/// `with` statement and no `eval` in any form (a name, a property, a string)
+/// when it was entered. Dozens of rules ask about dynamic scope, each with a
+/// walk of the whole module; here the answer is known without one, because
+/// no rule makes either out of nothing. Debug builds still walk, and check
+/// the answer.
+///
+/// Only for a scope that hands no work to another thread: a worker that
+/// waits for a join may run another module's rules meanwhile.
+pub(crate) struct StaticScope {
+    outer: bool,
+}
+
+impl StaticScope {
+    pub(crate) fn enter(module: &Module) -> Self {
+        let mut finder = DynamicScopeWordFinder::default();
+        module.visit_with(&mut finder);
+        Self {
+            outer: STATIC_SCOPE.replace(!finder.found),
+        }
+    }
+
+    fn is_known() -> bool {
+        STATIC_SCOPE.get()
+    }
+}
+
+impl Drop for StaticScope {
+    fn drop(&mut self) {
+        STATIC_SCOPE.set(self.outer);
+    }
+}
+
+#[derive(Default)]
+struct DynamicScopeWordFinder {
+    found: bool,
+}
+
+impl Visit for DynamicScopeWordFinder {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        if !self.found {
+            stmt.visit_children_with(self);
+        }
+    }
+
+    fn visit_with_stmt(&mut self, _: &WithStmt) {
+        self.found = true;
+    }
+
+    fn visit_ident(&mut self, ident: &Ident) {
+        self.found |= ident.sym == "eval";
+    }
+
+    fn visit_ident_name(&mut self, name: &IdentName) {
+        self.found |= name.sym == "eval";
+    }
+
+    fn visit_str(&mut self, value: &Str) {
+        self.found |= value.value.as_str() == Some("eval");
+    }
+
+    fn visit_tpl_element(&mut self, element: &TplElement) {
+        self.found |= element.raw == "eval"
+            || element.cooked.as_ref().and_then(|text| text.as_str()) == Some("eval");
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EvalCallSource {
@@ -43,8 +118,18 @@ impl DirectEvalAnalyzer {
         T: VisitWith<Self> + ?Sized,
     {
         let mut analyzer = Self::default();
-        node.visit_with(&mut analyzer);
+        if !StaticScope::is_known() || cfg!(debug_assertions) {
+            node.visit_with(&mut analyzer);
+        }
+        debug_assert!(!StaticScope::is_known() || analyzer.found_nothing());
         analyzer
+    }
+
+    fn found_nothing(&self) -> bool {
+        self.known_direct_eval_sources.is_empty()
+            && self.known_indirect_eval_sources.is_empty()
+            && !self.unknown_direct_eval
+            && !self.unknown_indirect_eval
     }
 
     /// Whether code a direct eval runs may refer to `name`: a known source
@@ -306,8 +391,12 @@ pub(crate) fn module_has_with_stmt(module: &Module) -> bool {
             self.0 = true;
         }
     }
+    if StaticScope::is_known() && !cfg!(debug_assertions) {
+        return false;
+    }
     let mut finder = Finder(false);
     module.visit_with(&mut finder);
+    debug_assert!(!StaticScope::is_known() || !finder.0);
     finder.0
 }
 
@@ -324,8 +413,12 @@ pub(crate) fn module_has_with_stmt(module: &Module) -> bool {
 /// the binding it reads, and neither SmartRename nor ImportSourceRename
 /// names a binding `require`.
 pub(crate) fn has_dynamic_scope_construct(module: &Module) -> bool {
+    if StaticScope::is_known() && !cfg!(debug_assertions) {
+        return false;
+    }
     let mut finder = DynamicScopeConstructFinder::default();
     module.visit_with(&mut finder);
+    debug_assert!(!StaticScope::is_known() || !(finder.found || finder.require_read_eval));
     finder.found
         || (finder.require_read_eval
             && super::rename_utils::module_declares_binding_named(module, "require"))
@@ -338,9 +431,14 @@ pub(crate) fn node_has_dynamic_scope_construct<T>(node: &T) -> bool
 where
     T: VisitWith<DynamicScopeConstructFinder> + ?Sized,
 {
+    if StaticScope::is_known() && !cfg!(debug_assertions) {
+        return false;
+    }
     let mut finder = DynamicScopeConstructFinder::default();
     node.visit_with(&mut finder);
-    finder.found || finder.require_read_eval
+    let found = finder.found || finder.require_read_eval;
+    debug_assert!(!StaticScope::is_known() || !found);
+    found
 }
 
 #[derive(Default)]
@@ -467,7 +565,7 @@ impl Visit for ReceiverSensitivityAnalyzer {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_require_read_source, js_source_mentions_binding};
+    use super::{is_require_read_source, js_source_mentions_binding, StaticScope};
     use swc_core::atoms::Atom;
 
     #[test]
@@ -484,6 +582,33 @@ mod tests {
         for source in ["", "var Infinity2 = 5", "$Infinity", "'\\n'"] {
             assert!(!js_source_mentions_binding(source, &name), "{source}");
         }
+    }
+
+    #[test]
+    fn static_scope_is_known_only_without_eval_or_with_and_ends_with_its_guard() {
+        let parse = |source: &str| {
+            crate::unpacker::parse_es_module(source, "fixture.js", Default::default())
+                .expect("fixture should parse")
+        };
+        let plain = parse("const a = b.evaluate('eval this');");
+        for source in [
+            "eval('a')",
+            "window.eval('a')",
+            "window['eval']('a')",
+            "window['\\x65val']('a')",
+            "window[`eval`]('a')",
+            "window[`\\x65val`]('a')",
+            "f(() => { if (a) { eval(b); } })",
+        ] {
+            let _outer = StaticScope::enter(&plain);
+            assert!(StaticScope::is_known());
+            {
+                let _inner = StaticScope::enter(&parse(source));
+                assert!(!StaticScope::is_known(), "{source}");
+            }
+            assert!(StaticScope::is_known());
+        }
+        assert!(!StaticScope::is_known());
     }
 
     #[test]

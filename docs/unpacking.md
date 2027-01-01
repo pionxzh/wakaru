@@ -1907,8 +1907,8 @@ detector output from all inputs and skips the normal decompile pipeline.
 
 The CLI also accepts directory inputs with `--unpack`. It expands directories
 recursively to `.js`, `.mjs`, and `.cjs` candidates while skipping hidden
-files/directories and `node_modules`, then pushes each candidate directly into
-one `UnpackJob` with `UnmatchedInput::Process`, as if it were passed
+files/directories and `node_modules`, then hands all candidates to
+`UnpackJob::push_all` with `UnmatchedInput::Process`, as if they were passed
 explicitly: a chunk that holds one module is not detected as a bundle, and
 dropping it would break the imports of the files around it. The CLI does not
 run a separate boolean detection preflight.

@@ -1314,6 +1314,17 @@ fn apply_rules_impl(
     parenthesize_new_directives(module, &directives);
 }
 
+/// Runs one rule outside the registry, under the span the registry's rules
+/// have, so that a trace names it.
+pub(crate) fn run_named(
+    name: &'static str,
+    module: &mut Module,
+    rule: &mut impl swc_core::ecma::visit::VisitMut,
+) {
+    let _enter = tracing::debug_span!("rule", name).entered();
+    swc_core::ecma::visit::VisitMutWith::visit_mut_with(module, rule);
+}
+
 fn run_rules(
     module: &mut Module,
     unresolved_mark: Mark,
@@ -1353,6 +1364,7 @@ fn run_rules(
     // The range names pipeline positions, so it holds whether or not the
     // named rules are enabled at this level: stopping at a disabled rule
     // stops there instead of running to the end.
+    let _static_scope = super::eval_utils::StaticScope::enter(module);
     for descriptor in &RULE_DESCRIPTORS[selected_range(&options)] {
         if !descriptor.is_enabled(ctx.clone()) {
             continue;

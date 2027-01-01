@@ -71,7 +71,7 @@ pub(crate) use hoist_barrier::first_barrier_declarator as first_hoisting_barrier
 pub(crate) use strict_mode::{has_nested_strict_only_syntax, has_strict_only_syntax};
 pub(crate) use whole_value_assignments::keeps_whole_value_commonjs;
 
-use export_storage::{property_storage_plan, recover_export_storage};
+use export_storage::{property_storage_plan, recover_export_storage, PropertyStoragePlan};
 
 pub struct UnEsm {
     unresolved_mark: Mark,
@@ -628,6 +628,35 @@ enum Attempt {
     LeadingRequires,
 }
 
+/// Whether `module` names `require`, `exports`, or `module` as a free
+/// variable. Stops at the first one.
+fn names_commonjs_variable(module: &Module, unresolved_mark: Mark) -> bool {
+    struct Finder {
+        unresolved_mark: Mark,
+        found: bool,
+    }
+
+    impl Visit for Finder {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            if !self.found {
+                stmt.visit_children_with(self);
+            }
+        }
+
+        fn visit_ident(&mut self, ident: &Ident) {
+            self.found |= ident.ctxt.outer() == self.unresolved_mark
+                && matches!(ident.sym.as_ref(), "require" | "exports" | "module");
+        }
+    }
+
+    let mut finder = Finder {
+        unresolved_mark,
+        found: false,
+    };
+    module.visit_with(&mut finder);
+    finder.found
+}
+
 fn has_module_decl(module: &Module) -> bool {
     module
         .body
@@ -658,7 +687,16 @@ impl UnEsm {
         let current_filename = self.current_filename.clone();
         let has_local_self_require =
             contains_local_self_require(module, self.unresolved_mark, current_filename.as_deref());
-        let mut storage_plan = property_storage_plan(module, self.unresolved_mark);
+        // A module that names none of `require`, `exports` and `module` as a
+        // free variable (an ES module, and every module this rule converted
+        // before) has nothing for the export analyses and rewrites below,
+        // each of which walks all of it.
+        let commonjs = names_commonjs_variable(module, self.unresolved_mark);
+        let mut storage_plan = if commonjs {
+            property_storage_plan(module, self.unresolved_mark)
+        } else {
+            PropertyStoragePlan::default()
+        };
         if has_local_self_require {
             // The property-storage rewrite skips these modules (see below),
             // but the module gate still applies.
@@ -670,7 +708,9 @@ impl UnEsm {
             }
             return;
         }
-        if has_unhandled_named_export_chain(module, self.unresolved_mark, &storage_plan.names) {
+        if commonjs
+            && has_unhandled_named_export_chain(module, self.unresolved_mark, &storage_plan.names)
+        {
             if let Some(original) = original_body {
                 module.body = original;
             }
@@ -698,7 +738,8 @@ impl UnEsm {
         // `require.d`, export-star loops) are recovered below. A use that
         // survives conversion would throw in ESM, so keep the original to
         // restore then.
-        let uses_whole_exports = uses_whole_exports_object(module, self.unresolved_mark);
+        let uses_whole_exports =
+            commonjs && uses_whole_exports_object(module, self.unresolved_mark);
         let original_cjs_module = if has_local_self_require || uses_whole_exports {
             Some(module.clone())
         } else {
@@ -758,14 +799,17 @@ impl UnEsm {
         // hoistable shape is `require(mod).default` as a call argument would
         // otherwise skip the pre-pass entirely.
         hoist_toplevel_require_default_member_args(module, self.unresolved_mark);
-        split_called_module_exports_assignments(module, self.unresolved_mark);
-        split_chained_local_module_exports_assignments(module, self.unresolved_mark);
-        // Phase 0: split compound `var s = exports.X = expr` →
-        //          `var s = expr; exports.X = s;`
-        split_compound_exports(module, self.unresolved_mark);
-        rewrite_commonjs_export_stars(module, self.unresolved_mark, |source| {
-            self.names_are_default_members(source)
-        });
+        debug_assert!(commonjs || !names_commonjs_variable(module, self.unresolved_mark));
+        if commonjs {
+            split_called_module_exports_assignments(module, self.unresolved_mark);
+            split_chained_local_module_exports_assignments(module, self.unresolved_mark);
+            // Phase 0: split compound `var s = exports.X = expr` →
+            //          `var s = expr; exports.X = s;`
+            split_compound_exports(module, self.unresolved_mark);
+            rewrite_commonjs_export_stars(module, self.unresolved_mark, |source| {
+                self.names_are_default_members(source)
+            });
+        }
         rewrite_webpack_export_getters(module, self.unresolved_mark);
         if !had_module_decl {
             rewrite_recovered_default_only_default_compat_block(module, self.unresolved_mark);
@@ -784,7 +828,8 @@ impl UnEsm {
         // otherwise rewrite. A self-require reads the partially built
         // `exports` object, which a module binding cannot represent; those
         // modules stay on the statement path, which proves its own cases.
-        if !has_local_self_require {
+        debug_assert!(commonjs || !names_commonjs_variable(module, self.unresolved_mark));
+        if commonjs && !has_local_self_require {
             recover_export_storage(module, self.unresolved_mark);
         }
         let unresolved_reference_names =
@@ -6842,7 +6887,18 @@ fn split_compound_exports(module: &mut Module, unresolved_mark: Mark) {
             }
         }
 
-        let mut any_split = false;
+        // The split below copies every declarator, which only a declaration
+        // with something to split needs.
+        if !var.decls.iter().any(|decl| {
+            matches!(decl.name, Pat::Ident(_))
+                && decl
+                    .init
+                    .as_ref()
+                    .is_some_and(|init| try_extract_exports_assign(init, unresolved_mark).is_some())
+        }) {
+            new_body.push(item);
+            continue;
+        }
         let mut new_decls = Vec::new();
         let mut export_stmts = Vec::new();
 
@@ -6858,7 +6914,6 @@ fn split_compound_exports(module: &mut Module, unresolved_mark: Mark) {
             if let Some((export_name, real_init)) =
                 try_extract_exports_assign(init, unresolved_mark)
             {
-                any_split = true;
                 // var s = expr (stripped of exports.X wrapper)
                 new_decls.push(VarDeclarator {
                     init: Some(real_init),
@@ -6886,15 +6941,11 @@ fn split_compound_exports(module: &mut Module, unresolved_mark: Mark) {
             }
         }
 
-        if any_split {
-            let mut new_var = (**var).clone();
-            new_var.decls = new_decls;
-            new_body.push(ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(new_var)))));
-            for s in export_stmts {
-                new_body.push(ModuleItem::Stmt(s));
-            }
-        } else {
-            new_body.push(item);
+        let mut new_var = (**var).clone();
+        new_var.decls = new_decls;
+        new_body.push(ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(new_var)))));
+        for s in export_stmts {
+            new_body.push(ModuleItem::Stmt(s));
         }
     }
     module.body = new_body;

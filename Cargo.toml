@@ -17,6 +17,8 @@ ruzstd = "0.9.1"
 sourcemap = "9"
 swc_core = { version = "=86.0.2", features = [
   "common",
+  # Makes `Lrc` an `Arc`, so that an input can be prepared on any thread.
+  "common_concurrent",
   "ecma_ast",
   "ecma_codegen",
   "ecma_parser",

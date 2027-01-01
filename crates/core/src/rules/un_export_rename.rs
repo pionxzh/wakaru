@@ -62,12 +62,6 @@ struct ExportRenamePlan {
 
 impl VisitMut for UnExportRename {
     fn visit_mut_module(&mut self, module: &mut Module) {
-        // Names a rename target must not take: every name the module declares,
-        // plus every free (unresolved) name it references. A local renamed to
-        // `Error` or `fetch` would become a module binding that captures the
-        // module's own `new Error(...)` / `fetch(...)` after printing.
-        let mut module_names = collect_module_names(module);
-        module_names.extend(collect_free_reference_names(module, self.unresolved_mark));
         let mut binding_infos = collect_top_level_binding_infos(module);
         // A name a direct eval may refer to stays with its binding, and no
         // other binding takes it (dynamic-scope policy in
@@ -76,7 +70,6 @@ impl VisitMut for UnExportRename {
         if direct_eval.unknown_direct_eval {
             return;
         }
-        module_names.extend(direct_eval.known_source_names());
         for info in binding_infos.values_mut() {
             if self.kept.contains(&info.id) || direct_eval.may_observe(&info.id.0) {
                 info.exported = true;
@@ -88,6 +81,13 @@ impl VisitMut for UnExportRename {
         if shadow_bindings.is_empty() {
             return;
         }
+        // Names a rename target must not take: every name the module declares,
+        // plus every free (unresolved) name it references. A local renamed to
+        // `Error` or `fetch` would become a module binding that captures the
+        // module's own `new Error(...)` / `fetch(...)` after printing.
+        let mut module_names = collect_module_names(module);
+        module_names.extend(collect_free_reference_names(module, self.unresolved_mark));
+        module_names.extend(direct_eval.known_source_names());
         let shadow_index = RenameShadowIndex::for_bindings(module, &shadow_bindings);
         let jsx_tags = collect_jsx_tag_bindings(module);
         let plans = collect_export_rename_plans(

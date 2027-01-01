@@ -1843,7 +1843,7 @@ fn run_public_unpack_with_input_map(
     level: RewriteLevel,
     diagnostics: bool,
     emit_source_map: bool,
-    mut input_map: Option<Vec<u8>>,
+    input_map: Option<Vec<u8>>,
 ) -> Result<PublicUnpackExecution> {
     let saw_directory = paths.iter().any(|path| path.is_dir());
     let rewrite = wakaru::RewriteOptions::default()
@@ -1875,97 +1875,61 @@ fn run_public_unpack_with_input_map(
     {
         let span = tracing::info_span!("cli_unpack_intake");
         let _enter = span.enter();
+        let mut intake = Intake {
+            inputs: Vec::new(),
+            bun_embedded_sources: &mut bun_embedded_sources,
+        };
+        let read = intake.read(paths, input_map);
         // Pieces of several containers need distinct names; one input keeps the short layout.
         let prefix_gtm_pieces = paths.len() > 1;
-        if paths.is_empty() {
-            let (code, filename) = read_input(None)?;
-            job_inputs += usize::from(push_explicit_source(
-                &mut job,
-                wakaru::Source::new(filename, code),
-                prefix_gtm_pieces,
-                &mut gtm,
-            )?);
-            pushed_inputs += 1;
-        } else {
-            for path in paths {
-                if path == &PathBuf::from("-") || !path.is_dir() {
-                    if path == &PathBuf::from("-") {
-                        let (code, filename) = read_input(Some(path))?;
-                        job_inputs += usize::from(push_explicit_source(
-                            &mut job,
-                            wakaru::Source::new(filename, code),
-                            prefix_gtm_pieces,
-                            &mut gtm,
-                        )?);
-                        pushed_inputs += 1;
-                        continue;
-                    }
-                    let mut input = read_explicit_unpack_sources(path)?;
-                    if input.bun_embedded_sources > 0 {
-                        bun_embedded_sources.push((path.clone(), input.bun_embedded_sources));
-                    }
-                    if let Some(map) = input_map.take() {
-                        let [source] = input.sources.as_mut_slice() else {
-                            bail!(
-                                "--source-map describes one JavaScript file, but {} holds {} inputs",
-                                path.display(),
-                                input.sources.len()
-                            );
-                        };
-                        let taken = std::mem::replace(
-                            source,
-                            wakaru::Source::new(String::new(), String::new()),
-                        );
-                        *source = taken.with_source_map(map);
-                    }
-                    for source in input.sources {
-                        job_inputs += usize::from(push_explicit_source(
-                            &mut job,
-                            source,
-                            prefix_gtm_pieces,
-                            &mut gtm,
-                        )?);
-                        pushed_inputs += 1;
-                    }
+        let inputs = set_aside_gtm_containers(intake.inputs, prefix_gtm_pieces, &mut gtm);
+        let mut origins = Vec::new();
+        let mut sources = Vec::new();
+        for (origin, source) in inputs {
+            origins.push((origin, source.is_some()));
+            sources.extend(source.map(|source| (source, wakaru::UnmatchedInput::Process)));
+        }
+        let mut receipts = job.push_all(sources).into_iter();
+        for (origin, pushed) in origins {
+            if origin == InputOrigin::Directory {
+                stats.scanned += 1;
+            }
+            if !pushed {
+                // A tag manager container, set aside for after the job.
+                if origin == InputOrigin::Directory {
+                    stats.detected += 1;
+                }
+                pushed_inputs += 1;
+                continue;
+            }
+            let receipt = match receipts.next().expect("one receipt for each source") {
+                Ok(receipt) => receipt,
+                Err(error)
+                    if origin == InputOrigin::Directory
+                        && error.kind() == wakaru::ErrorKind::Parse =>
+                {
+                    stats.skipped += 1;
                     continue;
                 }
-
-                // Every parseable candidate is kept, as if it were passed explicitly: a chunk
-                // that holds one module is not detected as a bundle or chunk, and dropping it
-                // breaks the imports of the files around it.
-                for candidate in collect_directory_js_inputs(path)? {
-                    stats.scanned += 1;
-                    let code = fs::read_to_string(&candidate)
-                        .with_context(|| format!("failed to read {}", candidate.display()))?;
-                    let source = wakaru::Source::new(candidate.to_string_lossy().to_string(), code);
-                    let Some(source) = set_aside_gtm_container(source, true, &mut gtm) else {
-                        stats.detected += 1;
-                        pushed_inputs += 1;
-                        continue;
-                    };
-                    let receipt =
-                        match job.push_with_unmatched(source, wakaru::UnmatchedInput::Process) {
-                            Ok(receipt) => receipt,
-                            Err(error) if error.kind() == wakaru::ErrorKind::Parse => {
-                                stats.skipped += 1;
-                                continue;
-                            }
-                            Err(error) => return Err(error.into()),
-                        };
-                    pushed_inputs += 1;
-                    job_inputs += 1;
-                    if receipt.detection != wakaru::InputDetection::Plain {
-                        stats.detected += 1;
-                    } else if receipt.refusal.is_some() {
-                        stats.refused += 1;
-                        refused_candidates.push(receipt.id);
-                    } else {
-                        stats.plain += 1;
-                        plain_candidates.push(receipt.id);
-                    }
-                }
+                Err(error) => return Err(error.into()),
+            };
+            pushed_inputs += 1;
+            job_inputs += 1;
+            if origin == InputOrigin::Explicit {
+                continue;
+            }
+            if receipt.detection != wakaru::InputDetection::Plain {
+                stats.detected += 1;
+            } else if receipt.refusal.is_some() {
+                stats.refused += 1;
+                refused_candidates.push(receipt.id);
+            } else {
+                stats.plain += 1;
+                plain_candidates.push(receipt.id);
             }
         }
+        // After the errors of the inputs before the one that could not be read.
+        read?;
     }
 
     if saw_directory && pushed_inputs == 0 {
@@ -2077,32 +2041,106 @@ struct GtmIntake {
     container: wakaru::gtm::Container,
 }
 
-/// Pushes an explicit input into the job, unless it is a Google Tag Manager container: then it is
-/// set aside, and its scripts are decompiled after the job (see [`decompile_gtm_scripts`]). Only
-/// inputs that carry the container's keys are parsed a second time.
-fn push_explicit_source(
-    job: &mut wakaru::UnpackJob,
-    source: wakaru::Source,
-    prefix_pieces: bool,
-    gtm: &mut Vec<GtmIntake>,
-) -> Result<bool> {
-    let Some(source) = set_aside_gtm_container(source, prefix_pieces, gtm) else {
-        return Ok(false);
-    };
-    job.push(source)?;
-    Ok(true)
+/// Where an input comes from: named on the command line, or found in a directory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputOrigin {
+    Explicit,
+    Directory,
 }
 
-/// Sets a Google Tag Manager container aside for [`decompile_gtm_scripts`] and returns `None`;
-/// any other source is handed back for the job.
+/// The inputs of one unpack, read from disk in order and not yet prepared.
+struct Intake<'a> {
+    inputs: Vec<(InputOrigin, wakaru::Source)>,
+    bun_embedded_sources: &'a mut Vec<(PathBuf, usize)>,
+}
+
+impl Intake<'_> {
+    fn read(&mut self, paths: &[PathBuf], mut input_map: Option<Vec<u8>>) -> Result<()> {
+        if paths.is_empty() {
+            let (code, filename) = read_input(None)?;
+            self.add_explicit(wakaru::Source::new(filename, code));
+        }
+        for path in paths {
+            if path == &PathBuf::from("-") {
+                let (code, filename) = read_input(Some(path))?;
+                self.add_explicit(wakaru::Source::new(filename, code));
+            } else if path.is_dir() {
+                // Every parseable candidate is kept, as if it were passed explicitly: a chunk
+                // that holds one module is not detected as a bundle or chunk, and dropping it
+                // breaks the imports of the files around it.
+                for candidate in collect_directory_js_inputs(path)? {
+                    let code = fs::read_to_string(&candidate)
+                        .with_context(|| format!("failed to read {}", candidate.display()))?;
+                    let source = wakaru::Source::new(candidate.to_string_lossy().to_string(), code);
+                    self.inputs.push((InputOrigin::Directory, source));
+                }
+            } else {
+                let mut input = read_explicit_unpack_sources(path)?;
+                if input.bun_embedded_sources > 0 {
+                    self.bun_embedded_sources
+                        .push((path.clone(), input.bun_embedded_sources));
+                }
+                if let Some(map) = input_map.take() {
+                    let [source] = input.sources.as_mut_slice() else {
+                        bail!(
+                            "--source-map describes one JavaScript file, but {} holds {} inputs",
+                            path.display(),
+                            input.sources.len()
+                        );
+                    };
+                    let taken = std::mem::replace(
+                        source,
+                        wakaru::Source::new(String::new(), String::new()),
+                    );
+                    *source = taken.with_source_map(map);
+                }
+                for source in input.sources {
+                    self.add_explicit(source);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_explicit(&mut self, source: wakaru::Source) {
+        self.inputs.push((InputOrigin::Explicit, source));
+    }
+}
+
+/// Takes the Google Tag Manager containers out of `inputs` for [`decompile_gtm_scripts`]: `None`
+/// stands where a container was, and any other input comes back unchanged. Only inputs that carry a
+/// container's keys are parsed a second time, each on its own worker; names are given in input
+/// order.
+fn set_aside_gtm_containers(
+    inputs: Vec<(InputOrigin, wakaru::Source)>,
+    prefix_explicit_pieces: bool,
+    gtm: &mut Vec<GtmIntake>,
+) -> Vec<(InputOrigin, Option<wakaru::Source>)> {
+    let containers: Vec<_> = inputs
+        .par_iter()
+        .with_max_len(1)
+        .map(|(_, source)| wakaru::gtm::extract_container(source.code()))
+        .collect();
+    inputs
+        .into_iter()
+        .zip(containers)
+        .map(|((origin, source), container)| {
+            let Some(container) = container else {
+                return (origin, Some(source));
+            };
+            let prefix_pieces = prefix_explicit_pieces || origin == InputOrigin::Directory;
+            set_aside_gtm_container(source, container, prefix_pieces, gtm);
+            (origin, None)
+        })
+        .collect()
+}
+
 fn set_aside_gtm_container(
     source: wakaru::Source,
+    container: wakaru::gtm::Container,
     prefix_pieces: bool,
     gtm: &mut Vec<GtmIntake>,
-) -> Option<wakaru::Source> {
-    let Some(container) = wakaru::gtm::extract_container(source.code()) else {
-        return Some(source);
-    };
+) {
     let input = source.filename().to_string();
     let prefix = if prefix_pieces {
         // the file name alone: an input path can be absolute, and output paths must stay under
@@ -2126,7 +2164,6 @@ fn set_aside_gtm_container(
         prefix,
         container,
     });
-    None
 }
 
 /// Decompiles every container script on its own, as a single file: a script is not a bundle, and

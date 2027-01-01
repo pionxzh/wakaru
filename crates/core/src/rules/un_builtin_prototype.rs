@@ -5,7 +5,7 @@ use swc_core::ecma::ast::{
     Module, Regex,
 };
 use swc_core::ecma::utils::ExprFactory;
-use swc_core::ecma::visit::{VisitMut, VisitMutWith};
+use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::eval_utils::module_blocks_global_reference;
 use super::rename_utils::module_declares_binding_named;
@@ -43,10 +43,15 @@ impl VisitMut for UnBuiltinPrototype {
         if self.level < RewriteLevel::Standard {
             return;
         }
+        // The proofs below walk the whole module for each name, so make them
+        // only for the names a call here would bring in.
+        let mut wanted = BuiltinCallFinder::default();
+        module.visit_with(&mut wanted);
         self.emittable = BUILTIN_NAMES
             .into_iter()
             .filter(|name| {
-                !module_declares_binding_named(module, name)
+                wanted.names.contains(name)
+                    && !module_declares_binding_named(module, name)
                     && !module_blocks_global_reference(module, name)
             })
             .collect();
@@ -84,37 +89,46 @@ impl VisitMut for UnBuiltinPrototype {
     }
 }
 
-/// Try to rewrite `instance.method.call(...)` → `BuiltIn.prototype.method.call(...)`
-/// Returns Ok(new_expr) on success, Err(original_call) on failure.
-fn try_replace_builtin(
-    call: CallExpr,
-    unresolved_ctxt: SyntaxContext,
-    emittable: &[&str],
-) -> Result<Expr, CallExpr> {
-    // callee must be a member expression: `instance.method.call` or `instance.method.apply`
-    let callee_expr = match &call.callee {
-        Callee::Expr(e) => e.as_ref(),
-        _ => return Err(call),
-    };
+/// The builtins whose instance literals the module calls a method on through
+/// `.call` or `.apply`.
+#[derive(Default)]
+struct BuiltinCallFinder {
+    names: Vec<&'static str>,
+}
 
-    let outer_member = match callee_expr {
-        Expr::Member(m) => m,
-        _ => return Err(call),
+impl Visit for BuiltinCallFinder {
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        if let Some(name) = called_builtin(call) {
+            if !self.names.contains(&name) {
+                self.names.push(name);
+            }
+        }
+        call.visit_children_with(self);
+    }
+}
+
+/// The builtin of `instance.method.call(...)`, or `.apply`, when `instance`
+/// is a literal of it.
+fn called_builtin(call: &CallExpr) -> Option<&'static str> {
+    // callee must be a member expression: `instance.method.call` or `instance.method.apply`
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    let Expr::Member(outer_member) = callee.as_ref() else {
+        return None;
     };
 
     // outer_member.prop must be `call` or `apply`
-    let outer_prop_name = match &outer_member.prop {
-        MemberProp::Ident(ident_name) => ident_name.sym.as_ref(),
-        _ => return Err(call),
+    let MemberProp::Ident(outer_prop) = &outer_member.prop else {
+        return None;
     };
-    if outer_prop_name != "call" && outer_prop_name != "apply" {
-        return Err(call);
+    if outer_prop.sym != "call" && outer_prop.sym != "apply" {
+        return None;
     }
 
     // outer_member.obj must itself be a member expression: `instance.method`
-    let inner_member = match outer_member.obj.as_ref() {
-        Expr::Member(m) => m,
-        _ => return Err(call),
+    let Expr::Member(inner_member) = outer_member.obj.as_ref() else {
+        return None;
     };
 
     // `[].__proto__` reads an accessor whose value on `Array.prototype`
@@ -122,11 +136,21 @@ fn try_replace_builtin(
     // properties of the literal (`length`, `lastIndex`) are not callable, so
     // `.call` throws in both forms.
     if static_member_prop_name(&inner_member.prop).is_none_or(|name| name == "__proto__") {
-        return Err(call);
+        return None;
     }
 
     // inner_member.obj is the instance literal (may be wrapped in parens)
-    let builtin_name = match detect_builtin(strip_parens(inner_member.obj.as_ref())) {
+    detect_builtin(strip_parens(inner_member.obj.as_ref()))
+}
+
+/// Try to rewrite `instance.method.call(...)` → `BuiltIn.prototype.method.call(...)`
+/// Returns Ok(new_expr) on success, Err(original_call) on failure.
+fn try_replace_builtin(
+    call: CallExpr,
+    unresolved_ctxt: SyntaxContext,
+    emittable: &[&str],
+) -> Result<Expr, CallExpr> {
+    let builtin_name = match called_builtin(&call) {
         Some(name) if emittable.contains(&name) => name,
         _ => return Err(call),
     };
