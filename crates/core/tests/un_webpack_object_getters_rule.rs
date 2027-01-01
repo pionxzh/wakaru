@@ -196,22 +196,6 @@ require.d(integrations, {
 }
 
 #[test]
-fn preserves_webpack_require_d_map_without_require_r_marker() {
-    let input = r#"
-const integrations = {};
-require.d(integrations, {
-  Breadcrumbs() {
-    return Breadcrumbs;
-  },
-  Dedupe() {
-    return Dedupe;
-  }
-});
-"#;
-    assert_eq_normalized(&apply(input), input);
-}
-
-#[test]
 fn folds_webpack_require_d_map_inside_a_function_body() {
     // shape: producer webpack@5.111.1 mode=production (Terser). The entry's
     // escaping namespace object stays in the startup IIFE.
@@ -757,6 +741,27 @@ fn preserves_a_definition_by_value_of_a_later_or_writable_binding() {
     ] {
         assert_eq_normalized(&apply(input), input);
     }
+}
+
+// shape: producer webpack@5.111 output.library type window, export default.
+#[test]
+fn folds_definitions_without_the_marker() {
+    let input = r#"
+const layout = {};
+class Grid {}
+require.d(layout, { default: () => Grid });
+window.Grid = layout.default;
+"#;
+    let expected = r#"
+const layout = {
+  get default() {
+    return Grid;
+  }
+};
+class Grid {}
+window.Grid = layout.default;
+"#;
+    assert_eq_normalized(&apply(input), expected);
 }
 
 // shape: producer webpack@5.111 (module concatenation): the namespace of a

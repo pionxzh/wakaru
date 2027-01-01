@@ -207,7 +207,9 @@ impl NamespaceItem for Stmt {
 /// the object while it is still empty. A function declaration that reads it
 /// does so only when called: it is allowed as long as no statement in between
 /// runs code. webpack 5 may define the exports in several `require.d` calls,
-/// and none when the module has no exports: then only the marker goes.
+/// and none when the module has no exports: then only the marker goes. It
+/// leaves the marker out when nothing reads `__esModule`, as for a library
+/// that stores only its default export.
 fn plan_webpack_namespace<T: NamespaceItem>(
     items: &[T],
     decl_index: usize,
@@ -247,9 +249,7 @@ fn plan_webpack_namespace<T: NamespaceItem>(
             for (name, _) in &getters {
                 repeated |= !seen_names.insert(name.clone());
             }
-            if map_getters.is_none()
-                && (require_r_indices.is_empty() || read_before || !named_getters.is_empty())
-            {
+            if map_getters.is_none() && (read_before || !named_getters.is_empty()) {
                 return None;
             }
             if read_before || repeated {
