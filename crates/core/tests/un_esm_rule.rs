@@ -9990,6 +9990,94 @@ require.d(exports, i);"#,
     }
 }
 
+// shape: producer webpack@5.111 output.library type window: the entry defines
+// its exports on a local object, which a later statement stores on a global.
+#[test]
+fn webpack5_re_export_object_into_a_local_object_defines_each_name() {
+    let output = un_esm(
+        r#"var dep = require("./dep.js");
+let lib = {};
+require.r(lib);
+var getters = {};
+for (const key in dep) if (["own", "none", "default"].indexOf(key) < 0) getters[key] = () => dep[key];
+require.d(lib, getters);
+var own = "own-value";
+require.d(lib, ["own", 0, own, "none", 0, undefined]);
+window.acme = lib;"#,
+    );
+    assert!(!output.contains("getters"), "got:\n{output}");
+    assert!(
+        output.contains("Object.defineProperty(lib, key, {"),
+        "got:\n{output}"
+    );
+    let own = output.find("require.d(lib, [").expect("own names stay");
+    assert!(output.contains("()=>own"), "got:\n{output}");
+    let copy = output.find("for").expect("the loop stays");
+    assert!(
+        own < copy,
+        "names every loop skips go first, got:\n{output}"
+    );
+}
+
+// shape: hypothetical: webpack lists only a `const` by value.
+#[test]
+fn webpack5_definition_by_value_of_a_reassigned_binding_stays_behind_the_loop() {
+    let output = un_esm(
+        r#"var dep = require("./dep.js");
+let lib = {};
+require.r(lib);
+var getters = {};
+for (const key in dep) if (["own", "default"].indexOf(key) < 0) getters[key] = () => dep[key];
+require.d(lib, getters);
+let own = 1;
+require.d(lib, ["own", 0, own]);
+own = 2;
+window.acme = lib;"#,
+    );
+    let own = output.find("require.d(lib, [").expect("own name stays");
+    let copy = output.find("for").expect("the loop stays");
+    assert!(copy < own && output.contains("0,"), "got:\n{output}");
+}
+
+// shape: hypothetical: the second loop does not skip the later name.
+#[test]
+fn webpack5_definitions_stay_behind_a_loop_that_may_define_the_same_name() {
+    let output = un_esm(
+        r#"var a = require("./a.js"), b = require("./b.js");
+let lib = {};
+require.r(lib);
+var getters = {};
+for (const key in a) if (["own", "default"].indexOf(key) < 0) getters[key] = () => a[key];
+require.d(lib, getters);
+getters = {};
+for (const key in b) if (key !== "default") getters[key] = () => b[key];
+require.d(lib, getters);
+require.d(lib, ["own", 0, 1]);
+window.acme = lib;"#,
+    );
+    let own = output.find("require.d(lib, [").expect("own name stays");
+    let last_loop = output.rfind("for").expect("the loops stay");
+    assert!(last_loop < own, "got:\n{output}");
+}
+
+// shape: hypothetical: the first loop does more than copy.
+#[test]
+fn webpack5_re_export_object_with_one_unreadable_loop_stays_whole() {
+    let output = un_esm(
+        r#"var a = require("./a.js"), b = require("./b.js");
+let lib = {};
+var getters = {};
+for (const key in a) if (seen(key) && key !== "default") getters[key] = () => a[key];
+require.d(lib, getters);
+getters = {};
+for (const key in b) if (key !== "default") getters[key] = () => b[key];
+require.d(lib, getters);
+window.acme = lib;"#,
+    );
+    assert!(!output.contains("defineProperty"), "got:\n{output}");
+    assert_eq!(output.matches("require.d(lib, getters)").count(), 2);
+}
+
 #[test]
 fn a_getter_object_with_another_use_is_not_an_export_star() {
     for statements in [

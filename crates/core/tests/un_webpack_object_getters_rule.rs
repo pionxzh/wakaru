@@ -688,3 +688,124 @@ require.d(layout, "spacing", function() {
 "#;
     assert_eq_normalized(&apply(input), input);
 }
+
+// shape: producer webpack@5.111 output.library type window, ES module entry
+// with a constant export and one `require.d` call per group of definitions.
+#[test]
+fn folds_several_definition_calls_and_the_array_form() {
+    let input = r#"
+const layout = {};
+require.r(layout);
+require.d(layout, { spacing: () => gap });
+const gap = 4;
+require.d(layout, ["columns", () => count, "kind", 0, "grid", "depth", 0, -1, "none", 0, undefined]);
+const count = 12;
+window.layout = layout;
+"#;
+    let expected = r#"
+const layout = {
+  get spacing() {
+    return gap;
+  },
+  get columns() {
+    return count;
+  },
+  get kind() {
+    return "grid";
+  },
+  get depth() {
+    return -1;
+  },
+  get none() {
+    return undefined;
+  }
+};
+const gap = 4;
+const count = 12;
+window.layout = layout;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+// shape: producer webpack@5.111 output.library type window, not minified.
+#[test]
+fn folds_a_constant_listed_by_its_const_binding() {
+    let input = r#"
+const layout = {};
+require.r(layout);
+const kind = "grid";
+require.d(layout, ["kind", 0, kind]);
+window.layout = layout;
+"#;
+    let expected = r#"
+const layout = {
+  get kind() {
+    return kind;
+  }
+};
+const kind = "grid";
+window.layout = layout;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn preserves_a_definition_by_value_of_a_later_or_writable_binding() {
+    for input in [
+        "const layout = {};\nrequire.r(layout);\nlet kind = 1;\nrequire.d(layout, [\"kind\", 0, kind]);\nkind = 2;\n",
+        "const layout = {};\nrequire.r(layout);\nrequire.d(layout, [\"kind\", 0, kind]);\nconst kind = 1;\n",
+    ] {
+        assert_eq_normalized(&apply(input), input);
+    }
+}
+
+// shape: producer webpack@5.111 (module concatenation): the namespace of a
+// module with no exports, used as a value.
+#[test]
+fn drops_the_marker_of_a_namespace_without_exports() {
+    let input = r#"
+const layout = {};
+require.r(layout);
+use(layout);
+"#;
+    let expected = r#"
+const layout = {};
+use(layout);
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn a_definition_call_repeating_a_name_stays() {
+    // `require.d` keeps the first definition; an object literal keeps the last.
+    let output = apply(
+        r#"
+const layout = {};
+require.r(layout);
+require.d(layout, { spacing: () => gap });
+require.d(layout, ["spacing", () => count]);
+"#,
+    );
+    assert!(output.contains("return gap"), "got:\n{output}");
+    assert!(
+        output.contains(r#"require.d(layout, ["#) && !output.contains("return count"),
+        "got:\n{output}"
+    );
+}
+
+#[test]
+fn preserves_array_definitions_that_are_not_constants_or_getters() {
+    for definitions in [
+        r#"["kind", 0, compute()]"#,
+        r#"["kind", 0]"#,
+        r#"["kind", 1, "grid"]"#,
+        r#"["kind", value]"#,
+        r#"[...names]"#,
+        r#"["kind", 0, "grid", "kind", 0, "flex"]"#,
+    ] {
+        let input = format!(
+            "const layout = {{}};\nrequire.r(layout);\nrequire.d(layout, {definitions});\n"
+        );
+        assert_eq_normalized(&apply(&input), &input);
+    }
+}

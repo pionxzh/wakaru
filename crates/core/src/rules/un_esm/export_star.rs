@@ -85,7 +85,7 @@ use swc_core::ecma::ast::{BinExpr, ExprOrSpread, KeyValueProp, MethodProp};
 
 use super::export_getters::{
     enumerable_getter, esbuild_re_export_helpers, is_has_own_property, object_define_property_call,
-    webpack_export_statement_names,
+    webpack_export_statement_names, webpack_local_definition_names,
 };
 
 use super::*;
@@ -1102,6 +1102,12 @@ fn webpack_loop_export_star(
 ///
 /// webpack uses one variable for all such re-exports of a module. These three
 /// statements, repeated in this order, must be its only uses.
+///
+/// The entry of a library stored on a global defines its exports on a local
+/// object instead of `exports`. The loop then gets the definition itself (see
+/// [`lower_webpack_copy_loops`]). `require.d(object, …)` calls after the loop
+/// that define only names it skips move in front of it, where
+/// `UnWebpackObjectGetters` can fold them into the object.
 pub(super) fn inline_reexport_objects(module: &mut Module, unresolved_mark: Mark) {
     let mut objects: HashMap<BindingKey, Option<ReexportObject>> = HashMap::default();
     for item in &module.body {
@@ -1113,34 +1119,158 @@ pub(super) fn inline_reexport_objects(module: &mut Module, unresolved_mark: Mark
     }
     let mut dropped: HashSet<usize> = HashSet::default();
     let mut inlined: HashSet<BindingKey> = HashSet::default();
-    for (object, found) in objects {
+    let mut local_loops: Vec<(usize, Ident, CopyBody)> = Vec::new();
+    'objects: for (object, found) in objects {
         let Some(found) = found else {
             continue;
         };
+        let mut loops = Vec::with_capacity(found.loops.len());
+        let mut local = Vec::new();
         for (loop_index, define) in found.loops {
-            module.body[loop_index].visit_mut_with(&mut KeyedStoreInliner {
+            let target = match define.args.first().map(|target| strip_parens(&target.expr)) {
+                Some(Expr::Ident(target))
+                    if !is_unresolved_ident(target, "exports", unresolved_mark) =>
+                {
+                    Some(target.clone())
+                }
+                _ => None,
+            };
+            let mut item = module.body[loop_index].clone();
+            item.visit_mut_with(&mut KeyedStoreInliner {
                 object: &object,
                 define,
             });
+            if let Some(target) = target {
+                let copy_target = CopyTarget::Binding(target.clone());
+                let Some((_, _, copy)) =
+                    webpack_copy_loop_into(&item, copy_target, unresolved_mark)
+                else {
+                    continue 'objects;
+                };
+                item.visit_mut_with(&mut KeyedGetterLowerer { unresolved_mark });
+                local.push((loop_index, target, copy));
+            }
+            loops.push((loop_index, item));
         }
+        for (loop_index, item) in loops {
+            module.body[loop_index] = item;
+        }
+        local_loops.extend(local);
         dropped.extend(found.dropped);
         inlined.insert(object);
     }
     if inlined.is_empty() {
         return;
     }
-    let mut index = 0;
-    module.body.retain(|_| {
-        index += 1;
-        !dropped.contains(&(index - 1))
-    });
+    local_loops.sort_by_key(|(loop_index, ..)| *loop_index);
+    let mut moved: HashMap<usize, Vec<ModuleItem>> = HashMap::default();
+    let uses = (!local_loops.is_empty()).then(|| BindingUseIndex::collect(module));
+    for (index, item) in module.body.iter().enumerate() {
+        let Some(uses) = &uses else {
+            break;
+        };
+        let mut item = item.clone();
+        constant_bindings_to_getters(&mut item, &module.body[..index], uses);
+        // `require.d` keeps the first definition of a name, so every loop the
+        // call moves over must skip its names.
+        let mut first_loop = None;
+        let mut movable = true;
+        for (loop_index, target, copy) in &local_loops {
+            if *loop_index >= index {
+                break;
+            }
+            let Some(names) = webpack_local_definition_names(&item, target, unresolved_mark) else {
+                continue;
+            };
+            first_loop.get_or_insert(*loop_index);
+            movable &= names.iter().all(|name| {
+                (name == "default" && copy.skips_default) || copy.skipped_names.contains(name)
+            });
+        }
+        if let Some(first_loop) = first_loop.filter(|_| movable && !dropped.contains(&index)) {
+            dropped.insert(index);
+            moved.entry(first_loop).or_default().push(item);
+        }
+    }
+    let mut body = Vec::with_capacity(module.body.len());
+    for (index, item) in std::mem::take(&mut module.body).into_iter().enumerate() {
+        body.extend(moved.remove(&index).into_iter().flatten());
+        if !dropped.contains(&index) {
+            body.push(item);
+        }
+    }
+    module.body = body;
     remove_var_declarators_by_binding(&mut module.body, &inlined);
 }
 
+/// Rewrites `"name", 0, binding` in webpack 5's `require.d(object, [ … ])` to
+/// `"name", () => binding`, for a binding that one of the statements
+/// `before` the call declares and initializes, and nothing writes again. The
+/// call can then run before that declaration.
+fn constant_bindings_to_getters(
+    item: &mut ModuleItem,
+    before: &[ModuleItem],
+    uses: &BindingUseIndex,
+) {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return;
+    };
+    let Expr::Call(call) = &mut *statement.expr else {
+        return;
+    };
+    let [_, definitions] = call.args.as_mut_slice() else {
+        return;
+    };
+    let Expr::Array(definitions) = &mut *definitions.expr else {
+        return;
+    };
+    let is_constant = |ident: &Ident| {
+        let binding = ident.to_id();
+        uses.has_single_declaration(&binding)
+            && !uses.has_direct_write(&binding)
+            && before.iter().any(|item| {
+                matches!(item, ModuleItem::Stmt(Stmt::Decl(Decl::Var(var)))
+                    if var.decls.iter().any(|declarator| declarator.init.is_some()
+                        && matches!(&declarator.name, Pat::Ident(name)
+                            if name.id.to_id() == binding)))
+            })
+    };
+    let mut elements = std::mem::take(&mut definitions.elems).into_iter();
+    while let Some(key) = elements.next() {
+        definitions.elems.push(key);
+        let Some(getter) = elements.next() else {
+            break;
+        };
+        let zero = matches!(&getter, Some(ExprOrSpread { spread: None, expr })
+            if matches!(&**expr, Expr::Lit(Lit::Num(num)) if num.value == 0.0));
+        if !zero {
+            definitions.elems.push(getter);
+            continue;
+        }
+        let Some(value) = elements.next() else {
+            definitions.elems.push(getter);
+            break;
+        };
+        match value {
+            Some(ExprOrSpread { spread: None, expr }) if matches!(&*expr, Expr::Ident(id) if is_constant(id)) =>
+            {
+                definitions.elems.push(Some(ExprOrSpread {
+                    spread: None,
+                    expr: Box::new(Expr::Arrow(ArrowExpr {
+                        body: Box::new(ArrowFunctionBody::Expr(expr)),
+                        ..Default::default()
+                    })),
+                }));
+            }
+            value => definitions.elems.extend([getter, value]),
+        }
+    }
+}
+
 struct ReexportObject {
-    /// Each loop, with the `require.d(exports, object)` call that follows it.
+    /// Each loop, with the `require.d(target, object)` call that follows it.
     loops: Vec<(usize, CallExpr)>,
-    /// The `object = {}` and `require.d(exports, object)` statements.
+    /// The `object = {}` and `require.d(target, object)` statements.
     dropped: Vec<usize>,
 }
 
@@ -1216,7 +1346,7 @@ fn reexport_object(
                 if !is_unresolved_member_expr(callee, "require", "d", unresolved_mark)
                     || target.spread.is_some()
                     || getters.spread.is_some()
-                    || !CopyTarget::Exports(unresolved_mark).matches(&target.expr)
+                    || !matches!(strip_parens(&target.expr), Expr::Ident(_))
                     || !is_object(&getters.expr)
                 {
                     return None;
@@ -1313,6 +1443,14 @@ fn webpack_copy_loop(
     item: &ModuleItem,
     unresolved_mark: Mark,
 ) -> Option<(&Ident, &Ident, CopyBody)> {
+    webpack_copy_loop_into(item, CopyTarget::Exports(unresolved_mark), unresolved_mark)
+}
+
+fn webpack_copy_loop_into(
+    item: &ModuleItem,
+    target: CopyTarget,
+    unresolved_mark: Mark,
+) -> Option<(&Ident, &Ident, CopyBody)> {
     let ModuleItem::Stmt(Stmt::ForIn(for_in)) = item else {
         return None;
     };
@@ -1320,7 +1458,6 @@ fn webpack_copy_loop(
         return None;
     };
     let key = for_in_key(for_in)?;
-    let target = CopyTarget::Exports(unresolved_mark);
     let mut matcher = CopyMatcher::new(source, target, unresolved_mark);
     matcher.key = Some(key.clone());
     matcher.key_per_iteration = matches!(&for_in.left, ForHead::VarDecl(var)

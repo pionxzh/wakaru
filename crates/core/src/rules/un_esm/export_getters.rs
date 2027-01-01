@@ -87,6 +87,7 @@
 //! written when the module stays CommonJS.
 
 use crate::analysis::binding_uses::BindingUseIndex;
+use crate::rules::expr_utils::is_constant_literal;
 use crate::rules::helper_matcher::{
     binding_key, count_binding_refs, removable_without_remaining_refs,
     remove_fn_decls_from_body_by_binding, remove_var_declarators_by_binding, BindingKey,
@@ -2641,22 +2642,6 @@ fn exports_ident(unresolved_mark: Mark) -> Box<Expr> {
     )))
 }
 
-/// Whether `expr` is a primitive constant, which every evaluation returns
-/// unchanged. A regular expression is a new object each time.
-fn is_constant_literal(expr: &Expr, unresolved_mark: Mark) -> bool {
-    match strip_parens(expr) {
-        Expr::Lit(Lit::Str(_) | Lit::Bool(_) | Lit::Null(_) | Lit::Num(_) | Lit::BigInt(_)) => true,
-        Expr::Tpl(template) => template.exprs.is_empty(),
-        // `-1`, `!0`
-        Expr::Unary(UnaryExpr {
-            op: UnaryOp::Minus | UnaryOp::Bang,
-            arg,
-            ..
-        }) => matches!(strip_parens(arg), Expr::Lit(Lit::Num(_) | Lit::BigInt(_))),
-        expr => is_void_or_undefined(expr, unresolved_mark),
-    }
-}
-
 /// `Object.defineProperty(exports, "name", { enumerable: true, get })`, with
 /// `configurable: true` where the helper set it.
 ///
@@ -2816,6 +2801,38 @@ fn webpack_export_statement(
                 .collect(),
         );
     }
+    webpack_definitions(item, unresolved_mark, |target| {
+        matches!(strip_parens(target), Expr::Ident(id)
+            if is_unresolved_ident(id, "exports", unresolved_mark))
+    })
+}
+
+/// The names one `require.d(object, ...)` statement defines on a local
+/// `object`, when it only defines getters and constants.
+pub(super) fn webpack_local_definition_names(
+    item: &ModuleItem,
+    object: &Ident,
+    unresolved_mark: Mark,
+) -> Option<Vec<Atom>> {
+    let definitions = webpack_definitions(
+        item,
+        unresolved_mark,
+        |target| matches!(strip_parens(target), Expr::Ident(id) if same_ident(id, object)),
+    )?;
+    definitions
+        .into_iter()
+        .map(|(name, export)| match export {
+            WebpackExport::Value(value) if !is_constant_literal(&value, unresolved_mark) => None,
+            _ => Some(name),
+        })
+        .collect()
+}
+
+fn webpack_definitions(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+    is_target: impl Fn(&Expr) -> bool,
+) -> Option<Vec<(Atom, WebpackExport)>> {
     let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
         return None;
     };
@@ -2832,9 +2849,7 @@ fn webpack_export_statement(
         return None;
     }
     let target = call.args.first()?;
-    if !matches!(strip_parens(&target.expr), Expr::Ident(id)
-        if is_unresolved_ident(id, "exports", unresolved_mark))
-    {
+    if !is_target(&target.expr) {
         return None;
     }
     let mut exports = Vec::new();

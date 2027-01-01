@@ -1,5 +1,9 @@
 use swc_core::atoms::Wtf8Atom;
-use swc_core::ecma::ast::{Expr, Lit, MemberProp, Str};
+use swc_core::common::Mark;
+use swc_core::ecma::ast::{Expr, Lit, MemberProp, Str, UnaryExpr, UnaryOp};
+
+use crate::utils::matchers::{is_undefined_value, VoidArg};
+use crate::utils::paren::strip_parens;
 
 pub(crate) use crate::utils::matchers::{is_unresolved_ident, is_unresolved_undefined};
 
@@ -74,5 +78,21 @@ fn lits_equal(a: &Lit, b: &Lit) -> bool {
         (Lit::Bool(a), Lit::Bool(b)) => a.value == b.value,
         (Lit::Null(_), Lit::Null(_)) => true,
         _ => false,
+    }
+}
+
+/// Whether `expr` is a primitive constant, which every evaluation returns
+/// unchanged. A regular expression is a new object each time.
+pub(crate) fn is_constant_literal(expr: &Expr, unresolved_mark: Mark) -> bool {
+    match strip_parens(expr) {
+        Expr::Lit(Lit::Str(_) | Lit::Bool(_) | Lit::Null(_) | Lit::Num(_) | Lit::BigInt(_)) => true,
+        Expr::Tpl(template) => template.exprs.is_empty(),
+        // `-1`, `!0`
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Minus | UnaryOp::Bang,
+            arg,
+            ..
+        }) => matches!(strip_parens(arg), Expr::Lit(Lit::Num(_) | Lit::BigInt(_))),
+        expr => is_undefined_value(expr, unresolved_mark, VoidArg::Literal),
     }
 }

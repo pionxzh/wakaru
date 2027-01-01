@@ -3,14 +3,15 @@ use crate::utils::matchers::{static_prop_str, ComputedPropKey};
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
-    ArrowFunctionBody, Bool, Callee, Decl, DefaultDecl, Expr, ExprStmt, FnExpr, Function,
-    FunctionBody, GetterProp, Ident, Lit, MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit,
-    Pat, Prop, PropName, PropOrSpread, ReturnStmt, Stmt, Str, VarDeclarator,
+    ArrayLit, ArrowFunctionBody, Bool, CallExpr, Callee, Decl, DefaultDecl, Expr, ExprStmt, FnExpr,
+    Function, FunctionBody, GetterProp, Ident, Lit, MemberProp, Module, ModuleDecl, ModuleItem,
+    ObjectLit, Pat, Prop, PropName, PropOrSpread, ReturnStmt, Stmt, Str, VarDeclKind,
+    VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::decl_utils::BindingId;
-use super::expr_utils::is_unresolved_ident;
+use super::expr_utils::{is_constant_literal, is_unresolved_ident};
 
 pub struct UnWebpackObjectGetters {
     unresolved_mark: Mark,
@@ -147,7 +148,7 @@ fn plan_webpack_namespace_stmt_rewrites(
 
 /// A statement position that the namespace planner can inspect: module items
 /// carry statements and module declarations, function bodies only statements.
-trait NamespaceItem: VisitWith<BindingRefFinder> {
+trait NamespaceItem: VisitWith<BindingRefFinder> + for<'a> VisitWith<DefinitionFinder<'a>> {
     fn as_stmt(&self) -> Option<&Stmt>;
 
     /// An import, a re-export or a list of export specifiers: it links
@@ -205,7 +206,8 @@ impl NamespaceItem for Stmt {
 /// The definitions move up to the declaration, so nothing in between may see
 /// the object while it is still empty. A function declaration that reads it
 /// does so only when called: it is allowed as long as no statement in between
-/// runs code.
+/// runs code. webpack 5 may define the exports in several `require.d` calls,
+/// and none when the module has no exports: then only the marker goes.
 fn plan_webpack_namespace<T: NamespaceItem>(
     items: &[T],
     decl_index: usize,
@@ -214,7 +216,8 @@ fn plan_webpack_namespace<T: NamespaceItem>(
 ) -> Option<(Vec<GetterProp>, Vec<usize>)> {
     let mut require_r_indices = Vec::new();
     let mut named_getters = Vec::new();
-    let mut seen_names = HashSet::default();
+    let mut map_getters: Option<Vec<GetterProp>> = None;
+    let mut seen_names: HashSet<String> = HashSet::default();
     let mut odp_getters = Vec::new();
     let mut odp_indices = Vec::new();
     let mut seen_non_marker = false;
@@ -231,9 +234,38 @@ fn plan_webpack_namespace<T: NamespaceItem>(
             continue;
         }
 
+        if let Some(getters) = stmt.and_then(|stmt| {
+            let constant = |expr: &Expr| {
+                is_constant_literal(expr, unresolved_mark)
+                    || matches!(expr, Expr::Ident(id) if declares_const(&items[..index], id))
+            };
+            extract_require_d_getters(stmt, target, unresolved_mark, constant)
+        }) {
+            let read_before = function_reads_target && runs_code;
+            // `require.d` keeps the first definition of a name.
+            let mut repeated = false;
+            for (name, _) in &getters {
+                repeated |= !seen_names.insert(name.clone());
+            }
+            if map_getters.is_none()
+                && (require_r_indices.is_empty() || read_before || !named_getters.is_empty())
+            {
+                return None;
+            }
+            if read_before || repeated {
+                break;
+            }
+            map_getters
+                .get_or_insert_default()
+                .extend(getters.into_iter().map(|(_, getter)| getter));
+            require_r_indices.push(index);
+            continue;
+        }
+
         // webpack 4 writes one `require.d(ns, "name", getter)` per export.
-        if let Some((name, getter)) =
-            stmt.and_then(|stmt| extract_require_d_named_getter(stmt, target, unresolved_mark))
+        if let Some((name, getter)) = stmt
+            .filter(|_| map_getters.is_none())
+            .and_then(|stmt| extract_require_d_named_getter(stmt, target, unresolved_mark))
         {
             if require_r_indices.is_empty() || !seen_names.insert(name) {
                 return None;
@@ -246,17 +278,7 @@ fn plan_webpack_namespace<T: NamespaceItem>(
             break;
         }
 
-        if let Some(getters) =
-            stmt.and_then(|stmt| extract_require_d_map_getters(stmt, target, unresolved_mark))
-        {
-            if require_r_indices.is_empty() || (function_reads_target && runs_code) {
-                return None;
-            }
-            require_r_indices.push(index);
-            return Some((getters, require_r_indices));
-        }
-
-        if !seen_non_marker {
+        if !seen_non_marker && map_getters.is_none() {
             if let Some(getter) = stmt.and_then(|stmt| {
                 extract_single_define_property_getter_from_stmt(stmt, target, unresolved_mark)
             }) {
@@ -280,6 +302,10 @@ fn plan_webpack_namespace<T: NamespaceItem>(
         seen_non_marker = true;
     }
 
+    if let Some(getters) = map_getters {
+        return Some((getters, require_r_indices));
+    }
+
     if !named_getters.is_empty() {
         if function_reads_target && runs_code {
             return None;
@@ -293,7 +319,58 @@ fn plan_webpack_namespace<T: NamespaceItem>(
         return Some((odp_getters, removed));
     }
 
+    if odp_getters.is_empty()
+        && !require_r_indices.is_empty()
+        && !defines_exports_on(&items[decl_index + 1..], target, unresolved_mark)
+    {
+        return Some((Vec::new(), require_r_indices));
+    }
+
     None
+}
+
+/// Whether one of `items` is a `const` declaration of `ident`.
+fn declares_const<T: NamespaceItem>(items: &[T], ident: &Ident) -> bool {
+    items.iter().any(|item| {
+        matches!(item.as_stmt(), Some(Stmt::Decl(Decl::Var(var)))
+        if var.kind == VarDeclKind::Const
+            && var.decls.iter().any(|declarator| {
+                matches!(&declarator.name, Pat::Ident(name) if name.id.to_id() == ident.to_id())
+            }))
+    })
+}
+
+struct DefinitionFinder<'a> {
+    target: &'a BindingId,
+    unresolved_mark: Mark,
+    found: bool,
+}
+impl Visit for DefinitionFinder<'_> {
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        self.found |= is_require_member_call(call, "d", self.unresolved_mark)
+            && call.args.first().is_some_and(|arg| {
+                matches!(&*arg.expr, Expr::Ident(id)
+                    if id.sym == self.target.0 && id.ctxt == self.target.1)
+            });
+        call.visit_children_with(self);
+    }
+}
+
+/// Whether `items` contain a `require.d(target, …)` call of any form.
+fn defines_exports_on<T: NamespaceItem>(
+    items: &[T],
+    target: &BindingId,
+    unresolved_mark: Mark,
+) -> bool {
+    let mut finder = DefinitionFinder {
+        target,
+        unresolved_mark,
+        found: false,
+    };
+    for item in items {
+        item.visit_with(&mut finder);
+    }
+    finder.found
 }
 
 /// The statement calls no module code: a declaration whose initializers only
@@ -662,11 +739,16 @@ fn is_require_r_stmt(stmt: &Stmt, target: &BindingId, unresolved_mark: Mark) -> 
     matches!(call.args[0].expr.as_ref(), Expr::Ident(id) if id.sym == target.0 && id.ctxt == target.1)
 }
 
-fn extract_require_d_map_getters(
+/// The export names and getters of `require.d(target, { name: getter })`, or
+/// of webpack 5's array form,
+/// `require.d(target, ["name", getter, "constant", 0, value])`, where `0`
+/// says that a constant follows, which `is_constant` has to accept.
+fn extract_require_d_getters(
     stmt: &Stmt,
     target: &BindingId,
     unresolved_mark: Mark,
-) -> Option<Vec<GetterProp>> {
+    is_constant: impl Fn(&Expr) -> bool,
+) -> Option<Vec<(String, GetterProp)>> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
         return None;
     };
@@ -682,8 +764,10 @@ fn extract_require_d_map_getters(
     if target_ident.sym != target.0 || target_ident.ctxt != target.1 {
         return None;
     }
-    let Expr::Object(getter_map) = call.args[1].expr.as_ref() else {
-        return None;
+    let getter_map = match call.args[1].expr.as_ref() {
+        Expr::Object(getter_map) => getter_map,
+        Expr::Array(definitions) => return extract_array_getters(definitions, is_constant),
+        _ => return None,
     };
 
     let mut getters = Vec::with_capacity(getter_map.props.len());
@@ -692,10 +776,10 @@ fn extract_require_d_map_getters(
         let PropOrSpread::Prop(prop) = prop else {
             return None;
         };
-        let getter = match prop.as_ref() {
+        let (name, getter) = match prop.as_ref() {
             Prop::Method(method) => {
-                let name = static_prop_str(&method.key, ComputedPropKey::Reject)?;
-                if !seen.insert(name.to_string())
+                let name = static_prop_str(&method.key, ComputedPropKey::Reject)?.to_string();
+                if !seen.insert(name.clone())
                     || !method.function.params.is_empty()
                     || method.function.is_async
                     || method.function.is_generator
@@ -703,28 +787,78 @@ fn extract_require_d_map_getters(
                     return None;
                 }
                 let body = method.function.body.clone()?;
-                GetterProp {
+                let getter = GetterProp {
                     span: DUMMY_SP,
                     key: method.key.clone(),
                     function: getter_function(body),
-                }
+                };
+                (name, getter)
             }
             Prop::KeyValue(entry) => {
-                let name = static_prop_str(&entry.key, ComputedPropKey::Reject)?;
-                if !seen.insert(name.to_string()) {
+                let name = static_prop_str(&entry.key, ComputedPropKey::Reject)?.to_string();
+                if !seen.insert(name.clone()) {
                     return None;
                 }
-                GetterProp {
+                let getter = GetterProp {
                     span: DUMMY_SP,
                     key: entry.key.clone(),
                     function: getter_function(extract_getter_body(entry.value.as_ref())?),
-                }
+                };
+                (name, getter)
             }
             _ => return None,
         };
-        getters.push(getter);
+        getters.push((name, getter));
     }
 
+    Some(getters)
+}
+
+fn extract_array_getters(
+    definitions: &ArrayLit,
+    is_constant: impl Fn(&Expr) -> bool,
+) -> Option<Vec<(String, GetterProp)>> {
+    let mut elements = definitions.elems.iter();
+    let mut next = || -> Option<Option<&Expr>> {
+        let Some(element) = elements.next() else {
+            return Some(None);
+        };
+        let element = element.as_ref()?;
+        element.spread.is_none().then_some(Some(&*element.expr))
+    };
+    let mut getters = Vec::new();
+    let mut seen = HashSet::default();
+    while let Some(key) = next()? {
+        let Expr::Lit(Lit::Str(key)) = key else {
+            return None;
+        };
+        let name = key.value.as_str()?.to_string();
+        if !seen.insert(name.clone()) {
+            return None;
+        }
+        let body = match next()?? {
+            Expr::Lit(Lit::Num(zero)) if zero.value == 0.0 => {
+                let value = next()??;
+                if !is_constant(value) {
+                    return None;
+                }
+                FunctionBody {
+                    span: DUMMY_SP,
+                    stmts: vec![Stmt::Return(ReturnStmt {
+                        span: DUMMY_SP,
+                        arg: Some(Box::new(value.clone())),
+                    })],
+                }
+            }
+            getter => extract_getter_body(getter)?,
+        };
+        let getter = GetterProp {
+            span: DUMMY_SP,
+            key: str_to_prop_name(key),
+            function: getter_function(body),
+        };
+        getters.push((name, getter));
+    }
     Some(getters)
 }
 
