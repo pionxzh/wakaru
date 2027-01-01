@@ -93,6 +93,17 @@ fn declares_class(source: &str, name: &str) -> bool {
 }
 
 #[test]
+fn a_url_query_on_the_import_still_pins_the_provider() {
+    let base = class_iife("Foo");
+    let consumer = r#"
+import { Foo } from "./base.js?v=1";
+export function run(target) { Foo.call(target); }
+"#;
+    let modules = unpack(&[("base.js", &base), ("consumer.js", consumer)], false);
+    assert_stays_function(code(&modules, "base.js"), "Foo");
+}
+
+#[test]
 fn cross_file_call_keeps_the_provider_a_function() {
     let base = class_iife("Foo");
     let child = r#"

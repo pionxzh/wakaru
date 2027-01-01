@@ -26,7 +26,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use crate::analysis::binding_uses::BindingUseIndex;
-use crate::module_path::resolve_relative_specifier;
+use crate::module_path::{resolve_relative_specifier, without_url_suffix};
 use crate::rules::cocos_rf::framed_cc_rf_push_calls;
 use crate::rules::eval_utils::{direct_eval_call_source, function_observes_receiver};
 use crate::rules::expr_utils::is_unresolved_ident;
@@ -313,9 +313,13 @@ impl ModuleFactsMap {
     }
 
     /// Resolve a specifier as written by a specific importing module to the
-    /// canonical key stored in this map.
+    /// canonical key stored in this map. A relative specifier that matches no
+    /// key as written is looked up again without its URL query and fragment.
     pub fn resolve_key_from(&self, from_filename: Option<&str>, specifier: &str) -> Option<String> {
-        resolve_module_key(|key| self.inner.contains_key(key), from_filename, specifier)
+        let resolve = |specifier| {
+            resolve_module_key(|key| self.inner.contains_key(key), from_filename, specifier)
+        };
+        resolve(specifier).or_else(|| resolve(without_url_suffix(specifier)?))
     }
 
     /// Carries helper facts through modules that only relay a helper:

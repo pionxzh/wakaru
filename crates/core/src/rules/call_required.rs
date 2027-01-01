@@ -19,7 +19,7 @@ use swc_core::ecma::visit::{Visit, VisitWith};
 use super::helper_matcher::{binding_key, expr_binding_key, member_prop_name, BindingKey};
 use super::un_es6_class::super_params_consumed_by_class_recovery;
 use crate::facts::{ImportCallEdge, ImportKind, ModuleFacts, ModuleFactsMap};
-use crate::module_path::resolve_relative_specifier;
+use crate::module_path::{resolve_relative_specifier, without_url_suffix};
 use crate::utils::paren::strip_parens;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -625,14 +625,16 @@ fn resolve_imported_module(
 ) -> Option<String> {
     // Relative specifiers resolve only from the importing file. A failed lookup
     // must not fall back to a root-level module with the same basename.
-    let resolved = if specifier.starts_with("./") || specifier.starts_with("../") {
-        resolve_relative_specifier(from_key, specifier)?
-    } else if specifier.starts_with('.') {
+    if specifier.starts_with("./") || specifier.starts_with("../") {
+        let resolve = |specifier| {
+            unique_module_key(modules, &resolve_relative_specifier(from_key, specifier)?)
+        };
+        return resolve(specifier).or_else(|| resolve(without_url_suffix(specifier)?));
+    }
+    if specifier.starts_with('.') {
         return None;
-    } else {
-        specifier.to_string()
-    };
-    unique_module_key(modules, &resolved)
+    }
+    unique_module_key(modules, specifier)
 }
 
 fn unique_module_key(modules: &ModuleIndex<'_>, specifier: &str) -> Option<String> {

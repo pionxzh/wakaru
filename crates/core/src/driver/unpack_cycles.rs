@@ -6,6 +6,7 @@ use swc_core::ecma::ast::{ModuleDecl, ModuleItem};
 
 use super::io::parse_js;
 use super::types::{UnpackWarning, UnpackWarningKind};
+use crate::module_path::resolve_relative_specifier_in;
 
 // Import-cycle handling is diagnostics-only. A driver-level "premerge" that
 // concatenated local import SCCs before Phase 1 was built alongside these
@@ -137,13 +138,14 @@ fn local_import_dependencies(
                 let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item else {
                     return None;
                 };
-                import
-                    .src
-                    .value
-                    .as_str()
-                    .and_then(|specifier| resolve_local_module_specifier(filename, specifier))
+                import.src.value.as_str().and_then(|specifier| {
+                    resolve_relative_specifier_in(
+                        |name| module_names.contains(name),
+                        filename,
+                        specifier,
+                    )
+                })
             })
-            .filter(|dep| module_names.contains(dep))
             .collect();
         deps.sort();
         deps.dedup();
@@ -180,9 +182,11 @@ pub(crate) fn scan_local_import_dependencies(
 
         if !in_import {
             let specifier = extract_static_import_specifier(&statement)?;
-            if let Some(dep) = resolve_local_module_specifier(filename, specifier)
-                .filter(|d| module_names.contains(d))
-            {
+            if let Some(dep) = resolve_relative_specifier_in(
+                |name| module_names.contains(name),
+                filename,
+                specifier,
+            ) {
                 deps.push(dep);
             }
         }
@@ -221,25 +225,6 @@ fn extract_static_import_specifier(statement: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn resolve_local_module_specifier(filename: &str, specifier: &str) -> Option<String> {
-    if !specifier.starts_with("./") && !specifier.starts_with("../") {
-        return None;
-    }
-
-    let mut parts: Vec<&str> = filename.split('/').collect();
-    parts.pop();
-    for part in specifier.split('/') {
-        match part {
-            "." | "" => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
-        }
-    }
-    Some(parts.join("/"))
 }
 
 fn tarjan_sccs(graph: &HashMap<String, Vec<String>>) -> Vec<Vec<String>> {

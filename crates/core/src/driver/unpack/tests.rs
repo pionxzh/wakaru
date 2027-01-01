@@ -789,6 +789,30 @@ fn import_cycle_warnings_report_local_sccs() {
 }
 
 #[test]
+fn import_cycle_warnings_follow_specifiers_with_a_url_query() {
+    let modules = vec![
+        (
+            "a.js".to_string(),
+            r#"import { b } from "./b.js?v=1"; export const a = b;"#.to_string(),
+        ),
+        // `module-` names take the parser path instead of the line scan.
+        (
+            "module-b.js".to_string(),
+            r#"import { a } from "./a.js?v=1"; export const b = a;"#.to_string(),
+        ),
+        (
+            "b.js".to_string(),
+            r#"import { b } from "./module-b.js?v=1"; export { b };"#.to_string(),
+        ),
+    ];
+
+    let warnings = collect_import_cycle_warnings(&modules);
+
+    assert_eq!(warnings.len(), 1, "should report one SCC: {warnings:?}");
+    assert!(warnings[0].message.contains("3 modules"), "{warnings:?}");
+}
+
+#[test]
 fn import_cycle_warning_reports_a_real_deterministic_edge_witness() {
     // Alphabetical SCC member order is not an import path: the only cycle is
     // a -> c -> b -> a. The diagnostic must not present sorted membership as

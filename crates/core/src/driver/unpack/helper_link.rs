@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::collections::HashMap;
+use crate::module_path::without_url_suffix;
 use crate::unpacker::{
     with_imported_helpers, BundleFormat, FactoryPositionImport, ImportedLazyHelpers,
     LazyHelperKind, LazyHelperLinkFacts,
@@ -103,10 +104,15 @@ pub fn link_imported_lazy_helpers(
     let mut helpers: ImportedLazyHelpers = HashMap::default();
     let mut unresolved: Vec<(&str, Vec<&str>)> = Vec::new();
     for import in &link.imports {
-        let target = resolve_relative(&input.filename, &import.specifier);
-        let Some(exporter) = keys
-            .iter()
-            .position(|key| *key == target)
+        // As written first: an input's own name may hold `?` or `#`.
+        let specifier = import.specifier.as_str();
+        let Some(exporter) = [Some(specifier), without_url_suffix(specifier)]
+            .into_iter()
+            .flatten()
+            .find_map(|specifier| {
+                let target = resolve_relative(&input.filename, specifier);
+                keys.iter().position(|key| *key == target)
+            })
             .map(|index| &inputs[index])
         else {
             if !import.lazy_call_evidence {

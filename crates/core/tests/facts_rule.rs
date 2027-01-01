@@ -103,6 +103,22 @@ fn module_facts_map_resolves_relative_specifiers_from_importer() {
     assert!(map.get("./value.js").is_none());
 }
 
+#[test]
+fn module_facts_map_ignores_a_url_suffix_when_the_written_name_is_unknown() {
+    let mut map = ModuleFactsMap::new();
+    map.insert("src/value.js", ModuleFacts::default());
+    map.insert("src/a#b.js", ModuleFacts::default());
+    map.insert("src/a", ModuleFacts::default());
+
+    let resolve = |specifier| map.resolve_key_from(Some("src/index.js"), specifier);
+    assert_eq!(resolve("./value.js?v=1").as_deref(), Some("src/value.js"));
+    assert_eq!(resolve("./value.js#part").as_deref(), Some("src/value.js"));
+    assert_eq!(resolve("./a#b.js").as_deref(), Some("src/a#b.js"));
+    assert_eq!(resolve("./other.js?v=1"), None);
+    // Not relative: a package request, whose query belongs to its loader.
+    assert_eq!(resolve("src/value.js?v=1"), None);
+}
+
 // ── Import kind detection ──────────────────────────────────────────
 
 #[test]

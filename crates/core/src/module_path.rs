@@ -22,6 +22,32 @@ pub(crate) fn resolve_relative_specifier(from_filename: &str, spec: &str) -> Opt
     Some(parts.join("/"))
 }
 
+/// `spec` without its URL query and fragment (`./x.js?v=1`, `./x.js#part`),
+/// or `None` when it is not relative or has neither.
+///
+/// A file name may itself hold `?` or `#`, so match `spec` as written first
+/// and use this only when that names no known file.
+pub(crate) fn without_url_suffix(spec: &str) -> Option<&str> {
+    if !(spec.starts_with("./") || spec.starts_with("../")) {
+        return None;
+    }
+    spec.find(['?', '#']).map(|end| &spec[..end])
+}
+
+/// [`resolve_relative_specifier`] to a file `contains` holds: `spec` as
+/// written, else without its URL query and fragment.
+pub(crate) fn resolve_relative_specifier_in(
+    contains: impl Fn(&str) -> bool,
+    from_filename: &str,
+    spec: &str,
+) -> Option<String> {
+    [Some(spec), without_url_suffix(spec)]
+        .into_iter()
+        .flatten()
+        .filter_map(|spec| resolve_relative_specifier(from_filename, spec))
+        .find(|target| contains(target))
+}
+
 pub(crate) fn relative_import_specifier(from_filename: &str, target_filename: &str) -> String {
     let from = from_filename.replace('\\', "/");
     let target = target_filename.replace('\\', "/");
@@ -102,5 +128,24 @@ mod tests {
             None
         );
         assert_eq!(resolve_relative_specifier("src/index.js", "react"), None);
+    }
+
+    #[test]
+    fn url_suffix_is_ignored_only_when_the_written_name_is_unknown() {
+        let resolve = |files: &[&str], spec: &str| {
+            resolve_relative_specifier_in(|key| files.contains(&key), "src/index.js", spec)
+        };
+        for spec in ["./value.js?v=1", "./value.js#part", "./value.js?v=1#part"] {
+            assert_eq!(
+                resolve(&["src/value.js"], spec).as_deref(),
+                Some("src/value.js")
+            );
+        }
+        assert_eq!(
+            resolve(&["src/value.js", "src/value.js?v=1"], "./value.js?v=1").as_deref(),
+            Some("src/value.js?v=1")
+        );
+        assert_eq!(resolve(&["src/value.js"], "./other.js?v=1"), None);
+        assert_eq!(resolve(&["src/value.js"], "src/value.js?v=1"), None);
     }
 }

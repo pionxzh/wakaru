@@ -194,7 +194,10 @@ conservatively retain the graph.
   ts_helper_namespace_factory_exports, receiver_observing_exports,
   stays_commonjs, exports_nothing }`
 - `ModuleFactsMap` — keyed by normalized module specifier
-  (handles `./foo`, `foo`, `foo.js` variants)
+  (handles `./foo`, `foo`, `foo.js` variants). A relative specifier that
+  matches no key as written is looked up again without its URL query and
+  fragment (`./foo.js?v=1`); the interface plan's require edges match only
+  as written, since a query on a `require` belongs to a bundler's loader
 
 After Phase 1 collects every module's facts,
 `ModuleFactsMap::propagate_relayed_helper_exports` carries helper facts

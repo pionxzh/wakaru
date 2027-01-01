@@ -5944,6 +5944,22 @@ fn esbuild_object_helpers_imported_from_a_shared_chunk_recover_spread_and_rest()
 }
 
 #[test]
+fn esbuild_object_helpers_imported_with_a_url_query_recover_spread_and_rest() {
+    let shared =
+        format!("{ESBUILD_OBJECT_HELPERS}export {{ __spreadValues, __spreadProps, __objRest }};\n");
+    let consumer =
+        ESBUILD_OBJECT_HELPER_CONSUMER.replace("./chunk-shared.js", "./chunk-shared.js?v=1");
+    let modules = unpack_esm_files(&[("entry-alpha.js", &consumer), ("chunk-shared.js", &shared)]);
+    let entry = module_code(&modules, "entry-alpha.js");
+    assert!(
+        entry.contains("...rest") && !entry.contains("__spreadValues"),
+        "{entry}"
+    );
+    assert!(entry.contains("\"./chunk-shared.js?v=1\""), "{entry}");
+    assert_valid_module_graph(&modules);
+}
+
+#[test]
 fn minified_esbuild_object_helpers_from_a_shared_chunk_recover_spread_and_rest() {
     // The helpers are recognized by the chunk's own `Object` aliases, which
     // the minifier renamed along with them.
@@ -6546,6 +6562,82 @@ fn factories_wrapped_by_a_helper_imported_from_another_input_split() {
 }
 
 #[test]
+fn helper_import_with_a_url_query_or_fragment_splits_like_the_plain_path() {
+    for (runtime, consumer) in [
+        (
+            SPLIT_RUNTIME_OBJECT_HELPERS,
+            SPLIT_CONSUMER_OBJECT_FACTORIES,
+        ),
+        (SPLIT_RUNTIME_MINIFIED, SPLIT_CONSUMER_MINIFIED),
+    ] {
+        let unpack = |specifier: &str| {
+            let consumer = consumer.replace("./chunk-runtime.js", specifier);
+            unpack_files(
+                split_inputs(&[("entry.js", &consumer), ("chunk-runtime.js", runtime)]),
+                DecompileOptions::default(),
+            )
+            .expect("split chunks should unpack")
+        };
+        let plain = unpack("./chunk-runtime.js");
+        assert!(plain.modules.len() > 2, "{:#?}", plain.modules);
+        for specifier in [
+            "./chunk-runtime.js?v=1",
+            "./chunk-runtime.js#part",
+            "./chunk-runtime.js?v=1#part",
+        ] {
+            let output = unpack(specifier);
+            assert!(
+                output
+                    .detected_formats
+                    .contains(&wakaru_core::BundleFormat::Esbuild),
+                "{specifier}: {:?}",
+                output.detected_formats
+            );
+            assert!(
+                lazy_helper_warnings(&output).is_empty(),
+                "{specifier}: {:?}",
+                output.warnings
+            );
+            // The output differs only in the specifier, kept as written.
+            let entry = module_code(&output.modules, "entry.js");
+            assert!(entry.contains(&format!("\"{specifier}\"")), "{entry}");
+            let without_suffix: Vec<(String, String)> = output
+                .modules
+                .iter()
+                .map(|(name, code)| (name.clone(), code.replace(specifier, "./chunk-runtime.js")))
+                .collect();
+            assert_eq!(without_suffix, plain.modules, "{specifier}");
+            assert_valid_module_graph(&output.modules);
+        }
+    }
+}
+
+#[test]
+fn helper_import_prefers_the_input_named_as_written() {
+    // The saved file name holds the query; the file without it is no helper.
+    let consumer = SPLIT_CONSUMER_MINIFIED.replace("chunk-runtime.js", "chunk-runtime.js?v=1");
+    let output = unpack_files(
+        split_inputs(&[
+            ("entry.js", &consumer),
+            (
+                "chunk-runtime.js",
+                "function n(b){return b}export{n as b};\n",
+            ),
+            ("chunk-runtime.js?v=1", SPLIT_RUNTIME_MINIFIED),
+        ]),
+        DecompileOptions::default(),
+    )
+    .expect("split chunks should unpack");
+    assert!(
+        output
+            .detected_formats
+            .contains(&wakaru_core::BundleFormat::Esbuild),
+        "{:?}",
+        output.detected_formats
+    );
+}
+
+#[test]
 fn imported_esm_initializers_split_beside_commonjs_factories() {
     for helper in ["a", "c"] {
         let consumer = format!(
@@ -6616,6 +6708,27 @@ fn helper_import_without_its_input_is_not_split_and_warns() {
             "{warnings:?}"
         );
         assert!(!output.has_errors());
+    }
+}
+
+#[test]
+fn helper_import_with_a_url_suffix_and_no_such_input_still_warns() {
+    for specifier in ["./chunk-runtime.js?v=1", "./chunk-runtime.js#part"] {
+        let consumer = SPLIT_CONSUMER_MINIFIED.replace("./chunk-runtime.js", specifier);
+        let output = unpack_files(
+            split_inputs(&[
+                ("entry.js", &consumer),
+                ("chunk-other.js", SPLIT_RUNTIME_MINIFIED),
+            ]),
+            DecompileOptions::default(),
+        )
+        .expect("a consumer without its runtime should unpack");
+        let warnings = lazy_helper_warnings(&output);
+        assert!(
+            matches!(warnings.as_slice(), [warning]
+                if warning.starts_with("entry.js: ") && warning.contains(&format!("{specifier:?}"))),
+            "{warnings:?}"
+        );
     }
 }
 

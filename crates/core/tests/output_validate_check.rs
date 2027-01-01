@@ -164,6 +164,27 @@ export { missing as duplicate };
 }
 
 #[test]
+fn a_url_query_or_fragment_names_the_file_without_it() {
+    for source in ["./dep.js?v=1", "./dep.js#part"] {
+        let entry =
+            format!("import {{ present, gone }} from \"{source}\"; console.log(present, gone);");
+        assert_eq!(
+            kinds(&[
+                ("entry.js", &entry),
+                ("dep.js", "export const present = 1;\n"),
+            ]),
+            vec![(OutputFindingKind::MissingImportedName, "entry.js".into())],
+            "{source}"
+        );
+        assert_eq!(
+            kinds(&[("entry.js", &format!("import \"{source}\";"))]),
+            vec![(OutputFindingKind::DanglingRelativeRef, "entry.js".into())],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn dangling_reference_location_points_to_the_specifier() {
     let findings = locations(&[("entry.js", "\nimport \"./missing.js\";\n")]);
     assert_eq!(

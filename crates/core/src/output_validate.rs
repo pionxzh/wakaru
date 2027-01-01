@@ -1869,15 +1869,17 @@ fn check_relative_ref(
 }
 
 fn resolve_in_set(from_filename: &str, spec: &str, filenames: &HashSet<&str>) -> Option<String> {
-    let target = crate::module_path::resolve_relative_specifier(from_filename, spec)?;
-    if filenames.contains(target.as_str()) {
-        return Some(target);
-    }
-    let with_js = format!("{target}.js");
-    if filenames.contains(with_js.as_str()) {
-        return Some(with_js);
-    }
-    None
+    use crate::module_path::{resolve_relative_specifier, without_url_suffix};
+
+    let resolve = |spec: &str| {
+        let target = resolve_relative_specifier(from_filename, spec)?;
+        if filenames.contains(target.as_str()) {
+            return Some(target);
+        }
+        let with_js = format!("{target}.js");
+        filenames.contains(with_js.as_str()).then_some(with_js)
+    };
+    resolve(spec).or_else(|| resolve(without_url_suffix(spec)?))
 }
 
 /// Collect every `const`-declared binding id (any scope; the resolver makes

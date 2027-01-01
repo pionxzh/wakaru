@@ -119,7 +119,9 @@ attempted in order — first match wins:
    binding it initializes with no arguments or exports that binding, keeps
    its source and is detected again once all inputs are known and one proves
    the name (Driver intake below). The
-   specifier is resolved against the importing input's path. The emitted
+   specifier is resolved against the importing input's path, and a URL query
+   or fragment on it (`./chunk-X.js?v=1`, `wild-observed`) is ignored unless
+   an input's own name holds it. The emitted
    factory modules need no helper; the chunk keeps its import of the shared
    chunk, so load order does not change. When the path names no input, the
    chunk is not split by that import; it gets a non-error
@@ -1930,9 +1932,9 @@ keeps its source; its receipt is provisional. A component wrapper whose
 result is never called bare or exported does not qualify. Such
 an input is retained even under a plain-input policy that would skip it.
 `finish` resolves its specifiers against the other inputs' paths (skipped
-inputs included) and, when one proves the imported name, detects the input
-again with that name treated as a helper
-(`driver/unpack/helper_link.rs`). The new detection replaces the first only
+inputs included, a URL query or fragment ignored as in item 8) and, when one
+proves the imported name, detects the input again with that name treated as a
+helper (`driver/unpack/helper_link.rs`). The new detection replaces the first only
 when it is an esbuild/Bun split, so the input's report may move from plain
 or scope-hoisted to structural; otherwise the first detection, the push
 action, and the plain-input policy stand. Only such an input is detected a

@@ -18,7 +18,7 @@ use swc_core::ecma::ast::{
 use swc_core::ecma::utils::find_pat_ids;
 
 use super::super::types::{UnpackWarning, UnpackWarningKind};
-use crate::module_path::resolve_relative_specifier;
+use crate::module_path::resolve_relative_specifier_in;
 
 /// A module's own export names and the names it imports from relative
 /// sources, from its final AST. The default, for a module kept as raw code,
@@ -135,10 +135,12 @@ pub(super) fn collect_missing_imported_name_warnings(
             continue;
         }
         for (source, names) in &report.imports {
-            let Some(target) = resolve_relative_specifier(filename, source) else {
-                continue;
-            };
-            let Some(provider) = by_filename.get(target.as_str()) else {
+            let Some(provider) = resolve_relative_specifier_in(
+                |key| by_filename.contains_key(key),
+                filename,
+                source,
+            )
+            .and_then(|target| by_filename.get(target.as_str())) else {
                 continue;
             };
             if !provider.is_esm {
@@ -203,6 +205,21 @@ mod tests {
         assert_eq!(found[0].filename, "a.js");
         assert_eq!(found[0].kind, UnpackWarningKind::MissingImportedName);
         assert!(found[0].message.contains("`default` from \"./p.js\""));
+    }
+
+    #[test]
+    fn a_url_query_or_fragment_does_not_hide_the_sibling() {
+        for source in ["./p.js?v=1", "./p.js#part"] {
+            let found = warnings(&[
+                ("a.js", &format!("import {{ f, g }} from \"{source}\";\n")),
+                ("p.js", "export function f() {}\n"),
+            ]);
+            assert_eq!(found.len(), 1, "{found:#?}");
+            assert!(
+                found[0].message.contains("`g` from") && found[0].message.contains(source),
+                "{found:#?}"
+            );
+        }
     }
 
     #[test]
