@@ -181,7 +181,7 @@ fn split_nested_scope_hoisted_module(
         scope_hoist::ScopeHoistSource::NestedModule,
         positions,
     );
-    if raw_split.as_ref().is_some_and(is_usable_nested_split) {
+    if raw_split.as_ref().is_some_and(is_usable_heuristic_split) {
         // The split cost is already paid; the format check runs only for a
         // usable candidate.
         return recovers_without_commonjs(&module.code, &module.filename, level)
@@ -199,7 +199,7 @@ fn split_nested_scope_hoisted_module(
         positions,
         level,
     )
-    .filter(is_usable_nested_split)
+    .filter(is_usable_heuristic_split)
 }
 
 /// Split `module` along the original files its input's source map names,
@@ -358,6 +358,32 @@ fn rebase_relative_imports(
             (rebased != import.specifier).then_some((import.start, import.end, rebased))
         })
         .collect()
+}
+
+/// A heuristic split is kept only when its entry links to another module
+/// beyond the children it imports solely for their effects. Without such a
+/// link, the split moves the module's whole body into children and leaves an
+/// entry that holds little else.
+fn is_usable_heuristic_split(split: &UnpackResult) -> bool {
+    is_usable_nested_split(split)
+        && split
+            .modules
+            .iter()
+            .find(|module| module.is_entry)
+            .is_some_and(|entry| {
+                entry.code.contains("from \"./")
+                    || entry
+                        .code
+                        .match_indices("import \"./")
+                        .any(|(start, prefix)| {
+                            let specifier = &entry.code[start + prefix.len()..];
+                            !split.modules.iter().any(|module| {
+                                specifier
+                                    .strip_prefix(module.filename.as_str())
+                                    .is_some_and(|rest| rest.starts_with('"'))
+                            })
+                        })
+            })
 }
 
 fn is_usable_nested_split(split: &UnpackResult) -> bool {
@@ -668,12 +694,14 @@ fn scope_entry_import_edits(
 ) -> Vec<(usize, usize, String)> {
     let mut edits = Vec::new();
     for child_filename in child_filenames {
-        let old = format!("from \"./{child_filename}\"");
-        let new = format!("from \"./{entry_import_dir}/{child_filename}\"");
-        edits.extend(
-            code.match_indices(&old)
-                .map(|(start, _)| (start, start + old.len(), new.clone())),
-        );
+        for keyword in ["from", "import"] {
+            let old = format!("{keyword} \"./{child_filename}\"");
+            let new = format!("{keyword} \"./{entry_import_dir}/{child_filename}\"");
+            edits.extend(
+                code.match_indices(&old)
+                    .map(|(start, _)| (start, start + old.len(), new.clone())),
+            );
+        }
     }
     edits.sort_by_key(|&(start, ..)| start);
     edits
@@ -1539,6 +1567,49 @@ console.log(value);
         assert!(
             standard.contains("Math.max(1, 2)") && !standard.contains("(0, Math.max)"),
             "standard folds the member call:\n{standard}"
+        );
+    }
+
+    #[test]
+    fn nested_inspection_split_needs_more_than_effect_imports() {
+        let split = |exports: &str| {
+            let code = format!(
+                r#"
+                function a1() {{ return 1; }}
+                function a2() {{ return a1() + 1; }}
+                function a3() {{ return a2() * 2; }}
+                function a4() {{ return a3() + 3; }}
+                function a5() {{ return a4() - 1; }}
+                function a6() {{ return a5() - 1; }}
+                function a7() {{ return a6() - 1; }}
+                function a8() {{ return a7() - 1; }}
+                function a9() {{ return a8() - 1; }}
+                function a10() {{ return a9() - 1; }}
+                track(a10());
+                const label = "ready";
+                {exports}
+                "#
+            );
+            let module = UnpackedModule {
+                id: "100".to_string(),
+                filename: "module-100.js".to_string(),
+                code,
+                ..Default::default()
+            };
+            split_nested_scope_hoisted_module(
+                &module,
+                scope_hoist::ScopeHoistRenderMode::Inspect,
+                SourcePositions::Discard,
+                RewriteLevel::Standard,
+            )
+        };
+        assert!(
+            split("").is_none(),
+            "an entry that only imports its child for effects is no split"
+        );
+        assert!(
+            split("export { a3 };").is_some(),
+            "an entry that links to its child by name keeps the split"
         );
     }
 

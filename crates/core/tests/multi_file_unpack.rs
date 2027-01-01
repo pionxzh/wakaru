@@ -24,6 +24,47 @@ fn assert_valid_module_graph(modules: &[(String, String)]) {
     );
 }
 
+/// The modules that no path of static imports leads to from `entry`.
+fn unreachable_modules<'a>(modules: &'a [(String, String)], entry: &str) -> Vec<&'a str> {
+    let mut reached = vec![entry.to_string()];
+    let mut next = 0;
+    while let Some(name) = reached.get(next).cloned() {
+        next += 1;
+        let code = module_code(modules, &name);
+        for line in code.lines() {
+            let specifier = line
+                .strip_prefix("import ")
+                .map(|import| {
+                    import
+                        .rsplit_once(" from ")
+                        .map_or(import, |(_, from)| from)
+                })
+                .and_then(|specifier| specifier.strip_prefix('"')?.strip_suffix("\";"));
+            let Some(specifier) = specifier else { continue };
+            let mut path: Vec<&str> = name.split('/').collect();
+            path.pop();
+            for segment in specifier.split(['?', '#']).next().unwrap().split('/') {
+                match segment {
+                    "." => {}
+                    ".." => {
+                        path.pop();
+                    }
+                    segment => path.push(segment),
+                }
+            }
+            let target = path.join("/");
+            if !reached.contains(&target) {
+                reached.push(target);
+            }
+        }
+    }
+    modules
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !reached.iter().any(|reached| reached == name))
+        .collect()
+}
+
 #[test]
 fn webpack_exports_iife_preserves_a_shared_mutable_default() {
     // A webpack-extracted UMD factory mutates the supplied exports object.
@@ -6834,9 +6875,98 @@ fn concatenated_body_beside_imported_helpers_splits_again() {
             // output there, in the unsplit module either.
             if !raw {
                 assert_valid_module_graph(&modules);
+                assert_eq!(
+                    unreachable_modules(&modules, "app/assets/page.js"),
+                    [] as [&str; 0],
+                    "{policy:?}: {modules:#?}"
+                );
             }
         }
     }
+}
+
+/// A concatenated body whose last statement `effect` follows two groups of
+/// declarations that `total` reads, and `extra` declarations.
+fn inspect_concatenated_body(extra: &str, effect: &str) -> Vec<(String, String)> {
+    let source = format!(
+        r#"
+function a1() {{ return 1; }}
+function a2() {{ return a1() + 1; }}
+function a3() {{ return a2() * 2; }}
+function a4() {{ return a3() + 5; }}
+function firstTotal() {{ return a4(); }}
+function b1() {{ return 10; }}
+function b2() {{ return b1() + 10; }}
+function b3() {{ return b2() * 20; }}
+function b4() {{ return b3() + 50; }}
+function secondTotal() {{ return b4(); }}
+{extra}
+const total = firstTotal() + secondTotal();
+{effect}
+export {{ total }};
+"#
+    );
+    let input = prepare_unpack_input_with_policy(
+        "page.js".to_string(),
+        source,
+        true,
+        ScopeHoistPolicy::Inspect,
+        false,
+    )
+    .expect("input should prepare");
+    unpack_prepared_inputs_with_policy(
+        vec![input],
+        DecompileOptions::default(),
+        false,
+        ScopeHoistPolicy::Inspect,
+    )
+    .expect("input should unpack")
+    .modules
+    .into_iter()
+    .map(|module| (module.filename, module.code))
+    .collect()
+}
+
+#[test]
+fn inspect_entry_imports_a_cluster_that_only_runs_effects() {
+    let modules = inspect_concatenated_body(
+        r#"function c1() { return Promise.resolve(7); }
+function c2() { return c1(); }
+function c3() { return c2(); }
+function loadStep() { return c3(); }"#,
+        "console.log(total, await loadStep());",
+    );
+    let (effect, _) = modules
+        .iter()
+        .find(|(_, code)| code.contains("console.log"))
+        .expect("one module should hold the statement");
+    assert_ne!(effect, "entry.js", "{modules:#?}");
+    let entry = module_code(&modules, "entry.js");
+    assert!(
+        entry.contains(&format!("import \"./{effect}\";")),
+        "{entry}"
+    );
+    assert_eq!(
+        unreachable_modules(&modules, "entry.js"),
+        [] as [&str; 0],
+        "{modules:#?}"
+    );
+    assert_valid_module_graph(&modules);
+}
+
+#[test]
+fn inspect_entry_adds_no_effect_import_for_a_linked_cluster() {
+    let modules = inspect_concatenated_body("", "console.log(total);");
+    assert!(modules.len() > 1, "{modules:#?}");
+    assert!(
+        modules.iter().all(|(_, code)| !code.contains("import \"")),
+        "{modules:#?}"
+    );
+    assert_eq!(
+        unreachable_modules(&modules, "entry.js"),
+        [] as [&str; 0],
+        "{modules:#?}"
+    );
 }
 
 #[test]

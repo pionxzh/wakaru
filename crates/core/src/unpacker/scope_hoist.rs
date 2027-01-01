@@ -2352,44 +2352,7 @@ fn fold_unreachable_effectful_clusters(
         return clusters;
     }
     let cluster_graph = build_cluster_graph(&clusters, graph);
-    let mut fold = vec![false; clusters.len()];
-    // Folding a cluster makes everything it references reachable, which can
-    // spare other effectful clusters from folding — iterate to a fixpoint
-    // (each round only grows the fold set, so it terminates).
-    loop {
-        let mut reachable = vec![false; clusters.len()];
-        let mut queue: Vec<usize> = (0..clusters.len())
-            .filter(|&index| clusters[index].is_entry || fold[index])
-            .collect();
-        for &index in &queue {
-            reachable[index] = true;
-        }
-        while let Some(index) = queue.pop() {
-            for &target in &cluster_graph[index] {
-                if !reachable[target] {
-                    reachable[target] = true;
-                    queue.push(target);
-                }
-            }
-        }
-        let mut changed = false;
-        for (index, cluster) in clusters.iter().enumerate() {
-            if reachable[index] || fold[index] {
-                continue;
-            }
-            if cluster
-                .item_indices
-                .iter()
-                .any(|&item_index| item_executes_startup_effects(&body[item_index]))
-            {
-                fold[index] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let fold = unreachable_effectful_clusters(body, &clusters, &cluster_graph);
     if !fold.iter().any(|&folds| folds) {
         return clusters;
     }
@@ -2410,6 +2373,41 @@ fn fold_unreachable_effectful_clusters(
     });
     kept.sort_by_key(|cluster| cluster.item_indices[0]);
     kept
+}
+
+/// Which clusters run startup effects but are not reachable from the entry
+/// along `cluster_graph`, whose edges are the clusters each one imports.
+fn unreachable_effectful_clusters(
+    body: &[ModuleItem],
+    clusters: &[Cluster],
+    cluster_graph: &[HashSet<usize>],
+) -> Vec<bool> {
+    let mut reachable = vec![false; clusters.len()];
+    let mut queue: Vec<usize> = (0..clusters.len())
+        .filter(|&index| clusters[index].is_entry)
+        .collect();
+    for &index in &queue {
+        reachable[index] = true;
+    }
+    while let Some(index) = queue.pop() {
+        for &target in &cluster_graph[index] {
+            if !reachable[target] {
+                reachable[target] = true;
+                queue.push(target);
+            }
+        }
+    }
+    clusters
+        .iter()
+        .zip(reachable)
+        .map(|(cluster, reachable)| {
+            !reachable
+                && cluster
+                    .item_indices
+                    .iter()
+                    .any(|&item_index| item_executes_startup_effects(&body[item_index]))
+        })
+        .collect()
 }
 
 /// True when executing this item is observable: bare statements, and
@@ -2785,6 +2783,25 @@ fn emit_clusters(
         .map(|(cluster, linked)| plan_link_export_names(body, cluster, linked))
         .collect();
 
+    // Inspect keeps a cluster that runs startup effects apart even when no
+    // path of symbol links leads to it from the entry, as when a bare
+    // statement reads the entry's bindings. The entry imports it for its
+    // effects.
+    let effect_imports: Vec<usize> = if inspection_context_by_item.is_some() {
+        let link_graph: Vec<HashSet<usize>> = symbol_links
+            .imports_by_consumer
+            .iter()
+            .map(|links| links.iter().map(|(producer, _)| *producer).collect())
+            .collect();
+        unreachable_effectful_clusters(body, &clusters, &link_graph)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, needs_import)| needs_import.then_some(index))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // Assign final filenames first so synthesized imports point at the same
     // paths the caller will write. Chunk names are derived from minified
     // bindings, so collisions are common in scope-concatenated packages.
@@ -2850,6 +2867,15 @@ fn emit_clusters(
                     &filenames[*producer_index],
                 ),
             ));
+        }
+
+        if cluster.is_entry {
+            module_items.extend(effect_imports.iter().map(|&target| {
+                make_named_import_stmt_with_aliases(
+                    &[],
+                    &relative_import_specifier(&filenames[ci], &filenames[target]),
+                )
+            }));
         }
 
         // Collect which names this cluster should export. Names the cluster's

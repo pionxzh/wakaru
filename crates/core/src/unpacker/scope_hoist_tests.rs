@@ -2093,6 +2093,55 @@ fn direct_inspect_keeps_adjacent_cross_write_merges() {
 }
 
 #[test]
+fn inspect_entry_imports_only_unreachable_clusters_with_effects() {
+    for (effect, imports_group) in [("track(c4());", true), ("", false)] {
+        // Nothing reads the `c` group, so no symbol link leads to it.
+        let input = two_group_fixture("function b1() { return 10; }").replace(
+            "const k =",
+            &format!(
+                r#"function c1() {{ return 5; }}
+                function c2() {{ return c1() + 1; }}
+                function c3() {{ return c2() + 2; }}
+                function c4() {{ return c3() + 3; }}
+                {effect}
+                const k ="#
+            ),
+        );
+        for origin in [
+            ScopeHoistSource::DirectAsset,
+            ScopeHoistSource::NestedModule,
+        ] {
+            let modules = split_scope_hoisted_with_mode(
+                &input,
+                ScopeHoistRenderMode::Inspect,
+                origin,
+                crate::unpacker::SourcePositions::Discard,
+            )
+            .expect("the fixture should split")
+            .modules;
+            let group = modules
+                .iter()
+                .find(|module| module.code.contains("function c1"))
+                .expect("one module should hold the group");
+            assert!(!group.is_entry);
+            assert_eq!(group.code.contains("track("), imports_group);
+            let entry = modules
+                .iter()
+                .find(|module| module.is_entry)
+                .expect("the split should have an entry");
+            assert_eq!(
+                entry
+                    .code
+                    .contains(&format!("import \"./{}\";", group.filename)),
+                imports_group,
+                "{}",
+                entry.code
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_inspect_keeps_component_cap_merges() {
     // The same small write component that the adjacency policy splits stays
     // merged on the nested path, where measured contiguity is too weak to

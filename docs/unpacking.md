@@ -1446,8 +1446,19 @@ regions of a stable topological order; the final SCC merge still protects
 initialization order. Small plans retain the established clustering behavior.
 `--unpack=inspect` renders the original fine-grained plan recursively without
 merging cyclic components; its finer module graph is for static inspection and
-may not execute. Its cross-item write policy depends on where the source came
-from. A direct scope-hoisted asset (a whole Rollup/Vite-style chunk) accepts a
+may not execute.
+
+An Inspect cluster that runs startup effects stays its own module even when no
+chain of symbol imports leads to it from the entry, as when a bare statement
+reads the entry's bindings. The entry then carries a side-effect import of it
+(`import "./chunk_x.js"`), so every module with startup effects is reachable
+from the entry. Because of the cycle, that module can run before the entry has
+initialized the bindings it reads. An unreachable cluster with no startup
+effects gets no import. A nested module stays whole when such side-effect
+imports would be the only links from its entry.
+
+Inspect's cross-item write policy depends on where the source came from. A
+direct scope-hoisted asset (a whole Rollup/Vite-style chunk) accepts a
 write merge only when the writer's and owner's clusters are neighbors in
 top-level item order (their item-index hulls overlap or touch): true modules
 in such chunks are almost always one contiguous run of items, so a distant
