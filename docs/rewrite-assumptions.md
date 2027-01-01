@@ -2178,6 +2178,12 @@ a binding the source may refer to and give no other binding a name it mentions.
 `UnEsm` exports such a name from a prefixed local
 (`var _a = 1; export { _a as a }`), so the module still becomes ESM.
 
+These helpers answer without a walk while the rule pipeline runs on a module
+that held no `with` statement and no `eval` as a name, property, or string
+when the pipeline started (`StaticScope`). A rule must therefore never write
+an `eval` identifier or a `with` statement into a module that had neither;
+debug builds still walk and assert the answer.
+
 A rule that reads a free name as the global, renames or removes a binding, or
 introduces a new binding guards against both constructs at this granularity:
 

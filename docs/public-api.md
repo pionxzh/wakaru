@@ -176,8 +176,11 @@ filename or sentinel string for a later adapter to decode.
    the next candidate. Peak intake memory is therefore bounded by retained
    detected/processed inputs rather than every file visited by a directory
    walk. A candidate with a provisional receipt keeps its source until
-   `finish`. `UnpackJob::push_all` gives this bound up: it prepares many
-   inputs on the Rayon pool, so all their sources are in memory at once.
+   `finish`. `UnpackJob::push_all` gives this bound up: all its sources are
+   in memory at once, and it prepares as many inputs at a time as the Rayon
+   pool has threads, largest first, so the parse and detection state of the
+   largest inputs adds up. A pool of one thread prepares them one after
+   another.
 6. Text is materialized only for final output, explicit raw output, or a
    recovery fallback.
 7. Source-map modes may take an explicitly slower path when source-coordinate

@@ -183,7 +183,12 @@ impl UnpackJob {
     /// Equivalent to calling
     /// [`push_with_unmatched`](UnpackJob::push_with_unmatched) on each: the
     /// results stand in input order, and a failed input takes no
-    /// [`InputId`]. All sources are in memory at once.
+    /// [`InputId`].
+    ///
+    /// All sources are in memory at once, and as many inputs are prepared at
+    /// a time as the pool has threads, largest first: peak memory grows with
+    /// the largest inputs together, where one push after another holds the
+    /// working state of one input.
     pub fn push_all(&mut self, inputs: Vec<(Source, UnmatchedInput)>) -> Vec<Result<InputReceipt>> {
         // One input gains nothing from the pool, whose threads may have a
         // smaller stack than the caller's.
