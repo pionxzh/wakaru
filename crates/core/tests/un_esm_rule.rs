@@ -4394,6 +4394,52 @@ export { table };
 }
 
 #[test]
+fn rspack_method_value_definitions_become_exports() {
+    // producer @rspack/core@2.4.0 + terser `compress.unsafe_methods`, reduced
+    let input = r#"
+let base = "tag";
+require.d(exports, { live() { return base; } }, {
+  limit: 42,
+  pick(a, b) { return a + b; },
+  async later(a) { await a; return base; },
+  *steps(n) { yield n; },
+  setBase(x) { base = x; }
+});
+"#;
+    let expected = r#"
+export let live = "tag";
+export const limit = 42;
+export const pick = function(a, b) {
+    return a + b;
+};
+export const later = async (a)=>{
+    await a;
+    return live;
+};
+export const steps = function*(n) {
+    yield n;
+};
+export const setBase = function(x) {
+    live = x;
+};
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn rspack_method_value_reading_super_keeps_the_definition() {
+    // hypothetical: `super` is legal in a method only.
+    let input = r#"
+require.d(exports, {}, { pick() { return super.toString(); } });
+"#;
+    let output = apply(input);
+    assert!(
+        output.contains("require.d(exports") && output.contains("super.toString()"),
+        "{output}"
+    );
+}
+
+#[test]
 fn webpack_getter_returning_a_require_member_becomes_a_re_export() {
     let input = r#"
 require.d(exports, ["take", () => effects.take]);

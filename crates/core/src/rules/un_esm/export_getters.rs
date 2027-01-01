@@ -94,7 +94,7 @@ use crate::rules::helper_matcher::{
 
 use swc_core::ecma::ast::{
     BinExpr, ComputedPropName, ExprOrSpread, FnExpr, ForOfStmt, ForStmt, KeyValueProp, MethodProp,
-    ObjectLit, UpdateOp, VarDeclOrExpr,
+    ObjectLit, Super, UpdateOp, VarDeclOrExpr,
 };
 
 use super::*;
@@ -2837,6 +2837,14 @@ fn webpack_export_statement(
                     Prop::Shorthand(ident) => {
                         (ident.sym.clone(), Box::new(Expr::Ident(ident.clone())))
                     }
+                    // Minifiers write `x: function () {}` as `x() {}`.
+                    Prop::Method(method) if !reads_super(&method.function) => (
+                        prop_name_as_atom(&method.key)?,
+                        Box::new(Expr::Fn(FnExpr {
+                            ident: None,
+                            function: method.function.clone(),
+                        })),
+                    ),
                     _ => return None,
                 };
                 exports.push((name, WebpackExport::Value(value)));
@@ -2853,6 +2861,23 @@ fn webpack_export_statement(
         return None;
     }
     Some(exports)
+}
+
+/// Whether a method uses `super`, which a function expression cannot hold.
+/// Nested functions are skipped: a `super` there is their own method's.
+fn reads_super(method: &Function) -> bool {
+    struct SuperFinder {
+        found: bool,
+    }
+    impl Visit for SuperFinder {
+        fn visit_super(&mut self, _: &Super) {
+            self.found = true;
+        }
+        fn visit_function(&mut self, _: &Function) {}
+    }
+    let mut finder = SuperFinder { found: false };
+    method.visit_children_with(&mut finder);
+    finder.found
 }
 
 fn arrow_returning(expr: Box<Expr>) -> Expr {
