@@ -493,7 +493,18 @@ variable is used anywhere else. `entry.js` is then an ES module, so
 `require()` of it returns its namespace: the same export names, as live
 bindings rather than the copies `commonjs` and `commonjs-static` make, and
 with no `__esModule` property unless it has a default export (the bundle's
-library sets that property). Entry declarations and side effects before
+library sets that property).
+
+A library stored on a global (`output.library` of type `window`, `assign`, or
+`var`) hands the anchor to that global instead
+(`(window.acme = window.acme || {}).tools = o`). That assignment is the
+library's effect, so it stays, and the anchor stays a local object holding the
+exports as getters. The strict-mode wrapper between the two is opened when its
+body uses the anchor only through webpack's export helpers and none of its
+top-level bindings has a name that the statements after the wrapper mention;
+otherwise the wrapper stays.
+
+Entry declarations and side effects before
 an authored trailing call remain in `entry.js`, including entry expressions
 merged into the last runtime sequence. Terser can also merge the wrapper itself
 into that sequence (`r.d = ..., r.o = ..., (() => { ... })()`); the wrapper at

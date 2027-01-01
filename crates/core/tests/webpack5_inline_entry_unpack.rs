@@ -1290,6 +1290,66 @@ fn inline_library_entry_with_a_commonjs_or_commonjs_static_hand_off_becomes_the_
     }
 }
 
+/// Asserts that `entry` keeps no webpack runtime call and no entry wrapper.
+fn assert_opened_entry(pairs: &[(String, String)]) -> String {
+    let entry = entry_of(pairs);
+    assert!(
+        !entry.contains("require.") && !entry.contains("use strict") && !entry.contains("(()=>{"),
+        "the wrapper and the runtime calls should be gone, got:\n{entry}"
+    );
+    assert_eq!(validate_output_modules(pairs), vec![]);
+    entry.to_string()
+}
+
+#[test]
+fn library_entry_wrapper_with_a_global_hand_off_is_opened() {
+    // shape: producer webpack@5.111.1 mode=production target=node
+    // output.library type window, with a one-part and a two-part name
+    // (Terser), ES module entry; runtime from `esm_library_bootstrap`.
+    for hand_off in ["window.acme=o", "(window.acme=window.acme||{}).tools=o"] {
+        let source = strict_entry_library(&format!(
+            r#"let o={{}};(()=>{{"use strict";t.r(o),t.d(o,{{count:()=>s,run:()=>n}});var e=t(240);let s=0;function n(){{return s+=1,e.q("run")}}t.d(o,["kind",0,"shapes"])}})(),{hand_off}"#
+        ));
+        let pairs = expect_unpack(&source, "bundle.js");
+        let entry = assert_opened_entry(&pairs);
+        for getter in ["get count ()", "get run ()", "get kind ()", "import "] {
+            assert!(entry.contains(getter), "{getter} missing, got:\n{entry}");
+        }
+        assert!(entry.contains("= o;"), "the hand-off stays, got:\n{entry}");
+    }
+}
+
+#[test]
+fn library_entry_copying_unlisted_names_into_a_global_object_defines_them() {
+    // shape: producer webpack@5.111.1 mode=production target=node
+    // output.library type window (Terser), ES module entry with
+    // `export * from` a CommonJS module that defines its names in a loop.
+    let source = strict_entry_library(
+        r#"let o={};(()=>{"use strict";t.r(o);var e=t(240),r={};for(const n in e)["own","default"].indexOf(n)<0&&(r[n]=()=>e[n]);t.d(o,r),t.d(o,["own",0,"own-value"])})(),window.acme=o"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = assert_opened_entry(&pairs);
+    assert!(
+        entry.contains("get own ()") && entry.contains("Object.defineProperty(o, "),
+        "got:\n{entry}"
+    );
+}
+
+#[test]
+fn library_entry_wrapper_whose_binding_the_hand_off_also_names_stays_closed() {
+    // shape: hypothetical (the entry declares a local named like the global
+    // the hand-off writes).
+    let source = strict_entry_library(
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{run:()=>acme});function acme(){return t(240).q("run")}})(),acme=o"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = entry_of(&pairs);
+    assert!(
+        entry.contains("(()=>{") && entry.contains("acme = o"),
+        "opening the wrapper would capture the global, got:\n{entry}"
+    );
+}
+
 #[test]
 fn library_entry_wrapper_reading_its_exports_object_keeps_it_a_local() {
     // shape: hypothetical (the entry also stores its exports object; the

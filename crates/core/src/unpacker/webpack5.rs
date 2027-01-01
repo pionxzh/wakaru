@@ -3377,14 +3377,21 @@ fn extract_webpack5_inline_startup(
             // An entry that needs strict mode runs in a wrapper between the
             // declaration and the hand-off; its helper calls are not in the
             // startup scope, so the evidence above does not see them.
-            let wrapper_body = (!evidence.helper
+            let may_be_wrapped = !evidence.helper
                 && var_decl.decls.len() == 1
                 && entry_declaration.is_none()
-                && entry_functions.is_empty())
-            .then(|| library_entry_wrapper_body(&entry_region, &require_sym, &binding))
-            .flatten();
+                && entry_functions.is_empty();
+            let wrapper_body = may_be_wrapped
+                .then(|| library_entry_wrapper_body(&entry_region, &require_sym, &binding))
+                .flatten();
+            let opened_wrapper = (may_be_wrapped && wrapper_body.is_none())
+                .then(|| open_global_library_entry(&entry_region, &require_sym, &binding))
+                .flatten();
             if let Some(body) = wrapper_body {
                 (body, Some(binding))
+            } else if let Some(stmts) = opened_wrapper {
+                // The object itself goes to a global, so it stays a local.
+                (stmts, None)
             } else if evidence.helper && !evidence.other_uses {
                 // Real exports anchor (`require.r(binding)` / `require.d(binding,
                 // ...)`): drop the declaration and rename the binding to
@@ -3869,6 +3876,91 @@ fn library_entry_wrapper_body(
     unwrapped.extend(body.stmts.iter().cloned());
     let evidence = anchor_export_helper_evidence(&unwrapped, require_sym, binding);
     (evidence.helper && !evidence.other_uses).then(|| body.stmts.clone())
+}
+
+/// The startup region `region` (its first statement declaring the exports
+/// object `binding` alone) of a library build that stores the object on a
+/// global, with the strict-mode entry wrapper opened:
+///
+/// ```text
+/// let o = {};
+/// (() => { "use strict"; r.r(o); r.d(o, { … }); … })();
+/// (window.acme = window.acme || {}).tools = o;
+/// ```
+///
+/// The wrapper's body passes the object to webpack's export helpers and uses
+/// it nowhere else, as in [`library_entry_wrapper_body`]. Unlike a hand-off to
+/// the CommonJS module, the statements after the wrapper are the library's
+/// effect and stay. The body's top-level bindings move into their scope, so
+/// none of them may have a name those statements mention.
+fn open_global_library_entry(
+    region: &[Stmt],
+    require_sym: &Atom,
+    binding: &Atom,
+) -> Option<Vec<Stmt>> {
+    struct IdentNames(HashSet<Atom>);
+    impl Visit for IdentNames {
+        fn visit_ident(&mut self, ident: &Ident) {
+            self.0.insert(ident.sym.clone());
+        }
+    }
+    struct ScopeNameFinder<'a> {
+        scope: SyntaxContext,
+        names: &'a HashSet<Atom>,
+        found: bool,
+    }
+    impl Visit for ScopeNameFinder<'_> {
+        fn visit_ident(&mut self, ident: &Ident) {
+            self.found |= ident.ctxt == self.scope && self.names.contains(&ident.sym);
+        }
+    }
+
+    let (anchor, rest) = region.split_first()?;
+    let mut rest = flatten_startup_statements(rest).into_iter();
+    let wrapper = rest.next()?;
+    let tail: Vec<Stmt> = rest.collect();
+    if !stmts_reference_ident(&tail, binding) {
+        return None;
+    }
+    let body = &extract_iife_stmt_body(&wrapper)?.stmts;
+    let mut opened = vec![anchor.clone()];
+    opened.extend(body.iter().cloned());
+    let evidence = anchor_export_helper_evidence(&opened, require_sym, binding);
+    if !evidence.helper || evidence.other_uses {
+        return None;
+    }
+
+    let mut tail_names = IdentNames(HashSet::default());
+    tail.visit_with(&mut tail_names);
+    tail_names.0.remove(binding);
+    let (probe, _) = resolve_probe(&opened)?;
+    let (_, anchor_decl) = empty_object_anchor(&probe[0])?;
+    let Pat::Ident(anchor_ident) = &anchor_decl.decls.first()?.name else {
+        return None;
+    };
+    // Every declaration at the top of the body shares the anchor's scope.
+    let mut clash = ScopeNameFinder {
+        scope: anchor_ident.id.ctxt,
+        names: &tail_names.0,
+        found: false,
+    };
+    probe[1..].visit_with(&mut clash);
+    if clash.found {
+        return None;
+    }
+
+    let directives = body
+        .iter()
+        .take_while(|stmt| {
+            matches!(stmt, Stmt::Expr(ExprStmt { expr, .. })
+                if matches!(&**expr, Expr::Lit(Lit::Str(_))))
+        })
+        .count();
+    let mut stmts = body[..directives].to_vec();
+    stmts.push(anchor.clone());
+    stmts.extend(body[directives..].iter().cloned());
+    stmts.extend(tail);
+    Some(stmts)
 }
 
 /// Recover the complete startup region before choosing whether a trailing
