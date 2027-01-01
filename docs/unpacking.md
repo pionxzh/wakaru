@@ -501,9 +501,12 @@ A library stored on a global (`output.library` of type `window`, `assign`, or
 (`(window.acme = window.acme || {}).tools = o`). That assignment is the
 library's effect, so it stays, and the anchor stays a local object holding the
 exports as getters. The strict-mode wrapper between the two is opened when its
-body uses the anchor only through webpack's export helpers and none of its
-top-level bindings has a name that the statements after the wrapper mention;
-otherwise the wrapper stays.
+body uses the anchor only through webpack's export helpers; otherwise the
+wrapper stays. A top-level binding of the body whose name the statements after
+the wrapper also mention gets a new name (`o_1`), except that a body with a
+direct `eval` then stays in its wrapper. A library of type `assign-properties`
+copies the exports onto the global object and reads the anchor's `__esModule`,
+so the anchor keeps that property.
 
 Entry declarations and side effects before an authored trailing call remain in
 `entry.js`, including entry expressions merged into the last runtime sequence.

@@ -1401,18 +1401,57 @@ fn a_bundle_inside_an_es_module_does_not_export_its_entry() {
 }
 
 #[test]
-fn library_entry_wrapper_whose_binding_the_hand_off_also_names_stays_closed() {
+fn library_entry_binding_that_the_hand_off_also_names_is_renamed() {
     // shape: hypothetical (the entry declares a local named like the global
-    // the hand-off writes).
+    // the hand-off writes, and reads it in a shorthand property).
     let source = strict_entry_library(
-        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{run:()=>acme});function acme(){return t(240).q("run")}})(),acme=o"#,
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{run:()=>acme});var e=t(240);function acme(){return e.q({acme})}})(),acme=o"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = assert_opened_entry(&pairs);
+    for part in [
+        "function acme_1()",
+        "return acme_1;",
+        "acme: acme_1",
+        "acme = o",
+    ] {
+        assert!(entry.contains(part), "{part} missing, got:\n{entry}");
+    }
+}
+
+#[test]
+fn library_entry_binding_that_an_eval_may_read_is_not_renamed() {
+    // shape: hypothetical (as above, with a direct eval in the entry).
+    let source = strict_entry_library(
+        r#"let o={};(()=>{"use strict";t.r(o),t.d(o,{run:()=>acme});function acme(e){return t(240).q(eval(e))}})(),acme=o"#,
     );
     let pairs = expect_unpack(&source, "bundle.js");
     let entry = entry_of(&pairs);
     assert!(
-        entry.contains("(()=>{") && entry.contains("acme = o"),
-        "opening the wrapper would capture the global, got:\n{entry}"
+        entry.contains("function acme(") && entry.contains("(()=>{"),
+        "the wrapper keeps the two names apart, got:\n{entry}"
     );
+}
+
+#[test]
+fn library_entry_copied_onto_a_global_object_keeps_its_marker() {
+    // shape: producer webpack@5.111.1 mode=production target=node
+    // output.library type assign-properties (Terser), ES module entry. The
+    // minified names of the copy repeat names of the entry.
+    let source = strict_entry_library(
+        r#"let n={};(()=>{"use strict";t.r(n),t.d(n,{describe:()=>o,twice:()=>i});var e=t(240);function o(t){return e.q(t)}function i(e){return o(o(e))}})();const o=acme="undefined"==typeof acme?{}:acme;for(var i in n)o[i]=n[i];n.__esModule&&Object.defineProperty(o,"__esModule",{value:!0})"#,
+    );
+    let pairs = expect_unpack(&source, "bundle.js");
+    let entry = assert_opened_entry(&pairs);
+    for part in [
+        "function o_1(",
+        "function i_1(",
+        "get describe ()",
+        "Object.defineProperty(n, \"__esModule\"",
+        "if (n.__esModule)",
+    ] {
+        assert!(entry.contains(part), "{part} missing, got:\n{entry}");
+    }
 }
 
 #[test]
@@ -1426,7 +1465,7 @@ fn library_entry_wrapper_reading_its_exports_object_keeps_it_a_local() {
         let pairs = expect_unpack(&strict_entry_library(startup), "bundle.js");
         let entry = entry_of(&pairs);
         assert!(
-            entry.contains("let o = {}") && entry.contains("globalThis.keep"),
+            entry.contains("let o = {") && entry.contains("globalThis.keep"),
             "an exports object or alias read elsewhere stays an entry local, got:\n{entry}"
         );
     }

@@ -17,7 +17,9 @@ use swc_core::ecma::utils::replace_ident;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::js_names::{is_reserved_binding_name, is_valid_identifier_name};
-use crate::rules::rename_utils::BindingRename;
+use crate::rules::decl_utils::fresh_name_from;
+use crate::rules::eval_utils::node_has_dynamic_scope_construct;
+use crate::rules::rename_utils::{rename_bindings, BindingRename};
 use crate::unpacker::chunk_loading_global::array_checked_global;
 use crate::unpacker::refusal::{self, because, SplitRefusalReason};
 use crate::unpacker::surrounding::{
@@ -33,8 +35,8 @@ use crate::unpacker::webpack_common::{
 };
 use crate::unpacker::{chunk_prelude, surrounding};
 use crate::unpacker::{
-    deconflict_runtime_binding_renames, emit_module_with_positions, has_use_strict_directive,
-    module_runs_strict, source_fallback_for_stmts, spans_byte_ranges,
+    clear_syntax_contexts, deconflict_runtime_binding_renames, emit_module_with_positions,
+    has_use_strict_directive, module_runs_strict, source_fallback_for_stmts, spans_byte_ranges,
     stmts_have_function_level_return, stmts_have_function_level_special_bindings,
     use_strict_directive, BundleFormat, DetectedBundle, DetectedModuleFailure, MappedCode,
     PreparedModuleAst, SourcePositions, UnpackResult, UnpackedModule,
@@ -3999,29 +4001,12 @@ fn library_entry_wrapper_body(
 /// it nowhere else, as in [`library_entry_wrapper_body`]. Unlike a hand-off to
 /// the CommonJS module, the statements after the wrapper are the library's
 /// effect and stay. The body's top-level bindings move into their scope, so
-/// none of them may have a name those statements mention.
+/// each one with a name those statements mention gets a new name.
 fn open_global_library_entry(
     region: &[Stmt],
     require_sym: &Atom,
     binding: &Atom,
 ) -> Option<Vec<Stmt>> {
-    struct IdentNames(HashSet<Atom>);
-    impl Visit for IdentNames {
-        fn visit_ident(&mut self, ident: &Ident) {
-            self.0.insert(ident.sym.clone());
-        }
-    }
-    struct ScopeNameFinder<'a> {
-        scope: SyntaxContext,
-        names: &'a HashSet<Atom>,
-        found: bool,
-    }
-    impl Visit for ScopeNameFinder<'_> {
-        fn visit_ident(&mut self, ident: &Ident) {
-            self.found |= ident.ctxt == self.scope && self.names.contains(&ident.sym);
-        }
-    }
-
     let (anchor, rest) = region.split_first()?;
     let mut rest = flatten_startup_statements(rest).into_iter();
     let wrapper = rest.next()?;
@@ -4037,30 +4022,46 @@ fn open_global_library_entry(
         return None;
     }
 
-    let mut tail_names = IdentNames(HashSet::default());
+    let mut tail_names = IdentNameCollector::default();
     tail.visit_with(&mut tail_names);
-    tail_names.0.remove(binding);
-    let (probe, _) = resolve_probe(&opened)?;
+    let (mut probe, _) = resolve_probe(&opened)?;
     let (_, anchor_decl) = empty_object_anchor(&probe[0])?;
     let Pat::Ident(anchor_ident) = &anchor_decl.decls.first()?.name else {
         return None;
     };
     // Every declaration at the top of the body shares the anchor's scope.
-    let mut clash = ScopeNameFinder {
-        scope: anchor_ident.id.ctxt,
-        names: &tail_names.0,
-        found: false,
-    };
-    probe[1..].visit_with(&mut clash);
-    if clash.found {
-        return None;
+    let scope = anchor_ident.id.ctxt;
+    let mut bindings = ContextSymCollector::new(scope);
+    probe[1..].visit_with(&mut bindings);
+    let mut clashes: Vec<Atom> = bindings
+        .syms
+        .into_iter()
+        .filter(|sym| sym != binding && tail_names.0.contains(sym))
+        .collect();
+    if !clashes.is_empty() {
+        if node_has_dynamic_scope_construct(body) {
+            return None;
+        }
+        clashes.sort_unstable();
+        let mut taken = tail_names;
+        opened.visit_with(&mut taken);
+        let renames: Vec<BindingRename> = clashes
+            .into_iter()
+            .map(|sym| BindingRename {
+                new: fresh_name_from(&sym, &mut taken.0),
+                old: (sym, scope),
+            })
+            .collect();
+        rename_bindings(&mut probe, &renames);
+        clear_syntax_contexts(&mut probe);
+        opened = probe;
     }
 
-    let directives = directive_count(body);
-    let mut stmts = body[..directives].to_vec();
-    stmts.push(anchor.clone());
-    stmts.extend(body[directives..].iter().cloned());
-    stmts.extend(tail);
+    // The body's directives go first, before the exports object.
+    let directives = directive_count(&opened[1..]);
+    opened[..=directives].rotate_left(1);
+    opened.extend(tail);
+    let stmts = opened;
     Some(stmts)
 }
 

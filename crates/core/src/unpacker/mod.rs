@@ -1143,17 +1143,17 @@ pub(crate) fn resolve_prepared_module(module: &mut Module) -> Mark {
     unresolved_mark
 }
 
-/// Puts a module back in the unresolved form the parser returns.
-fn clear_syntax_contexts(module: &mut Module) {
-    struct ClearContexts;
+/// Puts a node back in the unresolved form the parser returns.
+fn clear_syntax_contexts<N: VisitMutWith<ClearContexts>>(node: &mut N) {
+    node.visit_mut_with(&mut ClearContexts);
+}
 
-    impl VisitMut for ClearContexts {
-        fn visit_mut_syntax_context(&mut self, ctxt: &mut SyntaxContext) {
-            *ctxt = SyntaxContext::empty();
-        }
+struct ClearContexts;
+
+impl VisitMut for ClearContexts {
+    fn visit_mut_syntax_context(&mut self, ctxt: &mut SyntaxContext) {
+        *ctxt = SyntaxContext::empty();
     }
-
-    module.visit_mut_with(&mut ClearContexts);
 }
 
 impl PreparedModuleAst {
