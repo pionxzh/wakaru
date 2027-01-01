@@ -1208,6 +1208,77 @@ export function bar() { return r; }
 }
 
 #[test]
+fn arrow_wrapper_stays_when_a_caller_shadows_its_target() {
+    let input = r#"
+let active = true;
+const isActive = () => active;
+export function inParameter(active) { return [isActive(), active]; }
+export function unaffected() { return isActive(); }
+"#;
+    let output = apply_pipeline(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn arrow_wrapper_stays_when_its_call_initializes_a_same_named_local() {
+    let input = r#"
+let scope;
+const getScope = () => scope;
+export function enter(value) {
+    scope = value;
+}
+export function create(parent) {
+    const scope = {
+        parent: parent ? parent.scope : getScope()
+    };
+    scope.self = scope;
+    return scope;
+}
+"#;
+    let output = apply_pipeline(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn arrow_wrapper_stays_when_an_accessor_shadows_its_target() {
+    let input = r#"
+let active = true;
+const isActive = () => active;
+const readActive = () => active;
+export const inSetter = {
+    set value(active) {
+        report(isActive(), active);
+    }
+};
+export const inGetter = {
+    get value() {
+        const active = load();
+        return [readActive(), active];
+    }
+};
+"#;
+    let output = apply(input);
+    assert_eq_normalized(&output, input);
+}
+
+#[test]
+fn arrow_wrapper_is_inlined_beside_an_unrelated_shadow() {
+    let input = r#"
+let active = true;
+const isActive = () => active;
+export function shadows(active) { return active; }
+export function reads() { return isActive(); }
+"#;
+    let expected = r#"
+let active = true;
+export function shadows(active) { return active; }
+export function reads() { return active; }
+"#;
+    let output = apply_pipeline(input);
+    assert_eq_normalized(&output, expected);
+}
+
+#[test]
 fn arrow_wrapper_dot_a_accessor_stays_as_is() {
     let input = r#"
 const o = () => r;

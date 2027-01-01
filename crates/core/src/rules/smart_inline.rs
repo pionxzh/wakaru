@@ -26,6 +26,7 @@ use super::decl_utils::{
 };
 use super::eval_utils::{has_dynamic_scope_construct, is_direct_eval_call};
 use super::helper_matcher::BindingKey;
+use super::rename_utils::RenameShadowIndex;
 use super::RewriteLevel;
 
 pub struct SmartInline {
@@ -667,13 +668,29 @@ fn inline_module_arrow_wrappers(module: &mut Module) {
     }
 
     // Keep only those with at least one usage elsewhere
+    candidates.retain(|key, _| {
+        usage_count
+            .get(key)
+            .is_some_and(|stats| stats.callable_uses >= 1)
+    });
+    if candidates.is_empty() {
+        return;
+    }
+
+    // The call `X()` reads the module's `Y` from any scope, but the inlined
+    // `Y` reads whatever that scope calls `Y`. Minifiers reuse the name freely
+    // in a function that only calls `X`. Keep such a wrapper whole instead of
+    // inlining some of its calls.
+    let shadow_index =
+        RenameShadowIndex::for_bindings(module, &candidates.keys().cloned().collect());
     let to_inline: HashMap<BindingKey, Box<Expr>> = candidates
         .into_iter()
-        .filter(|(key, _)| {
-            usage_count
-                .get(key)
-                .map(|stats| stats.callable_uses >= 1)
-                .unwrap_or(false)
+        .filter(|(key, init)| {
+            let Some(body) = try_extract_zero_param_arrow_ident(init) else {
+                return false;
+            };
+            matches!(body.as_ref(), Expr::Ident(target)
+                if !shadow_index.rename_causes_shadowing(key, &target.sym))
         })
         .collect();
 
