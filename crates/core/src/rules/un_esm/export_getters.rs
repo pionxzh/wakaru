@@ -2795,6 +2795,15 @@ pub(crate) fn has_webpack_export_definitions(module: &Module, unresolved_mark: M
         .any(|item| webpack_export_statement(item, unresolved_mark).is_some())
 }
 
+/// The names one `require.d(exports, ...)` statement defines, in any form.
+pub(super) fn webpack_export_statement_names(
+    item: &ModuleItem,
+    unresolved_mark: Mark,
+) -> Option<Vec<Atom>> {
+    let exports = webpack_export_statement(item, unresolved_mark)?;
+    Some(exports.into_iter().map(|(name, _)| name).collect())
+}
+
 fn webpack_export_statement(
     item: &ModuleItem,
     unresolved_mark: Mark,

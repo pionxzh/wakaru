@@ -6659,6 +6659,61 @@ fn webpack4_copy_loop_of_a_whole_value_that_reads_its_id_stays_a_commonjs_loop()
     );
 }
 
+// shape: producer webpack@5.111, minified by terser@5.51: as
+// `unpack_webpack4_copy_loop_of`, through webpack 5's getter object.
+fn unpack_webpack5_re_export_object_of(
+    provider: &str,
+) -> wakaru_core::driver::test_support::UnpackOutput {
+    let source = format!(
+        r#"(()=>{{"use strict";var e={{100(e,r,t){{var o=t(200);globalThis.sink=o}},200(e,r,t){{t.r(r);var o=t(300),a={{}};for(const e in o)["own","default"].indexOf(e)<0&&(a[e]=()=>o[e]);t.d(r,a),t.d(r,["own",0,"own-value"])}},300(e,r){{{provider}}}}};const r={{}};function t(o){{const a=r[o];if(void 0!==a)return a.exports;const n=r[o]={{exports:{{}}}};return e[o](n,n.exports,t),n.exports}}t.d=(e,r)=>{{if(Array.isArray(r))for(var o=0;o<r.length;){{var a=r[o++],n=r[o++],l=0===n?{{enumerable:!0,value:r[o++]}}:{{enumerable:!0,get:n}};t.o(e,a)||Object.defineProperty(e,a,l)}}else for(var a in r)t.o(r,a)&&!t.o(e,a)&&Object.defineProperty(e,a,{{enumerable:!0,get:r[a]}})}},t.o=(e,r)=>Object.prototype.hasOwnProperty.call(e,r),t.r=e=>{{Object.defineProperty(e,"__esModule",{{value:!0}})}};t(100)}})();"#
+    );
+    unpack(&source, DecompileOptions::default()).expect("bundle should unpack")
+}
+
+#[test]
+fn webpack5_re_export_object_becomes_export_star() {
+    let output = unpack_webpack5_re_export_object_of(SWC_FOO_PROVIDER);
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    assert_eq_normalized(
+        &unpacked_module(&output, "module-200.js"),
+        r#"export * from "./module-300.js"; export const own = "own-value";"#,
+    );
+}
+
+#[test]
+fn webpack5_re_export_object_of_a_whole_value_stays_a_commonjs_loop() {
+    let output = unpack_webpack5_re_export_object_of(
+        r#"e.exports=n();function n(){return{alpha:"alpha-value"}}"#,
+    );
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+    let barrel = unpacked_module(&output, "module-200.js");
+    assert!(!barrel.contains("export "), "{barrel}");
+    assert!(!barrel.contains("import "), "{barrel}");
+    assert!(!barrel.contains("require.d"), "{barrel}");
+    assert!(
+        barrel.contains("Object.prototype.hasOwnProperty.call(exports, "),
+        "{barrel}"
+    );
+}
+
+#[test]
+fn webpack5_re_export_object_of_a_whole_value_that_reads_its_id_stays_a_commonjs_loop() {
+    let output = unpack_webpack5_re_export_object_of(
+        r#"var n={locals:{alpha:"alpha-value"}};globalThis.describe=function(){return e.id},e.exports=n.locals||{}"#,
+    );
+    let barrel = unpacked_module(&output, "module-200.js");
+    assert!(!barrel.contains("export "), "{barrel}");
+    // The value's own names, not those of the namespace `require` returns.
+    assert!(
+        barrel.contains(r#"require("./module-300.js").default"#),
+        "{barrel}"
+    );
+    assert!(
+        barrel.contains("Object.prototype.hasOwnProperty.call(exports, "),
+        "{barrel}"
+    );
+}
+
 #[test]
 fn webpack5_module_calling_require_apply_with_a_leftover_exports_use_stays_commonjs() {
     // `require.apply` is `Function.prototype.apply`, not a webpack runtime

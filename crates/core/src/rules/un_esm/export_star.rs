@@ -53,6 +53,12 @@
 //! for (var key in _source) if (["own", "default"].indexOf(key) < 0) (function (key) {
 //!   require.d(exports, key, function () { return _source[key]; });
 //! })(key);
+//!
+//! // webpack 5 collects the getters in an object first (see
+//! // [`inline_reexport_objects`]):
+//! var getters = {};
+//! for (const key in _source) if (key !== "default") getters[key] = () => _source[key];
+//! require.d(exports, getters);
 //! ```
 //!
 //! Minifiers rewrite the guards as `&&` / `||` chains, so every loop body is
@@ -79,6 +85,7 @@ use swc_core::ecma::ast::{BinExpr, ExprOrSpread, KeyValueProp, MethodProp};
 
 use super::export_getters::{
     enumerable_getter, esbuild_re_export_helpers, is_has_own_property, object_define_property_call,
+    webpack_export_statement_names,
 };
 
 use super::*;
@@ -1078,6 +1085,227 @@ fn webpack_loop_export_star(
     })
 }
 
+/// Inlines the object through which webpack 5 re-exports a module whose
+/// exports it cannot list:
+///
+/// ```text
+/// var getters = {};
+/// for (const key in binding) if (key !== "default") getters[key] = () => binding[key];
+/// require.d(exports, getters);
+/// ```
+///
+/// becomes the loop that defines each export itself, like webpack 4's:
+///
+/// ```text
+/// for (const key in binding) if (key !== "default") require.d(exports, key, () => binding[key]);
+/// ```
+///
+/// webpack uses one variable for all such re-exports of a module. These three
+/// statements, repeated in this order, must be its only uses.
+pub(super) fn inline_reexport_objects(module: &mut Module, unresolved_mark: Mark) {
+    let mut objects: HashMap<BindingKey, Option<ReexportObject>> = HashMap::default();
+    for item in &module.body {
+        if let Some((_, object)) = keyed_store_loop(item) {
+            objects
+                .entry(binding_key(object))
+                .or_insert_with(|| reexport_object(module, object, unresolved_mark));
+        }
+    }
+    let mut dropped: HashSet<usize> = HashSet::default();
+    let mut inlined: HashSet<BindingKey> = HashSet::default();
+    for (object, found) in objects {
+        let Some(found) = found else {
+            continue;
+        };
+        for (loop_index, define) in found.loops {
+            module.body[loop_index].visit_mut_with(&mut KeyedStoreInliner {
+                object: &object,
+                define,
+            });
+        }
+        dropped.extend(found.dropped);
+        inlined.insert(object);
+    }
+    if inlined.is_empty() {
+        return;
+    }
+    let mut index = 0;
+    module.body.retain(|_| {
+        index += 1;
+        !dropped.contains(&(index - 1))
+    });
+    remove_var_declarators_by_binding(&mut module.body, &inlined);
+}
+
+struct ReexportObject {
+    /// Each loop, with the `require.d(exports, object)` call that follows it.
+    loops: Vec<(usize, CallExpr)>,
+    /// The `object = {}` and `require.d(exports, object)` statements.
+    dropped: Vec<usize>,
+}
+
+/// The uses of webpack 5's re-export object, or `None` when there are others.
+fn reexport_object(
+    module: &Module,
+    object: &Ident,
+    unresolved_mark: Mark,
+) -> Option<ReexportObject> {
+    enum Next {
+        Create,
+        Fill,
+        Define(usize),
+    }
+    let key = binding_key(object);
+    let is_object =
+        |expr: &Expr| matches!(strip_parens(expr), Expr::Ident(id) if same_ident(id, object));
+    let mut next = Next::Create;
+    let mut declared = false;
+    let mut found = ReexportObject {
+        loops: Vec::new(),
+        dropped: Vec::new(),
+    };
+    for (index, item) in module.body.iter().enumerate() {
+        match count_binding_refs(item, &key) {
+            0 => continue,
+            1 => {}
+            _ => return None,
+        }
+        next = match (next, item) {
+            (Next::Create, ModuleItem::Stmt(Stmt::Decl(Decl::Var(var)))) => {
+                let declarator = var.decls.iter().find(
+                    |decl| matches!(&decl.name, Pat::Ident(id) if same_ident(&id.id, object)),
+                )?;
+                declared = true;
+                match declarator.init.as_deref() {
+                    Some(init) if is_empty_object(init) => Next::Fill,
+                    Some(_) => return None,
+                    None => Next::Create,
+                }
+            }
+            (Next::Create, ModuleItem::Stmt(Stmt::Expr(statement))) => {
+                let Expr::Assign(assign) = strip_parens(&statement.expr) else {
+                    return None;
+                };
+                if assign.op != AssignOp::Assign
+                    || !matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Ident(id))
+                        if same_ident(&id.id, object))
+                    || !is_empty_object(&assign.right)
+                {
+                    return None;
+                }
+                found.dropped.push(index);
+                Next::Fill
+            }
+            (Next::Fill, item) => {
+                let (_, filled) = keyed_store_loop(item)?;
+                if !same_ident(filled, object) {
+                    return None;
+                }
+                Next::Define(index)
+            }
+            (Next::Define(loop_index), ModuleItem::Stmt(Stmt::Expr(statement))) => {
+                let Expr::Call(call) = strip_parens(&statement.expr) else {
+                    return None;
+                };
+                let Callee::Expr(callee) = &call.callee else {
+                    return None;
+                };
+                let [target, getters] = call.args.as_slice() else {
+                    return None;
+                };
+                if !is_unresolved_member_expr(callee, "require", "d", unresolved_mark)
+                    || target.spread.is_some()
+                    || getters.spread.is_some()
+                    || !CopyTarget::Exports(unresolved_mark).matches(&target.expr)
+                    || !is_object(&getters.expr)
+                {
+                    return None;
+                }
+                found.loops.push((loop_index, call.clone()));
+                found.dropped.push(index);
+                Next::Create
+            }
+            _ => return None,
+        };
+    }
+    (declared && !found.loops.is_empty() && matches!(next, Next::Create)).then_some(found)
+}
+
+fn is_empty_object(expr: &Expr) -> bool {
+    matches!(strip_parens(expr), Expr::Object(object) if object.props.is_empty())
+}
+
+/// `key` and `object` of a top-level `for (key in source) object[key] = value`
+/// whose store may have guards in front.
+fn keyed_store_loop(item: &ModuleItem) -> Option<(&Ident, &Ident)> {
+    fn stored(expr: &Expr) -> Option<&MemberExpr> {
+        match strip_parens(expr) {
+            Expr::Bin(BinExpr {
+                op: BinaryOp::LogicalAnd,
+                right,
+                ..
+            }) => stored(right),
+            Expr::Assign(assign) if assign.op == AssignOp::Assign => match &assign.left {
+                AssignTarget::Simple(SimpleAssignTarget::Member(member)) => Some(member),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let ModuleItem::Stmt(Stmt::ForIn(for_in)) = item else {
+        return None;
+    };
+    let key = for_in_key(for_in)?;
+    let mut body = for_in.body.as_ref();
+    let member = loop {
+        body = match body {
+            Stmt::Block(block) => match block.stmts.as_slice() {
+                [statement] => statement,
+                _ => return None,
+            },
+            Stmt::If(if_stmt) if if_stmt.alt.is_none() => if_stmt.cons.as_ref(),
+            Stmt::Expr(statement) => break stored(&statement.expr)?,
+            _ => return None,
+        };
+    };
+    let (Expr::Ident(object), MemberProp::Computed(name)) =
+        (strip_parens(&member.obj), &member.prop)
+    else {
+        return None;
+    };
+    matches!(strip_parens(&name.expr), Expr::Ident(name) if same_ident(name, key))
+        .then_some((key, object))
+}
+
+/// Rewrites `object[key] = value` as `require.d(exports, key, value)`, from
+/// the `require.d(exports, object)` call.
+struct KeyedStoreInliner<'a> {
+    object: &'a BindingKey,
+    define: CallExpr,
+}
+
+impl VisitMut for KeyedStoreInliner<'_> {
+    fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        if let Expr::Assign(assign) = expr {
+            if let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &assign.left {
+                if let (Expr::Ident(object), MemberProp::Computed(key)) =
+                    (strip_parens(&member.obj), &member.prop)
+                {
+                    if binding_key(object) == *self.object {
+                        let mut define = self.define.clone();
+                        define.args.truncate(1);
+                        define.args.push(key.expr.clone().as_arg());
+                        define.args.push(assign.right.clone().as_arg());
+                        *expr = Expr::Call(define);
+                        return;
+                    }
+                }
+            }
+        }
+        expr.visit_mut_children_with(self);
+    }
+}
+
 /// The source binding, the key variable, and the body of a top-level
 /// `for (key in binding)` whose one effect is webpack's keyed getter. A
 /// minifier may declare the key in an earlier `var` statement.
@@ -1091,21 +1319,12 @@ fn webpack_copy_loop(
     let Expr::Ident(source) = strip_parens(&for_in.right) else {
         return None;
     };
-    let key = match &for_in.left {
-        ForHead::VarDecl(_) => for_in_declared_key(for_in)?,
-        ForHead::Pat(pat) => match pat.as_ref() {
-            Pat::Ident(key) => &key.id,
-            Pat::Expr(expr) => match strip_parens(expr) {
-                Expr::Ident(key) => key,
-                _ => return None,
-            },
-            _ => return None,
-        },
-        _ => return None,
-    };
+    let key = for_in_key(for_in)?;
     let target = CopyTarget::Exports(unresolved_mark);
     let mut matcher = CopyMatcher::new(source, target, unresolved_mark);
     matcher.key = Some(key.clone());
+    matcher.key_per_iteration = matches!(&for_in.left, ForHead::VarDecl(var)
+        if var.kind != VarDeclKind::Var);
     matcher.stmts(std::slice::from_ref(for_in.body.as_ref()))?;
     let copy = matcher.body;
     (copy.skips_default
@@ -1115,7 +1334,7 @@ fn webpack_copy_loop(
 }
 
 /// The names a webpack module exports itself: its `require.d(exports, ...)`
-/// getters and its writes to `exports`.
+/// definitions and its writes to `exports`.
 fn webpack_exported_names(
     module: &Module,
     local_exports: &LocalExports,
@@ -1124,9 +1343,8 @@ fn webpack_exported_names(
     let getters = module
         .body
         .iter()
-        .filter_map(|item| extract_direct_webpack_export_getters(item, unresolved_mark))
-        .flatten()
-        .map(|(name, _)| name);
+        .filter_map(|item| webpack_export_statement_names(item, unresolved_mark))
+        .flatten();
     getters.chain(local_exports.names.iter().cloned()).collect()
 }
 
@@ -1310,7 +1528,9 @@ enum CopyAction {
     DefineGetter,
     /// TypeScript `__createBinding(target, source, key)`
     CreateBinding,
-    /// webpack 4's `(function (key) { require.d(target, key, function () { return source[key]; }); })(key)`
+    /// webpack 4's `(function (key) { require.d(target, key, function () { return source[key]; }); })(key)`,
+    /// or the `require.d(target, key, () => source[key])` that
+    /// [`inline_reexport_objects`] writes for webpack 5's
     WebpackGetter,
 }
 
@@ -1513,6 +1733,22 @@ fn match_for_in(
     Some(matcher.body)
 }
 
+/// `key` of `for (var key in source)` or `for (key in source)`.
+fn for_in_key(for_in: &ForInStmt) -> Option<&Ident> {
+    match &for_in.left {
+        ForHead::VarDecl(_) => for_in_declared_key(for_in),
+        ForHead::Pat(pat) => match pat.as_ref() {
+            Pat::Ident(key) => Some(&key.id),
+            Pat::Expr(expr) => match strip_parens(expr) {
+                Expr::Ident(key) => Some(key),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// `key` of `for (var key in source)`.
 fn for_in_declared_key(for_in: &ForInStmt) -> Option<&Ident> {
     let ForHead::VarDecl(var) = &for_in.left else {
@@ -1532,6 +1768,9 @@ struct CopyMatcher<'a> {
     source: &'a Ident,
     target: CopyTarget,
     key: Option<Ident>,
+    /// Each iteration has its own key binding (`let`, `const`), so a closure
+    /// may read it later.
+    key_per_iteration: bool,
     unresolved_mark: Mark,
     body: CopyBody,
 }
@@ -1542,6 +1781,7 @@ impl<'a> CopyMatcher<'a> {
             source,
             target,
             key: None,
+            key_per_iteration: false,
             unresolved_mark,
             body: CopyBody {
                 skips_default: false,
@@ -1724,14 +1964,18 @@ impl<'a> CopyMatcher<'a> {
         Some(())
     }
 
-    /// The names of `["a", "b"].indexOf(key) < 0`.
+    /// The names of `["a", "b"].indexOf(key) < 0`, or of the
+    /// `0 > ["a", "b"].indexOf(key)` a minifier writes for it.
     fn names_without_key(&self, binary: &BinExpr) -> Option<Vec<Atom>> {
-        if binary.op != BinaryOp::Lt
-            || !matches!(strip_parens(&binary.right), Expr::Lit(Lit::Num(num)) if num.value == 0.0)
-        {
+        let (index, zero) = match binary.op {
+            BinaryOp::Lt => (&binary.left, &binary.right),
+            BinaryOp::Gt => (&binary.right, &binary.left),
+            _ => return None,
+        };
+        if !matches!(strip_parens(zero), Expr::Lit(Lit::Num(num)) if num.value == 0.0) {
             return None;
         }
-        let Expr::Call(call) = strip_parens(&binary.left) else {
+        let Expr::Call(call) = strip_parens(index) else {
             return None;
         };
         let Callee::Expr(callee) = &call.callee else {
@@ -1878,6 +2122,16 @@ impl<'a> CopyMatcher<'a> {
                 .is_webpack_getter_call(strip_parens(callee), &call.args)
                 .then_some(CopyAction::WebpackGetter);
         }
+        if is_unresolved_member_expr(callee, "require", "d", self.unresolved_mark) {
+            let [target, key, getter] = call.args.as_slice() else {
+                return None;
+            };
+            return (self.target.matches(&target.expr)
+                && self.is_key(&key.expr)
+                && (self.key_per_iteration && self.returns_source_key(&getter.expr)
+                    || self.is_bound_source_getter(&getter.expr)))
+            .then_some(CopyAction::WebpackGetter);
+        }
         if is_unresolved_member_expr(callee, "Object", "defineProperty", self.unresolved_mark) {
             let [target, key, descriptor] = call.args.as_slice() else {
                 return None;
@@ -1903,6 +2157,43 @@ impl<'a> CopyMatcher<'a> {
         }
         self.body.create_binding = Some(helper.clone());
         Some(CopyAction::CreateBinding)
+    }
+
+    /// `function (k) { return source[k]; }.bind(0, key)`
+    fn is_bound_source_getter(&mut self, expr: &Expr) -> bool {
+        let Expr::Call(bind) = strip_parens(expr) else {
+            return false;
+        };
+        let Callee::Expr(callee) = &bind.callee else {
+            return false;
+        };
+        let Expr::Member(member) = strip_parens(callee) else {
+            return false;
+        };
+        let Expr::Fn(function) = strip_parens(&member.obj) else {
+            return false;
+        };
+        let ([this, key], [param]) = (bind.args.as_slice(), function.function.params.as_slice())
+        else {
+            return false;
+        };
+        let (Pat::Ident(param), Some(body)) = (&param.pat, &function.function.body) else {
+            return false;
+        };
+        if !member_prop_name(&member.prop, "bind")
+            || this.spread.is_some()
+            || !matches!(strip_parens(&this.expr), Expr::Lit(_))
+            || key.spread.is_some()
+            || !self.is_key(&key.expr)
+            || function.function.is_async
+            || function.function.is_generator
+        {
+            return false;
+        }
+        let loop_key = self.key.replace(param.id.clone());
+        let reads_key = self.body_returns_source_key(&body.stmts);
+        self.key = loop_key;
+        reads_key
     }
 
     /// `(function (k) { require.d(target, k, function () { return source[k]; }); })(key)`

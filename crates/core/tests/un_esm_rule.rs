@@ -9938,6 +9938,83 @@ for (var key in a) if (["default"].indexOf(key) < 0) (function (name) { require.
     );
 }
 
+// shape: producer webpack@5.111, alone, minified by terser@5.51, and with ES5
+// output. It collects the getters in an object, one variable for all sources.
+#[test]
+fn webpack5_re_export_objects_become_export_star() {
+    for (source, expected) in [
+        (
+            r#"var dep = require("./dep.js");
+var getters = {};
+for (const key in dep) if (key !== "default") getters[key] = () => dep[key];
+require.d(exports, getters);"#,
+            r#"export * from "./dep.js";"#,
+        ),
+        (
+            r#"var r = require("./dep.js"), i = {};
+for (var a in r) "default" !== a && (i[a] = function (e) { return r[e]; }.bind(0, a));
+require.d(exports, i);"#,
+            r#"export * from "./dep.js";"#,
+        ),
+        // Names the module exports itself, in the reversed test a minifier
+        // writes, and webpack's list of values.
+        (
+            r#"var r = require("./dep.js"), i = {};
+for (let e in r) 0 > ["own", "default"].indexOf(e) && (i[e] = () => r[e]);
+require.d(exports, i);
+require.d(exports, ["own", 0, 1]);"#,
+            r#"export * from "./dep.js"; export const own = 1;"#,
+        ),
+        (
+            r#"var a = require("./a.js");
+var getters = {};
+for (const key in a) if (key !== "default") getters[key] = () => a[key];
+require.d(exports, getters);
+var getters = {};
+var b = require("./b.js");
+for (const key in b) if (key !== "default") getters[key] = () => b[key];
+require.d(exports, getters);"#,
+            r#"export * from "./a.js"; export * from "./b.js";"#,
+        ),
+        (
+            r#"var a = require("./a.js"), b = require("./b.js"), i = {};
+for (const e in a) "default" !== e && (i[e] = () => a[e]);
+require.d(exports, i);
+i = {};
+for (const e in b) "default" !== e && (i[e] = () => b[e]);
+require.d(exports, i);"#,
+            r#"export * from "./a.js"; export * from "./b.js";"#,
+        ),
+    ] {
+        assert_eq_normalized(&un_esm(source), expected);
+    }
+}
+
+#[test]
+fn a_getter_object_with_another_use_is_not_an_export_star() {
+    for statements in [
+        // Another name in the object.
+        r#"var getters = {}; getters.extra = () => 1; for (const key in dep) if (key !== "default") getters[key] = () => dep[key]; require.d(exports, getters);"#,
+        r#"var getters = { extra: () => 1 }; for (const key in dep) if (key !== "default") getters[key] = () => dep[key]; require.d(exports, getters);"#,
+        // Defined before the loop fills it.
+        r#"var getters = {}; require.d(exports, getters); for (const key in dep) if (key !== "default") getters[key] = () => dep[key];"#,
+        // The second loop adds to the first one's getters.
+        r#"var getters = {}; for (const key in dep) if (key !== "default") getters[key] = () => dep[key]; for (const key in other) if (key !== "default") getters[key] = () => other[key]; require.d(exports, getters);"#,
+        // Something else reads it.
+        r#"var getters = {}; for (const key in dep) if (key !== "default") getters[key] = () => dep[key]; require.d(exports, getters); console.log(getters);"#,
+        // Every getter reads the last key.
+        r#"var getters = {}; for (var key in dep) if (key !== "default") getters[key] = () => dep[key]; require.d(exports, getters);"#,
+        // The values, not getters of them.
+        r#"var getters = {}; for (const key in dep) if (key !== "default") getters[key] = dep[key]; require.d(exports, getters);"#,
+    ] {
+        let source = format!(
+            r#"var dep = require("./dep.js"), other = require("./other.js"); {statements}"#
+        );
+        let output = un_esm(&source);
+        assert!(!output.contains("export *"), "{source}\n{output}");
+    }
+}
+
 #[test]
 fn a_keyed_getter_loop_that_is_not_a_re_export_is_not_an_export_star() {
     for statements in [

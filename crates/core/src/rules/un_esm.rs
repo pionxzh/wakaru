@@ -67,8 +67,8 @@ pub(crate) use export_getters::{
     EsbuildImportHelpers,
 };
 use export_star::{
-    copies_default_members, lower_webpack_copy_loops, remove_getter_guards,
-    rewrite_commonjs_export_stars,
+    copies_default_members, inline_reexport_objects, lower_webpack_copy_loops,
+    remove_getter_guards, rewrite_commonjs_export_stars,
 };
 pub(crate) use harmony_requires::is_webpack_harmony_module;
 pub(crate) use hoist_barrier::first_barrier_declarator as first_hoisting_barrier_declarator;
@@ -346,6 +346,9 @@ impl VisitMut for UnEsm {
 impl UnEsm {
     /// Converts `module` to ESM, or keeps it CommonJS.
     fn convert_or_keep(&mut self, module: &mut Module) {
+        if !has_module_decl(module) {
+            inline_reexport_objects(module, self.unresolved_mark);
+        }
         // A module named `.cjs`/`.cts` (an unpacked module that keeps a
         // source path as its name, or an input file) is CommonJS to Node
         // whatever it contains, so it stays CommonJS. A webpack harmony
