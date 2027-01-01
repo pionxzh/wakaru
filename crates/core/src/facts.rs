@@ -12,7 +12,7 @@
 
 use crate::collections::{HashMap, HashSet};
 use crate::commonjs_export_residual::unrecovered_commonjs_export_names;
-use crate::utils::matchers::{static_member_str, KeyParens};
+use crate::utils::matchers::{static_member_prop_name, static_member_str, KeyParens};
 use std::fmt;
 
 use swc_core::atoms::Atom;
@@ -20,8 +20,9 @@ use swc_core::common::Mark;
 use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignOp, AssignTarget, CallExpr, Callee, Decl, DefaultDecl, ExportDecl,
     ExportSpecifier, Expr, Function, ImportSpecifier, Lit, MemberProp, Module, ModuleDecl,
-    ModuleExportName, ModuleItem, ObjectLit, Pat, Prop, PropName, PropOrSpread, ReturnStmt,
-    SimpleAssignTarget, Stmt, SuperPropExpr, ThisExpr,
+    ModuleExportName, ModuleItem, ObjectLit, OptCall, OptChainBase, Pat, Prop, PropName,
+    PropOrSpread, ReturnStmt, SimpleAssignTarget, Stmt, SuperPropExpr, TaggedTpl, ThisExpr,
+    UnaryExpr, UnaryOp, UpdateExpr,
 };
 use swc_core::ecma::visit::{Visit, VisitWith};
 
@@ -1926,21 +1927,21 @@ pub fn collect_require_returns_exports_object(module: &Module, unresolved_mark: 
 
 /// Whether the module's CommonJS value is the value of its single top-level
 /// `module.exports = v` statement: every use of the free `module` is a
-/// `module.exports` member, and the module assigns `module.exports` exactly
-/// once, in a position that runs on every evaluation of its body: a
-/// top-level expression statement, an element of a top-level sequence, a
-/// top-level `var` initializer, or the right side of an assignment there
-/// (`var o = module.exports = {}`). Collected before
-/// `UnEsm`, which turns the statement into `export default v`. A direct eval,
-/// or a module with ESM declarations already, fails.
+/// `module.exports` member or a read of another field by name
+/// (`module.id`), and the module assigns `module.exports` exactly once, in a
+/// position that runs on every evaluation of its body: a top-level
+/// expression statement, an element of a top-level sequence, a top-level
+/// `var` initializer, or the right side of an assignment there
+/// (`var o = module.exports = {}`). Collected before `UnEsm`, which turns
+/// the statement into `export default v`. A direct eval, or a module with
+/// ESM declarations already, fails.
 pub fn collect_commonjs_value_is_default(module: &Module, unresolved_mark: Mark) -> bool {
-    commonjs_value_assignments(module, unresolved_mark).is_some_and(|assignments| {
-        assignments
-            == (ModuleExportsAssignments {
-                top_level: 1,
-                total: 1,
-            })
-    })
+    let allowed = OtherModuleUses {
+        field_reads: true,
+        direct_eval: false,
+    };
+    count_commonjs_value_assignments(module, unresolved_mark, allowed)
+        .is_some_and(ModuleExportsAssignments::once_at_top_level)
 }
 
 /// How often a module assigns `module.exports`: in the positions
@@ -1952,6 +1953,26 @@ pub(crate) struct ModuleExportsAssignments {
     pub(crate) total: usize,
 }
 
+impl ModuleExportsAssignments {
+    /// Whether the one assignment runs on every evaluation of the body.
+    pub(crate) fn once_at_top_level(self) -> bool {
+        self.top_level == 1 && self.total == 1
+    }
+}
+
+/// The uses of the free `module` beside `module.exports` that
+/// [`count_commonjs_value_assignments`] allows.
+#[derive(Debug, Clone, Copy)]
+struct OtherModuleUses {
+    /// Reads of other fields by name (`module.id`, which css-loader
+    /// records), which leave `module.exports` as it is. A write to such a
+    /// field, a `delete`, and a call of one, which passes `module` as
+    /// `this`, are not reads.
+    field_reads: bool,
+    /// A direct eval, whose code is trusted not to touch `module`.
+    direct_eval: bool,
+}
+
 /// The `module.exports` assignments of a module whose every use of the free
 /// `module` is a `module.exports` member, or `None` for a module with
 /// another use, a direct eval, or ESM declarations.
@@ -1959,27 +1980,40 @@ pub(crate) fn commonjs_value_assignments(
     module: &Module,
     unresolved_mark: Mark,
 ) -> Option<ModuleExportsAssignments> {
-    count_commonjs_value_assignments(module, unresolved_mark, false)
+    let allowed = OtherModuleUses {
+        field_reads: false,
+        direct_eval: false,
+    };
+    count_commonjs_value_assignments(module, unresolved_mark, allowed)
 }
 
-/// [`commonjs_value_assignments`] of a module that may call a direct eval,
-/// whose code is trusted not to touch `module`.
-pub(crate) fn commonjs_value_assignments_through_eval(
+/// [`commonjs_value_assignments`] for the side that requires the module,
+/// which only asks what `module.exports` holds: the module may also read
+/// other fields of `module` and call a direct eval ([`OtherModuleUses`]).
+pub(crate) fn required_value_assignments(
     module: &Module,
     unresolved_mark: Mark,
 ) -> Option<ModuleExportsAssignments> {
-    count_commonjs_value_assignments(module, unresolved_mark, true)
+    let allowed = OtherModuleUses {
+        field_reads: true,
+        direct_eval: true,
+    };
+    count_commonjs_value_assignments(module, unresolved_mark, allowed)
 }
 
 fn count_commonjs_value_assignments(
     module: &Module,
     unresolved_mark: Mark,
-    through_eval: bool,
+    allowed: OtherModuleUses,
 ) -> Option<ModuleExportsAssignments> {
     struct Collector {
         unresolved_mark: Mark,
         module_uses: usize,
         member_uses: usize,
+        /// Members of `module` other than `exports`, named in the source,
+        /// and those of them that are not plain reads.
+        field_uses: usize,
+        field_non_reads: usize,
         assignments: usize,
         has_direct_eval: bool,
     }
@@ -1990,26 +2024,88 @@ fn count_commonjs_value_assignments(
                 if is_unresolved_ident(object, "module", self.unresolved_mark))
                 && is_member_prop_name(&member.prop, "exports")
         }
+
+        fn is_module_field(&self, member: &swc_core::ecma::ast::MemberExpr) -> bool {
+            matches!(member.obj.as_ref(), Expr::Ident(object)
+                if is_unresolved_ident(object, "module", self.unresolved_mark))
+                && static_member_prop_name(&member.prop).is_some_and(|name| name != "exports")
+        }
+
+        fn count_field_non_read(&mut self, expr: &Expr) {
+            let member = match strip_parens(expr) {
+                Expr::Member(member) => member,
+                Expr::OptChain(chain) => match chain.base.as_ref() {
+                    OptChainBase::Member(member) => member,
+                    OptChainBase::Call(_) => return,
+                },
+                _ => return,
+            };
+            if self.is_module_field(member) {
+                self.field_non_reads += 1;
+            }
+        }
     }
 
     impl Visit for Collector {
         fn visit_member_expr(&mut self, member: &swc_core::ecma::ast::MemberExpr) {
             if self.is_module_exports(member) {
                 self.member_uses += 1;
+            } else if self.is_module_field(member) {
+                self.field_uses += 1;
             }
             member.visit_children_with(self);
         }
 
         fn visit_assign_expr(&mut self, assign: &AssignExpr) {
-            if let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left {
-                if self.is_module_exports(target) {
-                    self.assignments += 1;
+            match &assign.left {
+                AssignTarget::Simple(SimpleAssignTarget::Member(target)) => {
+                    if self.is_module_exports(target) {
+                        self.assignments += 1;
+                    } else if self.is_module_field(target) {
+                        self.field_non_reads += 1;
+                    }
                 }
+                AssignTarget::Simple(SimpleAssignTarget::Paren(target)) => {
+                    self.count_field_non_read(&target.expr);
+                }
+                _ => {}
             }
             assign.visit_children_with(self);
         }
 
+        fn visit_pat(&mut self, pattern: &Pat) {
+            if let Pat::Expr(target) = pattern {
+                self.count_field_non_read(target);
+            }
+            pattern.visit_children_with(self);
+        }
+
+        fn visit_update_expr(&mut self, update: &UpdateExpr) {
+            self.count_field_non_read(&update.arg);
+            update.visit_children_with(self);
+        }
+
+        fn visit_unary_expr(&mut self, unary: &UnaryExpr) {
+            if unary.op == UnaryOp::Delete {
+                self.count_field_non_read(&unary.arg);
+            }
+            unary.visit_children_with(self);
+        }
+
+        fn visit_tagged_tpl(&mut self, tagged: &TaggedTpl) {
+            self.count_field_non_read(&tagged.tag);
+            tagged.visit_children_with(self);
+        }
+
+        fn visit_opt_call(&mut self, call: &OptCall) {
+            self.count_field_non_read(&call.callee);
+            call.visit_children_with(self);
+        }
+
         fn visit_call_expr(&mut self, call: &CallExpr) {
+            if let Callee::Expr(callee) = &call.callee {
+                self.count_field_non_read(callee);
+            }
             if matches!(&call.callee, Callee::Expr(callee)
                 if matches!(strip_parens(callee), Expr::Ident(ident)
                     if is_unresolved_ident(ident, "eval", self.unresolved_mark)))
@@ -2076,11 +2172,19 @@ fn count_commonjs_value_assignments(
         unresolved_mark,
         module_uses: 0,
         member_uses: 0,
+        field_uses: 0,
+        field_non_reads: 0,
         assignments: 0,
         has_direct_eval: false,
     };
     module.visit_with(&mut collector);
-    (collector.module_uses == collector.member_uses && (through_eval || !collector.has_direct_eval))
+    let field_reads = if allowed.field_reads && collector.field_non_reads == 0 {
+        collector.field_uses
+    } else {
+        0
+    };
+    (collector.module_uses == collector.member_uses + field_reads
+        && (allowed.direct_eval || !collector.has_direct_eval))
         .then_some(ModuleExportsAssignments {
             top_level: top_level_assignments,
             total: collector.assignments,

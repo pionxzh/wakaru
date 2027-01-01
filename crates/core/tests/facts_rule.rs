@@ -901,7 +901,13 @@ fn commonjs_value_is_default_needs_one_top_level_module_exports_assignment() {
     assert!(!is_default(
         "module.exports = a; function reset() { module.exports = b; }"
     ));
-    assert!(!is_default("module.exports = a; module.hot.accept();"));
+    // A read of another field leaves the value alone; `module` passed along,
+    // as an argument or as `this`, and a write to it may not.
+    assert!(is_default("note(module.id); module.exports = a;"));
+    assert!(is_default("module.exports = a; module.hot.accept();"));
+    assert!(!is_default("module.exports = a; note(module);"));
+    assert!(!is_default("module.exports = a; module.reset();"));
+    assert!(!is_default("module.exports = a; module.id = 1;"));
     assert!(!is_default("module.exports = a; eval(code);"));
     assert!(!is_default("export default a;"));
 }

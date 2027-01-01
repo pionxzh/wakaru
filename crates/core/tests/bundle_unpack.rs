@@ -6641,6 +6641,25 @@ fn webpack4_copy_loop_of_a_whole_value_stays_a_commonjs_loop() {
 }
 
 #[test]
+fn webpack4_copy_loop_of_a_whole_value_that_reads_its_id_stays_a_commonjs_loop() {
+    // webpack 4 writes the source's `module.id` as `module.i`.
+    let output = unpack_webpack4_copy_loop_of(
+        r#"var n={locals:{alpha:"alpha-value"}};globalThis.describe=function(){return e.i},e.exports=n.locals||{}"#,
+    );
+    let barrel = unpacked_module(&output, "module-1.js");
+    assert!(!barrel.contains("export "), "{barrel}");
+    // The value's own names, not those of the namespace `require` returns.
+    assert!(
+        barrel.contains(r#"require("./module-0.js").default"#),
+        "{barrel}"
+    );
+    assert!(
+        barrel.contains("Object.prototype.hasOwnProperty.call(exports, "),
+        "{barrel}"
+    );
+}
+
+#[test]
 fn webpack5_module_calling_require_apply_with_a_leftover_exports_use_stays_commonjs() {
     // `require.apply` is `Function.prototype.apply`, not a webpack runtime
     // helper, so the module still runs as CommonJS. Its `Object.assign` keeps

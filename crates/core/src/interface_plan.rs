@@ -92,8 +92,8 @@ use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 use crate::collections::{HashMap, HashSet};
 use crate::facts::{canonical_module_key, resolve_module_key};
 use crate::facts::{
-    collect_commonjs_value_is_default, collect_marks_es_module,
-    commonjs_value_assignments_through_eval,
+    collect_marks_es_module, commonjs_value_assignments, required_value_assignments,
+    ModuleExportsAssignments,
 };
 use crate::module_path::relative_import_specifier;
 use crate::provider_helpers::ProviderHelpers;
@@ -336,11 +336,11 @@ fn passthrough_end(
 /// Whether the module's only export is the value of one top-level
 /// `module.exports = v`, read on the input before any rule: the statement
 /// runs on every evaluation of the body and is the module's only
-/// `module.exports` assignment ([`collect_commonjs_value_is_default`]), no
-/// other `module.exports` member is read or written, the free `exports` is
-/// never referenced (no `exports.x` write, no `exports` passed to a
-/// function), and the module does not mark itself `__esModule`. `UnEsm`
-/// turns such a module into `export default v` alone.
+/// `module.exports` assignment ([`commonjs_value_assignments`]), nothing
+/// else uses the free `module`, the free `exports` is never referenced (no
+/// `exports.x` write, no `exports` passed to a function), and the module
+/// does not mark itself `__esModule`. `UnEsm` turns such a module into
+/// `export default v` alone.
 ///
 /// A `v` rooted at a `require` call is not such a value: `require(s)`
 /// itself, a member chain on it, or a call of an identifier whose first
@@ -387,7 +387,8 @@ pub(crate) fn exports_only_whole_value(module: &Module, unresolved_mark: Mark) -
             }
         }
     }
-    if !collect_commonjs_value_is_default(module, unresolved_mark)
+    if !commonjs_value_assignments(module, unresolved_mark)
+        .is_some_and(ModuleExportsAssignments::once_at_top_level)
         || collect_marks_es_module(module, unresolved_mark)
     {
         return false;
@@ -412,7 +413,8 @@ pub(crate) fn exports_only_whole_value(module: &Module, unresolved_mark: Mark) -
 /// `UnEsm` exports by name as well as on the default.
 ///
 /// The module assigns `module.exports` once, at the top level, and uses the
-/// free `module` only as `module.exports`; `v` is not rooted at
+/// free `module` only as `module.exports` and to read its other fields by
+/// name (`module.id`); `v` is not rooted at
 /// `module.exports`, and is rooted at a `require` call only through a member
 /// chain on the call itself ([`is_member_chain_on_require`]). Every other
 /// `module.exports` is read: a member read, a method call, or the bare
@@ -430,8 +432,8 @@ pub(crate) fn exports_only_whole_value(module: &Module, unresolved_mark: Mark) -
 /// module `UnEsm` lowers to the names of an esbuild namespace
 /// (`lowers_to_commonjs_namespace`).
 pub(crate) fn required_whole_value(module: &Module, unresolved_mark: Mark) -> Option<Vec<Atom>> {
-    let assignments = commonjs_value_assignments_through_eval(module, unresolved_mark)?;
-    if assignments.top_level != 1 || assignments.total != 1 {
+    let assignments = required_value_assignments(module, unresolved_mark)?;
+    if !assignments.once_at_top_level() {
         return None;
     }
     // Over the expressions that run on every evaluation, in order: the one
@@ -1625,6 +1627,40 @@ module.exports = i(require("./a"));"#,
             r#"module.exports = require("./a");"#,
             r#"function i(e) { return e && e.__esModule ? e : { default: e }; }
 module.exports = i(require("./a")).default;"#,
+        ] {
+            assert!(!required_whole(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_read_of_another_field_of_module_keeps_a_required_whole_value() {
+        // css-loader records the module's id beside the value it exports.
+        for source in [
+            "inject([[module.id, css]]); module.exports = css.locals || {};",
+            r#"inject([[module["id"], css]]); module.exports = css.locals || {};"#,
+            "if (module.hot) { note(module.hot.data); } module.exports = {};",
+            "note(typeof module.id, module?.id); module.exports = mk();",
+        ] {
+            assert!(required_whole(source), "{source}");
+            assert!(!whole_value(source), "{source}");
+        }
+        for source in [
+            // `module` itself, or an unknown field of it, which may be
+            // `exports`.
+            "note(module); module.exports = mk();",
+            "note(module[key]); module.exports = mk();",
+            // A call passes `module` as `this`.
+            "module.reset(); module.exports = mk();",
+            "module.reset?.(); module.exports = mk();",
+            "module?.reset(); module.exports = mk();",
+            "module.reset``; module.exports = mk();",
+            // Writes.
+            "module.id = 1; module.exports = mk();",
+            "(module.id) = 1; module.exports = mk();",
+            "module.id++; module.exports = mk();",
+            "delete module.id; module.exports = mk();",
+            "[module.id] = list; module.exports = mk();",
+            "for (module.id in map) note(1); module.exports = mk();",
         ] {
             assert!(!required_whole(source), "{source}");
         }

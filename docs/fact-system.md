@@ -238,8 +238,9 @@ others.
 `collect_commonjs_value_is_default` records the other case: the module
 assigns `module.exports` exactly once, in a position that runs on every
 evaluation of its body (a top-level statement, sequence element, or `var`
-initializer), and uses `module` only as `module.exports`. Its CommonJS value
-is then that assignment's value, which becomes the default export. The
+initializer), and uses `module` only as `module.exports` and to read its
+other fields by name (`module.id`). Its CommonJS value is then that
+assignment's value, which becomes the default export. The
 unpack driver also sets it for a webpack factory whose only ESM declaration
 is the `export default` a CommonJS runtime normalizer wrote, and, through
 `collect_default_object_tail`, for a module that ends in Next's
