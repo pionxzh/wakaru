@@ -2691,10 +2691,20 @@ fn getter_definition(
 
 /// `Object.defineProperty(exports, "__esModule", { value: true })`
 fn esmodule_marker(span: Span, unresolved_mark: Mark) -> ModuleItem {
-    object_define_property(
+    ModuleItem::Stmt(Stmt::Expr(ExprStmt {
         span,
-        vec![
+        expr: Box::new(esmodule_marker_call(
             exports_ident(unresolved_mark),
+            unresolved_mark,
+        )),
+    }))
+}
+
+/// `Object.defineProperty(target, "__esModule", { value: true })`
+pub(crate) fn esmodule_marker_call(target: Box<Expr>, unresolved_mark: Mark) -> Expr {
+    object_define_property_call(
+        vec![
+            target,
             Box::new(Expr::Lit(Lit::Str(make_str("__esModule")))),
             Box::new(Expr::Object(ObjectLit {
                 span: DUMMY_SP,

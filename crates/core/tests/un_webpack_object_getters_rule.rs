@@ -34,6 +34,66 @@ export const utils = {
 }
 
 #[test]
+fn keeps_the_es_module_marker_that_other_code_reads() {
+    let input = r#"
+const layout = {};
+require.r(layout);
+require.d(layout, { grid: ()=>grid });
+const grid = 1;
+if (layout.__esModule) {
+  Object.defineProperty(target, "__esModule", { value: true });
+}
+"#;
+    let expected = r#"
+const layout = {
+  get grid() {
+    return grid;
+  }
+};
+Object.defineProperty(layout, "__esModule", { value: true });
+const grid = 1;
+if (layout.__esModule) {
+  Object.defineProperty(target, "__esModule", { value: true });
+}
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn keeps_the_marker_in_a_function_body_and_drops_one_read_on_another_object() {
+    let input = r#"
+function start() {
+  const layout = {};
+  require.r(layout);
+  require.d(layout, { grid: ()=>grid });
+  return ()=>layout["__esModule"];
+}
+const theme = {};
+require.r(theme);
+require.d(theme, { color: ()=>color });
+use(other.__esModule, theme.color);
+"#;
+    let expected = r#"
+function start() {
+  const layout = {
+    get grid() {
+      return grid;
+    }
+  };
+  Object.defineProperty(layout, "__esModule", { value: true });
+  return ()=>layout["__esModule"];
+}
+const theme = {
+  get color() {
+    return color;
+  }
+};
+use(other.__esModule, theme.color);
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
 fn preserves_non_exact_descriptors() {
     let input = r#"
 const utils = {};

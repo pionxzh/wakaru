@@ -1,17 +1,18 @@
 use crate::collections::{HashMap, HashSet};
-use crate::utils::matchers::{static_prop_str, ComputedPropKey};
+use crate::utils::matchers::{static_member_prop_name, static_prop_str, ComputedPropKey};
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
     ArrayLit, ArrowFunctionBody, Bool, CallExpr, Callee, Decl, DefaultDecl, Expr, ExprStmt, FnExpr,
-    Function, FunctionBody, GetterProp, Ident, Lit, MemberProp, Module, ModuleDecl, ModuleItem,
-    ObjectLit, Pat, Prop, PropName, PropOrSpread, ReturnStmt, Stmt, Str, VarDeclKind,
+    Function, FunctionBody, GetterProp, Ident, Lit, MemberExpr, MemberProp, Module, ModuleDecl,
+    ModuleItem, ObjectLit, Pat, Prop, PropName, PropOrSpread, ReturnStmt, Stmt, Str, VarDeclKind,
     VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use super::decl_utils::BindingId;
 use super::expr_utils::{is_constant_literal, is_unresolved_ident};
+use super::un_esm::esmodule_marker_call;
 
 pub struct UnWebpackObjectGetters {
     unresolved_mark: Mark,
@@ -95,7 +96,7 @@ fn plan_webpack_namespace_rewrites(
         let Some(binding) = extract_empty_object_binding_from_module_item(&items[index]) else {
             continue;
         };
-        let Some((getters, remove_indices)) =
+        let Some((getters, mut remove_indices)) =
             plan_webpack_namespace(items, index, &binding, unresolved_mark)
         else {
             continue;
@@ -105,6 +106,11 @@ fn plan_webpack_namespace_rewrites(
             continue;
         }
 
+        let marker = kept_marker(items, &binding, &remove_indices, unresolved_mark);
+        if let Some((marker_index, marker)) = marker {
+            remove_indices.retain(|index| *index != marker_index);
+            replacements.insert(marker_index, ModuleItem::Stmt(marker));
+        }
         replacements.insert(index, replacement);
         removed.extend(remove_indices);
     }
@@ -129,7 +135,7 @@ fn plan_webpack_namespace_stmt_rewrites(
         let Some(binding) = extract_empty_object_binding_from_stmt(&stmts[index]) else {
             continue;
         };
-        let Some((getters, remove_indices)) =
+        let Some((getters, mut remove_indices)) =
             plan_webpack_namespace(stmts, index, &binding, unresolved_mark)
         else {
             continue;
@@ -139,6 +145,11 @@ fn plan_webpack_namespace_stmt_rewrites(
             continue;
         };
 
+        let marker = kept_marker(stmts, &binding, &remove_indices, unresolved_mark);
+        if let Some((marker_index, marker)) = marker {
+            remove_indices.retain(|index| *index != marker_index);
+            replacements.insert(marker_index, marker);
+        }
         replacements.insert(index, replacement);
         removed.extend(remove_indices);
     }
@@ -148,7 +159,11 @@ fn plan_webpack_namespace_stmt_rewrites(
 
 /// A statement position that the namespace planner can inspect: module items
 /// carry statements and module declarations, function bodies only statements.
-trait NamespaceItem: VisitWith<BindingRefFinder> + for<'a> VisitWith<DefinitionFinder<'a>> {
+trait NamespaceItem:
+    VisitWith<BindingRefFinder>
+    + for<'a> VisitWith<DefinitionFinder<'a>>
+    + for<'a> VisitWith<MarkerReadFinder<'a>>
+{
     fn as_stmt(&self) -> Option<&Stmt>;
 
     /// An import, a re-export or a list of export specifiers: it links
@@ -231,7 +246,7 @@ fn plan_webpack_namespace<T: NamespaceItem>(
             continue;
         }
         let stmt = item.as_stmt();
-        if stmt.is_some_and(|stmt| is_require_r_stmt(stmt, target, unresolved_mark)) {
+        if stmt.is_some_and(|stmt| require_r_call(stmt, target, unresolved_mark).is_some()) {
             require_r_indices.push(index);
             continue;
         }
@@ -327,6 +342,50 @@ fn plan_webpack_namespace<T: NamespaceItem>(
     }
 
     None
+}
+
+/// The marker statement among `removed` and the definition that takes its
+/// place, when `items` read `target.__esModule`: a library that copies its
+/// exports onto another object does (`if (ns.__esModule) …`). The property is
+/// not enumerable, as `require.r` defines it, so a `for…in` copy skips it.
+fn kept_marker<T: NamespaceItem>(
+    items: &[T],
+    target: &BindingId,
+    removed: &[usize],
+    unresolved_mark: Mark,
+) -> Option<(usize, Stmt)> {
+    let (index, call) = removed.iter().find_map(|&index| {
+        let stmt = items[index].as_stmt()?;
+        Some((index, require_r_call(stmt, target, unresolved_mark)?))
+    })?;
+    let mut finder = MarkerReadFinder {
+        target,
+        found: false,
+    };
+    for item in items {
+        item.visit_with(&mut finder);
+    }
+    finder.found.then(|| {
+        let object = call.args[0].expr.clone();
+        let stmt = Stmt::Expr(ExprStmt {
+            span: call.span,
+            expr: Box::new(esmodule_marker_call(object, unresolved_mark)),
+        });
+        (index, stmt)
+    })
+}
+
+struct MarkerReadFinder<'a> {
+    target: &'a BindingId,
+    found: bool,
+}
+impl Visit for MarkerReadFinder<'_> {
+    fn visit_member_expr(&mut self, member: &MemberExpr) {
+        self.found |= static_member_prop_name(&member.prop) == Some("__esModule")
+            && matches!(&*member.obj, Expr::Ident(id)
+                if id.sym == self.target.0 && id.ctxt == self.target.1);
+        member.visit_children_with(self);
+    }
 }
 
 /// Whether one of `items` is a `const` declaration of `ident`.
@@ -726,17 +785,22 @@ fn extract_define_properties_getters(
     Some(getters)
 }
 
-fn is_require_r_stmt(stmt: &Stmt, target: &BindingId, unresolved_mark: Mark) -> bool {
+/// The call in the statement `require.r(target);`.
+fn require_r_call<'a>(
+    stmt: &'a Stmt,
+    target: &BindingId,
+    unresolved_mark: Mark,
+) -> Option<&'a CallExpr> {
     let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
-        return false;
+        return None;
     };
     let Expr::Call(call) = expr.as_ref() else {
-        return false;
+        return None;
     };
-    if !is_require_member_call(call, "r", unresolved_mark) || call.args.len() != 1 {
-        return false;
-    }
-    matches!(call.args[0].expr.as_ref(), Expr::Ident(id) if id.sym == target.0 && id.ctxt == target.1)
+    (is_require_member_call(call, "r", unresolved_mark)
+        && matches!(call.args.as_slice(), [arg]
+            if matches!(&*arg.expr, Expr::Ident(id) if id.sym == target.0 && id.ctxt == target.1)))
+    .then_some(call)
 }
 
 /// The export names and getters of `require.d(target, { name: getter })`, or
