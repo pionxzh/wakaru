@@ -204,7 +204,7 @@ fn getter_slots_mut(call: &mut CallExpr) -> Vec<(Atom, &mut Box<Expr>)> {
                 let Prop::KeyValue(KeyValueProp { key, value }) = &mut **prop else {
                     continue;
                 };
-                if let Some(name) = prop_name_as_atom(key) {
+                if let Some(name) = export_map_key(key) {
                     slots.push((name, value));
                 }
             }

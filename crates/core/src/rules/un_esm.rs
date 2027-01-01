@@ -30,7 +30,8 @@ use crate::module_path::resolve_relative_specifier;
 use crate::provider_namespace_repair::run_provider_namespace_repair;
 use crate::require_edges::{declarator_require_calls, tag_declarator_imports, ImportTags};
 use crate::utils::matchers::{
-    global_member, is_undefined_value, is_unresolved_ident, static_member_name, MemberForm, VoidArg,
+    global_member, is_undefined_value, is_unresolved_ident, static_member_name, static_prop_str,
+    ComputedPropKey, MemberForm, VoidArg,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::prototype_members::is_prototype_mutating_member_name;
@@ -71,7 +72,9 @@ pub(crate) use hoist_barrier::first_barrier_declarator as first_hoisting_barrier
 pub(crate) use strict_mode::{has_nested_strict_only_syntax, has_strict_only_syntax};
 pub(crate) use whole_value_assignments::keeps_whole_value_commonjs;
 
-use export_storage::{property_storage_plan, recover_export_storage, PropertyStoragePlan};
+use export_storage::{
+    identifier_base, property_storage_plan, recover_export_storage, PropertyStoragePlan,
+};
 
 pub struct UnEsm {
     unresolved_mark: Mark,
@@ -3308,7 +3311,7 @@ fn webpack_export_getter_call(
             return None;
         };
         let export_name = name.value.as_str()?;
-        if !is_valid_js_ident(export_name) || is_prototype_mutating_member_name(export_name) {
+        if is_prototype_mutating_member_name(export_name) {
             return None;
         }
         let expr = extract_getter_expr_return_expr(call.args[2].expr.as_ref())?;
@@ -3500,7 +3503,7 @@ fn extract_export_getter_map(
         };
         let (name, expr) = match prop.as_ref() {
             Prop::Method(method) => {
-                let name = prop_name_as_atom(&method.key)?;
+                let name = export_map_key(&method.key)?;
                 if !method.function.params.is_empty()
                     || method.function.is_async
                     || method.function.is_generator
@@ -3511,7 +3514,7 @@ fn extract_export_getter_map(
                 (name, expr)
             }
             Prop::KeyValue(entry) => {
-                let name = prop_name_as_atom(&entry.key)?;
+                let name = export_map_key(&entry.key)?;
                 let expr = extract_getter_expr_return_expr(entry.value.as_ref())?;
                 (name, expr)
             }
@@ -4110,6 +4113,20 @@ fn is_map_lookup(expr: &Expr, map_param: &Ident, loop_ident: &Ident) -> bool {
     matches!(computed.expr.as_ref(), Expr::Ident(id) if same_ident(id, loop_ident))
 }
 
+/// The export name a key of a `require.d` map defines. Any string works: an
+/// export specifier can quote it.
+fn export_map_key(key: &PropName) -> Option<Atom> {
+    match key {
+        // `"0"`, which prints as `0`.
+        PropName::Num(num)
+            if num.value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&num.value) =>
+        {
+            Some(num.value.to_string().into())
+        }
+        key => static_prop_str(key, ComputedPropKey::Reject).map(Atom::from),
+    }
+}
+
 fn prop_name_as_atom(name: &PropName) -> Option<Atom> {
     match name {
         PropName::Ident(ident) => Some(ident.sym.clone()),
@@ -4235,10 +4252,8 @@ fn build_export_items(
                 span,
                 specifiers: vec![ExportSpecifier::Named(ExportNamedSpecifier {
                     span: DUMMY_SP,
-                    orig: ModuleExportName::Ident(
-                        IdentName::new(imported.clone(), DUMMY_SP).into(),
-                    ),
                     exported: (imported != name).then(|| export_specifier_name(name)),
+                    orig: export_specifier_name(imported),
                     is_type_only: false,
                 })],
                 src: Some(Box::new(make_str(&source))),
@@ -4297,8 +4312,14 @@ fn build_export_items(
                         },
                     ))]
                 }
-            } else if is_reserved_binding_name(&name) || unbindable_names.contains(&name) {
-                let local = fresh_binding_ident(fresh_prefixed_name(&name, used_names), DUMMY_SP);
+            } else if !is_valid_identifier_name(&name)
+                || is_reserved_binding_name(&name)
+                || unbindable_names.contains(&name)
+            {
+                let local = fresh_binding_ident(
+                    fresh_prefixed_name(&identifier_base(&name), used_names),
+                    DUMMY_SP,
+                );
                 vec![
                     ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(VarDecl {
                         span,
@@ -4320,7 +4341,7 @@ fn build_export_items(
                         specifiers: vec![ExportSpecifier::Named(ExportNamedSpecifier {
                             span: DUMMY_SP,
                             orig: ModuleExportName::Ident(local),
-                            exported: Some(ModuleExportName::Ident(make_name_ident(name))),
+                            exported: Some(export_specifier_name(name)),
                             is_type_only: false,
                         })],
                         src: None,
@@ -4363,7 +4384,8 @@ fn build_named_export_snapshot(
     unbindable_names: &HashSet<Atom>,
     declared_names: &HashSet<Atom>,
 ) -> Vec<ModuleItem> {
-    if !is_reserved_binding_name(&name)
+    if is_valid_identifier_name(&name)
+        && !is_reserved_binding_name(&name)
         && !unbindable_names.contains(&name)
         && !declared_names.contains(&name)
     {
@@ -4387,7 +4409,10 @@ fn build_named_export_snapshot(
         }))];
     }
 
-    let local = fresh_binding_ident(fresh_prefixed_name(&name, used_names), DUMMY_SP);
+    let local = fresh_binding_ident(
+        fresh_prefixed_name(&identifier_base(&name), used_names),
+        DUMMY_SP,
+    );
     vec![
         ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(VarDecl {
             span,
@@ -4409,7 +4434,7 @@ fn build_named_export_snapshot(
             specifiers: vec![ExportSpecifier::Named(ExportNamedSpecifier {
                 span: DUMMY_SP,
                 orig: ModuleExportName::Ident(local),
-                exported: Some(ModuleExportName::Ident(make_name_ident(name))),
+                exported: Some(export_specifier_name(name)),
                 is_type_only: false,
             })],
             src: None,
@@ -6443,7 +6468,7 @@ fn leading_export_sentinels(
         if !is_cjs_export_object_expr(&member.obj, unresolved_mark) {
             return None;
         }
-        let name = is_ident_prop(&member.prop)?;
+        let name = static_member_name(&member.prop)?;
         match strip_parens(assign.right.as_ref()) {
             Expr::Unary(UnaryExpr {
                 op: UnaryOp::Void,
@@ -6555,7 +6580,7 @@ fn has_unhandled_named_export_chain(
                 && matches!(&assign.left,
                     AssignTarget::Simple(SimpleAssignTarget::Member(member))
                     if is_cjs_export_object_expr(&member.obj, self.unresolved_mark)
-                        && is_ident_prop(&member.prop).is_some());
+                        && static_member_name(&member.prop).is_some());
             loop {
                 count += 1;
                 if count > 1 {
@@ -6675,7 +6700,7 @@ fn normalize_named_export_chains(
                         }
                         head = Head::ModuleExports;
                     } else if is_cjs_export_object_expr(&member.obj, unresolved_mark) {
-                        let name = is_ident_prop(&member.prop)?;
+                        let name = static_member_name(&member.prop)?;
                         if matches!(name.as_ref(), "__esModule" | "exports")
                             || is_prototype_mutating_member_name(name.as_ref())
                         {
@@ -6831,7 +6856,9 @@ fn normalize_named_export_chains(
                         && !used_names.contains(*name)
                 })
                 .cloned()
-                .unwrap_or_else(|| fresh_prefixed_name(innermost, &mut used_names));
+                .unwrap_or_else(|| {
+                    fresh_prefixed_name(&identifier_base(innermost), &mut used_names)
+                });
             used_names.insert(name.clone());
             let binding = fresh_binding_ident(name, DUMMY_SP);
             body.push(ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(VarDecl {
@@ -7206,7 +7233,7 @@ fn try_extract_exports_assign(expr: &Expr, unresolved_mark: Mark) -> Option<(Ato
     if !is_unresolved_ident(obj_id, "exports", unresolved_mark) {
         return None;
     }
-    let prop_name = is_ident_prop(&member.prop)?;
+    let prop_name = static_member_name(&member.prop)?;
     Some((prop_name, assign.right.clone()))
 }
 
@@ -7244,7 +7271,7 @@ fn try_classify_cjs_export(
 
     // Check if obj is `module.exports` or `exports`.
     if is_cjs_export_object_expr(&member.obj, unresolved_mark) {
-        if let Some(prop) = is_ident_prop(&member.prop) {
+        if let Some(prop) = static_member_name(&member.prop) {
             if prop.as_ref() == "default" {
                 // module.exports.default = module.exports → self-ref
                 if is_module_exports_expr(&assign.right, unresolved_mark) {
@@ -7634,7 +7661,7 @@ fn extract_define_property_getter_member(expr: &Expr) -> Option<(Ident, Atom)> {
     let Expr::Ident(base) = strip_parens(&member.obj) else {
         return None;
     };
-    Some((base.clone(), is_ident_prop(&member.prop)?))
+    Some((base.clone(), static_member_name(&member.prop)?))
 }
 
 /// The value the getter of an export descriptor returns. A setter is allowed

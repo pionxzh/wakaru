@@ -35,10 +35,9 @@ use swc_core::ecma::ast::{
     ArrowExpr, AssignExpr, AssignOp, AssignTarget, AutoAccessor, BinExpr, BinaryOp, BindingIdent,
     CallExpr, Callee, Class, ClassDecl, ClassProp, Constructor, Decl, ExportDecl,
     ExportNamedSpecifier, ExportSpecifier, Expr, ExprOrSpread, FnDecl, ForHead, ForInStmt,
-    ForOfStmt, Function, Ident, MemberExpr, MemberProp, Module, ModuleDecl, ModuleExportName,
-    ModuleItem, NamedExport, OptCall, OptChainBase, Pat, PrivateProp, SimpleAssignTarget,
-    StaticBlock, Stmt, TaggedTpl, ThisExpr, UnaryExpr, UnaryOp, UpdateExpr, VarDecl, VarDeclKind,
-    VarDeclarator,
+    ForOfStmt, Function, Ident, MemberExpr, Module, ModuleDecl, ModuleExportName, ModuleItem,
+    NamedExport, OptCall, OptChainBase, Pat, PrivateProp, SimpleAssignTarget, StaticBlock, Stmt,
+    TaggedTpl, ThisExpr, UnaryExpr, UnaryOp, UpdateExpr, VarDecl, VarDeclKind, VarDeclarator,
 };
 use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
@@ -1016,12 +1015,14 @@ impl Inventory {
         }
         let target = match strip_parens(getter) {
             Expr::Ident(ident) if self.is_local(ident) => GetterTarget::Binding(ident.clone()),
-            Expr::Member(member) => match (strip_parens(&member.obj), &member.prop) {
-                (Expr::Ident(base), MemberProp::Ident(prop)) if self.is_local(base) => {
-                    GetterTarget::Member(base.clone(), prop.sym.clone())
+            Expr::Member(member) => {
+                match (strip_parens(&member.obj), static_member_name(&member.prop)) {
+                    (Expr::Ident(base), Some(prop)) if self.is_local(base) => {
+                        GetterTarget::Member(base.clone(), prop)
+                    }
+                    _ => GetterTarget::Other,
                 }
-                _ => GetterTarget::Other,
-            },
+            }
             _ => GetterTarget::Other,
         };
         let site = self.site(span);

@@ -2625,8 +2625,27 @@ fn exports_ident(unresolved_mark: Mark) -> Box<Expr> {
     )))
 }
 
+/// Whether `expr` is a primitive constant, which every evaluation returns
+/// unchanged. A regular expression is a new object each time.
+fn is_constant_literal(expr: &Expr, unresolved_mark: Mark) -> bool {
+    match strip_parens(expr) {
+        Expr::Lit(Lit::Str(_) | Lit::Bool(_) | Lit::Null(_) | Lit::Num(_) | Lit::BigInt(_)) => true,
+        Expr::Tpl(template) => template.exprs.is_empty(),
+        // `-1`, `!0`
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Minus | UnaryOp::Bang,
+            arg,
+            ..
+        }) => matches!(strip_parens(arg), Expr::Lit(Lit::Num(_) | Lit::BigInt(_))),
+        expr => is_void_or_undefined(expr, unresolved_mark),
+    }
+}
+
 /// `Object.defineProperty(exports, "name", { enumerable: true, get })`, with
 /// `configurable: true` where the helper set it.
+///
+/// A minifier can inline a constant into the getter (`get: () => 42`). No
+/// binding is left to export live, so it becomes `exports.name = 42`.
 fn getter_definition(
     span: Span,
     name: &Atom,
@@ -2634,6 +2653,11 @@ fn getter_definition(
     configurable: bool,
     unresolved_mark: Mark,
 ) -> ModuleItem {
+    if let Some(value) = extract_getter_expr_return_expr(&getter)
+        .filter(|value| is_constant_literal(value, unresolved_mark))
+    {
+        return exports_write(span, name, value, unresolved_mark);
+    }
     let mut props = vec![key_value("enumerable", bool_lit(true))];
     if configurable {
         props.push(key_value("configurable", bool_lit(true)));
@@ -2833,13 +2857,13 @@ fn webpack_export_statement(
                     return None;
                 };
                 let (name, value) = match prop.as_ref() {
-                    Prop::KeyValue(entry) => (prop_name_as_atom(&entry.key)?, entry.value.clone()),
+                    Prop::KeyValue(entry) => (export_map_key(&entry.key)?, entry.value.clone()),
                     Prop::Shorthand(ident) => {
                         (ident.sym.clone(), Box::new(Expr::Ident(ident.clone())))
                     }
                     // Minifiers write `x: function () {}` as `x() {}`.
                     Prop::Method(method) if !reads_super(&method.function) => (
-                        prop_name_as_atom(&method.key)?,
+                        export_map_key(&method.key)?,
                         Box::new(Expr::Fn(FnExpr {
                             ident: None,
                             function: method.function.clone(),

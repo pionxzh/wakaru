@@ -4427,6 +4427,126 @@ export const setBase = function(x) {
 }
 
 #[test]
+fn webpack_getter_of_an_inlined_constant_becomes_an_export() {
+    // producer terser inlines a single-use `const` into its export getter
+    let input = r#"
+require.r(exports);
+require.d(exports, {
+  limit: () => 42,
+  below: () => -1,
+  on: () => !0,
+  tag: function () { return "tag"; },
+  none() { return null; },
+  missing: () => void 0,
+  live: () => n
+});
+let n = 1;
+n++;
+"#;
+    let expected = r#"
+export let missing;
+export const limit = 42;
+export const below = -1;
+export const on = true;
+export const tag = "tag";
+export const none = null;
+missing = undefined;
+export let live = 1;
+live++;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn getter_helper_of_an_inlined_constant_becomes_an_export() {
+    // The helper of Babel and SWC, and esbuild's, share the getter lowering.
+    let input = r#"
+function _export(target, all) {
+  for (var name in all) Object.defineProperty(target, name, { enumerable: true, get: all[name] });
+}
+_export(exports, {
+  limit: function () { return 42; },
+  live: function () { return n; }
+});
+let n = 1;
+n++;
+"#;
+    let expected = r#"
+export const limit = 42;
+export let live = 1;
+live++;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn getter_returning_a_regular_expression_stays_a_getter() {
+    // Each read of the getter makes a new object.
+    let input = r#"
+require.r(exports);
+require.d(exports, { pattern: () => /a/g });
+"#;
+    let output = apply(input);
+    assert!(
+        output.contains("Object.defineProperty(exports, \"pattern\""),
+        "{output}"
+    );
+}
+
+#[test]
+fn export_names_that_are_not_identifiers_are_quoted() {
+    let input = r#"
+require.r(exports);
+require.d(exports, { "live-name": () => n, "0": () => 42, ok: () => n }, { "set-it": (x) => { n = x; } });
+let n = 1;
+"#;
+    let expected = r#"
+const _0 = 42;
+export { _0 as "0" };
+const _set_it = (x)=>{
+    ok = x;
+};
+export { _set_it as "set-it" };
+export let ok = 1;
+export { ok as "live-name" };
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn getter_of_a_quoted_import_member_becomes_a_re_export() {
+    let input = r#"
+require.r(exports);
+require.d(exports, { "mid-name": () => dep["live-name"], same: () => dep.same, "a b": () => dep["a b"] });
+var dep = require("./dep.js");
+"#;
+    let expected = r#"
+export { "live-name" as "mid-name" } from "./dep.js";
+export { same } from "./dep.js";
+export { "a b" } from "./dep.js";
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn commonjs_write_to_a_quoted_export_name_becomes_a_quoted_export() {
+    let input = r#"
+const value = make();
+exports["btn-primary"] = value;
+exports["btn-size"] = 12;
+exports.plain = 1;
+"#;
+    let expected = r#"
+const value = make();
+export { value as "btn-primary" };
+const _btn_size = 12;
+export { _btn_size as "btn-size" };
+export const plain = 1;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
 fn rspack_method_value_reading_super_keeps_the_definition() {
     // hypothetical: `super` is legal in a method only.
     let input = r#"

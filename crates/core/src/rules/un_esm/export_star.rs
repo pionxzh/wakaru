@@ -1785,7 +1785,7 @@ fn collect_local_export_writes(
                 if matches!(member.obj.as_ref(), Expr::Ident(id)
                     if is_unresolved_ident(id, "exports", self.unresolved_mark))
                 {
-                    if let Some(name) = is_ident_prop(&member.prop) {
+                    if let Some(name) = static_member_name(&member.prop) {
                         self.record(name);
                     }
                 }
