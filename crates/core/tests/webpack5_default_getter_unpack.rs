@@ -589,3 +589,44 @@ fn discarded_getter_before_an_initializer_leaves_only_the_value() {
         );
     }
 }
+
+/// shape: producer webpack@5.111.1, `export default function () {}` and
+/// `export default () => {}`. webpack 5.107 and later names an anonymous
+/// default export with `__webpack_require__.dn`.
+#[test]
+fn default_name_runtime_call_is_removed() {
+    let modules = expect_unpack(&bundle(
+        r#"
+        100: (module, exports, __webpack_require__) => {
+            __webpack_require__.r(exports);
+            __webpack_require__.d(exports, { "default": () => o });
+            __webpack_require__.dn(o);
+            var dep = __webpack_require__(102);
+            function o() { return dep.value; }
+        },
+        101: (module, exports, __webpack_require__) => {
+            __webpack_require__.r(exports), __webpack_require__.d(exports, { "default": () => o }), __webpack_require__.dn(o);
+            var dep = __webpack_require__(102);
+            const o = (x) => x + dep.value;
+        },
+        102: (module, exports, __webpack_require__) => {
+            __webpack_require__.r(exports);
+            __webpack_require__.d(exports, { value: () => value, other: () => other });
+            const value = 1;
+            const other = () => value;
+            __webpack_require__.dn(other), globalThis.ready = true;
+        }"#,
+    ));
+    for id in [100, 101, 102] {
+        let code = module(&modules, &format!("module-{id}.js"));
+        assert!(!code.contains("require"), "module-{id}:\n{code}");
+    }
+    let code = module(&modules, "module-100.js");
+    assert!(
+        code.contains("import { value } from \"./module-102.js\""),
+        "the call must not hold the import back:\n{code}"
+    );
+    let code = module(&modules, "module-102.js");
+    assert!(code.contains("\nglobalThis.ready = true;"), "{code}");
+    assert!(!code.contains("0;"), "{code}");
+}

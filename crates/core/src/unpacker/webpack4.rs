@@ -252,6 +252,7 @@ impl VisitMut for RequireStringIdRewriter<'_> {
 ///
 /// webpack also writes the call for an import nothing reads (`var r = n(1); n.n(r);`).
 /// It only builds a getter, so a call whose result is discarded is dropped.
+/// `require.dn(f)` is dropped too: it only names an anonymous default export.
 struct RequireNRewriter {
     require_sym: Atom,
     unresolved_mark: Mark,
@@ -304,9 +305,9 @@ impl VisitMut for RequireNRewriter {
 }
 
 impl RequireNRewriter {
-    /// Removes the `require.n` calls of an expression whose value is
-    /// discarded, keeping what their arguments run. Returns whether nothing
-    /// is left to run.
+    /// Removes the `require.n` and `require.dn` calls of an expression whose
+    /// value is discarded, keeping what the arguments of `require.n` run.
+    /// Returns whether nothing is left to run.
     fn drop_discarded(&self, expr: &mut Expr) -> bool {
         if let Expr::Seq(seq) = expr {
             seq.exprs
@@ -316,6 +317,9 @@ impl RequireNRewriter {
                 return false;
             }
             return seq.exprs.is_empty();
+        }
+        if self.is_default_name_call(expr) {
+            return true;
         }
         let Some(arg) = self.require_n_arg(expr) else {
             return false;
@@ -327,7 +331,7 @@ impl RequireNRewriter {
         false
     }
 
-    /// Removes the `require.n` calls before the value of a sequence. When only
+    /// Removes the calls `drop_discarded` removes before the value of a sequence. When only
     /// the value is left, it replaces the sequence.
     ///
     /// `(n.n(r), x.f)()` calls `f` without a receiver and
@@ -367,8 +371,21 @@ impl RequireNRewriter {
         }
     }
 
+    /// `require.dn(f)`, which webpack 5.107 and later runs on an anonymous
+    /// function that is the default export. It only sets the function's `name`
+    /// to `"default"`.
+    fn is_default_name_call(&self, expr: &Expr) -> bool {
+        self.runtime_call_arg(expr, "dn")
+            .is_some_and(|arg| matches!(arg, Expr::Ident(_) | Expr::Fn(_) | Expr::Arrow(_)))
+    }
+
     /// The `x` of `require.n(x)`.
     fn require_n_arg<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        self.runtime_call_arg(expr, "n")
+    }
+
+    /// The `x` of `require.<name>(x)`.
+    fn runtime_call_arg<'e>(&self, expr: &'e Expr, name: &str) -> Option<&'e Expr> {
         let Expr::Call(call) = expr else { return None };
         if call.args.len() != 1 || call.args[0].spread.is_some() {
             return None;
@@ -388,7 +405,7 @@ impl RequireNRewriter {
         let MemberProp::Ident(prop_ident) = prop else {
             return None;
         };
-        (prop_ident.sym.as_ref() == "n").then_some(call.args[0].expr.as_ref())
+        (prop_ident.sym.as_ref() == name).then_some(call.args[0].expr.as_ref())
     }
 
     fn rewrite_require_n_expr(&self, expr: &Expr) -> Option<Expr> {
