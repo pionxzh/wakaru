@@ -181,6 +181,7 @@ pub(crate) use call_required::{collect_import_call_edges, pinned_export_names, C
 pub use class_expression_to_declaration::ClassExpressionToDeclaration;
 pub use dead_decls::{DeadDecls, DeadUninitializedDecls};
 pub use dead_imports::DeadImports;
+pub(crate) use eval_utils::StaticScope;
 pub use exponent::Exponent;
 pub use extract_inlined_function::{
     ExtractInlinedFunction, ExtractedFunctionNames, SharedExtractedFunctionNames,
@@ -198,7 +199,7 @@ pub use pipeline::{
     RuleStage,
 };
 pub(crate) use pipeline::{
-    apply_rules_to_recovered_module, apply_rules_with_observer, single_file_runs_un_esm,
+    apply_rules_to_recovered_module, apply_rules_with_observer, run_named, single_file_runs_un_esm,
 };
 pub use remove_void::RemoveVoid;
 pub use simplify_sequence::SimplifySequence;

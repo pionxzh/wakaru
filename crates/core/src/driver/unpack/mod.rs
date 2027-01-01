@@ -1146,17 +1146,22 @@ fn recover_late_esm_from_factory_iifes(
     mode: PipelineMode,
     options: LateEsmRecoveryOptions<'_>,
 ) {
+    let _static_scope = crate::rules::StaticScope::enter(module);
     // A factory's `.call(this, …)` wrapper is an IIFE callee, which
     // `ArrowFunction` converts at every level, so `UnIife` can drop its
     // receiver argument and the body can be recovered as ESM. Raw output
     // converts only that wrapper.
     if options.arrow_functions {
-        module.visit_mut_with(&mut ArrowFunction::new_with_level(unresolved_mark, level));
+        crate::rules::run_named(
+            "ArrowFunction",
+            module,
+            &mut ArrowFunction::new_with_level(unresolved_mark, level),
+        );
     } else {
         crate::rules::convert_top_level_call_wrappers(module);
     }
     module.visit_mut_with(&mut ArrowReturn);
-    module.visit_mut_with(&mut UnIife::new(level));
+    crate::rules::run_named("UnIife", module, &mut UnIife::new(level));
     let pipeline_options = RulePipelineOptions::between("UnCurlyBraces", "UnEsm")
         .with_mode(mode)
         .with_rewrite_level(level)
@@ -1184,10 +1189,18 @@ fn recover_late_esm_from_factory_iifes(
     }
     // Gated like its registry entry.
     if options.smart_rename && level >= RewriteLevel::Standard {
-        module.visit_mut_with(&mut SmartRename::new(unresolved_mark));
+        crate::rules::run_named(
+            "SmartRename",
+            module,
+            &mut SmartRename::new(unresolved_mark),
+        );
     }
     if options.export_rename {
-        module.visit_mut_with(&mut UnExportRename::new(unresolved_mark));
+        crate::rules::run_named(
+            "UnExportRename",
+            module,
+            &mut UnExportRename::new(unresolved_mark),
+        );
     }
     module.visit_mut_with(&mut ArrowReturn);
 }

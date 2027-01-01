@@ -64,6 +64,10 @@ extraction), and `vue` (experimental standalone SFC recovery). See rustdoc for e
   directory-walk memory: every candidate string is already resident before
   Wakaru gets a chance to drop skipped inputs. Both forms delegate to the same
   detection and processing implementation.
+- Add `UnpackJob::push_all` for inputs that are all kept anyway. It prepares
+  them in parallel and registers them in input order, so the receipts, ids,
+  and output equal those of one push after another. `unpack` and the CLI use
+  it.
 - Return `InputReceipt` from `UnpackJob::push` so detection progress is
   available during intake.
 - Make the receipt provisional for an input that calls a name imported from
@@ -172,7 +176,8 @@ filename or sentinel string for a later adapter to decode.
    the next candidate. Peak intake memory is therefore bounded by retained
    detected/processed inputs rather than every file visited by a directory
    walk. A candidate with a provisional receipt keeps its source until
-   `finish`.
+   `finish`. `UnpackJob::push_all` gives this bound up: it prepares many
+   inputs on the Rayon pool, so all their sources are in memory at once.
 6. Text is materialized only for final output, explicit raw output, or a
    recovery fallback.
 7. Source-map modes may take an explicitly slower path when source-coordinate

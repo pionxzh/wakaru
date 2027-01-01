@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::anyhow;
+use rayon::prelude::*;
 
 use crate::decompile::diagnostic_from_core;
 use crate::error::{from_core_driver_error, Error, ErrorKind, Result};
@@ -30,8 +31,10 @@ use crate::source::Source;
 /// compatible plain JavaScript input is parsed at most once before rules.
 pub fn unpack(inputs: Vec<Source>, options: UnpackOptions) -> Result<UnpackOutput> {
     let mut job = UnpackJob::new(options)?;
-    for input in inputs {
-        job.push(input)?;
+    let unmatched = job.options.unmatched();
+    let inputs = inputs.into_iter().map(|input| (input, unmatched));
+    for receipt in job.push_all(inputs.collect()) {
+        receipt?;
     }
     job.finish()
 }
@@ -73,6 +76,38 @@ impl std::fmt::Debug for UnpackJob {
             .field("unmatched_error", &self.unmatched_error)
             .finish()
     }
+}
+
+/// Detects and prepares one input. Reads only that input, so many can run at
+/// the same time.
+fn prepare(
+    options: &UnpackOptions,
+    input: Source,
+    unmatched: UnmatchedInput,
+) -> Result<wakaru_core::driver::PreparedUnpackInput> {
+    if input.source_map().is_some() && matches!(options.modules(), ModuleMode::Raw) {
+        return Err(Error::new(
+            ErrorKind::InvalidOptions,
+            Some(input.filename().to_string()),
+            anyhow!("raw unpack mode does not apply input source maps"),
+        ));
+    }
+
+    let parts = input.into_parts();
+    let input_filename = parts.filename.clone();
+    wakaru_core::driver::prepare_unpack_input_with_source_map(
+        parts.filename,
+        parts.code,
+        matches!(options.modules(), ModuleMode::Decompile(_))
+            && unmatched == UnmatchedInput::Process,
+        core_scope_hoist_policy(options),
+        options.output_source_maps(),
+        parts.source_map.as_deref(),
+    )
+    .map_err(|error| {
+        let kind = from_core_driver_error(error.kind());
+        Error::new(kind, Some(input_filename), error.into_inner())
+    })
 }
 
 struct ProcessedInput {
@@ -138,29 +173,59 @@ impl UnpackJob {
         input: Source,
         unmatched: UnmatchedInput,
     ) -> Result<InputReceipt> {
-        if input.source_map().is_some() && matches!(self.options.modules(), ModuleMode::Raw) {
-            return Err(Error::new(
-                ErrorKind::InvalidOptions,
-                Some(input.filename().to_string()),
-                anyhow!("raw unpack mode does not apply input source maps"),
-            ));
-        }
+        let prepared = prepare(&self.options, input, unmatched)?;
+        Ok(self.register(prepared, unmatched))
+    }
 
-        let parts = input.into_parts();
-        let input_filename = parts.filename.clone();
-        let prepared = wakaru_core::driver::prepare_unpack_input_with_source_map(
-            parts.filename,
-            parts.code,
-            matches!(self.options.modules(), ModuleMode::Decompile(_))
-                && unmatched == UnmatchedInput::Process,
-            core_scope_hoist_policy(&self.options),
-            self.options.output_source_maps(),
-            parts.source_map.as_deref(),
-        )
-        .map_err(|error| {
-            let kind = from_core_driver_error(error.kind());
-            Error::new(kind, Some(input_filename), error.into_inner())
-        })?;
+    /// Detects and prepares many inputs on the current Rayon pool, each with
+    /// its own plain-source policy, and adds them in the given order.
+    ///
+    /// Equivalent to calling
+    /// [`push_with_unmatched`](UnpackJob::push_with_unmatched) on each: the
+    /// results stand in input order, and a failed input takes no
+    /// [`InputId`]. All sources are in memory at once.
+    pub fn push_all(&mut self, inputs: Vec<(Source, UnmatchedInput)>) -> Vec<Result<InputReceipt>> {
+        // One input gains nothing from the pool, whose threads may have a
+        // smaller stack than the caller's.
+        if inputs.len() == 1 {
+            return inputs
+                .into_iter()
+                .map(|(input, unmatched)| self.push_with_unmatched(input, unmatched))
+                .collect();
+        }
+        let options = &self.options;
+        let parent = tracing::Span::current();
+        // Largest first, so that one large input does not start last and
+        // hold up the rest.
+        let mut ordered: Vec<_> = inputs.into_iter().enumerate().collect();
+        ordered.sort_by_key(|(_, (input, _))| std::cmp::Reverse(input.code().len()));
+        let mut prepared: Vec<_> = ordered
+            .into_iter()
+            .par_bridge()
+            .map(|(index, (input, unmatched))| {
+                let _enter = tracing::info_span!(
+                    parent: &parent,
+                    "prepare_input",
+                    file = input.filename(),
+                    bytes = input.code().len()
+                )
+                .entered();
+                (index, unmatched, prepare(options, input, unmatched))
+            })
+            .collect();
+        prepared.sort_unstable_by_key(|(index, ..)| *index);
+        prepared
+            .into_iter()
+            .map(|(_, unmatched, prepared)| Ok(self.register(prepared?, unmatched)))
+            .collect()
+    }
+
+    /// Adds a prepared input to the job under the next [`InputId`].
+    fn register(
+        &mut self,
+        prepared: wakaru_core::driver::PreparedUnpackInput,
+        unmatched: UnmatchedInput,
+    ) -> InputReceipt {
         let detection = map_prepared_detection(prepared.detection());
         let refusal = prepared.refusal().and_then(map_split_refusal);
         let id = InputId::from_index(self.reports.len());
@@ -206,11 +271,11 @@ impl UnpackJob {
             });
         }
 
-        Ok(InputReceipt {
+        InputReceipt {
             id,
             detection,
             refusal,
-        })
+        }
     }
 
     /// Run the shared cross-module phases and materialize final output.
@@ -708,6 +773,56 @@ mod tests {
             )),
             InputDetection::HeuristicScopeHoisted
         );
+    }
+
+    #[test]
+    fn push_all_matches_pushing_one_at_a_time() {
+        // Sizes differ, so the order of work is not the order of input.
+        let sources = || {
+            vec![
+                Source::new("small.js", "export const a = 1;"),
+                Source::new("broken.js", "export const = ;"),
+                Source::new("metro.js", METRO_FIXTURE),
+                Source::new("last.js", "export const b = 2; export const c = 3;"),
+            ]
+        };
+        let mut one_by_one = UnpackJob::new(UnpackOptions::default()).unwrap();
+        let expected: Vec<_> = sources()
+            .into_iter()
+            .map(|source| one_by_one.push_with_unmatched(source, UnmatchedInput::Process))
+            .collect();
+        let mut together = UnpackJob::new(UnpackOptions::default()).unwrap();
+        let receipts = together.push_all(
+            sources()
+                .into_iter()
+                .map(|source| (source, UnmatchedInput::Process))
+                .collect(),
+        );
+
+        assert_eq!(receipts.len(), 4);
+        assert!(receipts[1].is_err());
+        for (receipt, expected) in receipts.iter().zip(&expected) {
+            match (receipt, expected) {
+                (Ok(receipt), Ok(expected)) => {
+                    assert_eq!(receipt.id, expected.id);
+                    assert_eq!(receipt.detection, expected.detection);
+                }
+                (Err(error), Err(expected)) => {
+                    assert_eq!(error.kind(), expected.kind());
+                    assert_eq!(error.to_string(), expected.to_string());
+                }
+                _ => panic!("one way failed and the other did not"),
+            }
+        }
+        let code = |job: UnpackJob| -> Vec<_> {
+            let output = job.finish().unwrap();
+            output
+                .modules
+                .into_iter()
+                .map(|module| (module.filename, module.code))
+                .collect()
+        };
+        assert_eq!(code(together), code(one_by_one));
     }
 
     #[test]
