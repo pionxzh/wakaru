@@ -3,9 +3,9 @@ use crate::utils::matchers::{static_prop_str, ComputedPropKey};
 
 use swc_core::common::{Mark, DUMMY_SP};
 use swc_core::ecma::ast::{
-    ArrowFunctionBody, Bool, Callee, Decl, Expr, ExprStmt, FnExpr, Function, FunctionBody,
-    GetterProp, Ident, Lit, MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit, Pat, Prop,
-    PropName, PropOrSpread, ReturnStmt, Stmt, Str, VarDeclarator,
+    ArrowFunctionBody, Bool, Callee, Decl, DefaultDecl, Expr, ExprStmt, FnExpr, Function,
+    FunctionBody, GetterProp, Ident, Lit, MemberProp, Module, ModuleDecl, ModuleItem, ObjectLit,
+    Pat, Prop, PropName, PropOrSpread, ReturnStmt, Stmt, Str, VarDeclarator,
 };
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
@@ -149,6 +149,17 @@ fn plan_webpack_namespace_stmt_rewrites(
 /// carry statements and module declarations, function bodies only statements.
 trait NamespaceItem: VisitWith<BindingRefFinder> {
     fn as_stmt(&self) -> Option<&Stmt>;
+
+    /// An import, a re-export or a list of export specifiers: it links
+    /// bindings and runs nothing at its position.
+    fn is_linking_declaration(&self) -> bool {
+        false
+    }
+
+    /// A function declaration, exported or not.
+    fn is_function_declaration(&self) -> bool {
+        matches!(self.as_stmt(), Some(Stmt::Decl(Decl::Fn(_))))
+    }
 }
 
 impl NamespaceItem for ModuleItem {
@@ -156,6 +167,28 @@ impl NamespaceItem for ModuleItem {
         match self {
             ModuleItem::Stmt(stmt) => Some(stmt),
             ModuleItem::ModuleDecl(_) => None,
+        }
+    }
+
+    fn is_linking_declaration(&self) -> bool {
+        matches!(
+            self,
+            ModuleItem::ModuleDecl(
+                ModuleDecl::Import(_) | ModuleDecl::ExportNamed(_) | ModuleDecl::ExportAll(_)
+            )
+        )
+    }
+
+    fn is_function_declaration(&self) -> bool {
+        match self {
+            ModuleItem::Stmt(stmt) => matches!(stmt, Stmt::Decl(Decl::Fn(_))),
+            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export)) => {
+                matches!(export.decl, Decl::Fn(_))
+            }
+            ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(export)) => {
+                matches!(export.decl, DefaultDecl::Fn(_))
+            }
+            ModuleItem::ModuleDecl(_) => false,
         }
     }
 }
@@ -168,6 +201,11 @@ impl NamespaceItem for Stmt {
 
 /// The getters for the empty object declared at `decl_index` and the indices
 /// of the marker and definition statements they replace.
+///
+/// The definitions move up to the declaration, so nothing in between may see
+/// the object while it is still empty. A function declaration that reads it
+/// does so only when called: it is allowed as long as no statement in between
+/// runs code.
 fn plan_webpack_namespace<T: NamespaceItem>(
     items: &[T],
     decl_index: usize,
@@ -175,23 +213,43 @@ fn plan_webpack_namespace<T: NamespaceItem>(
     unresolved_mark: Mark,
 ) -> Option<(Vec<GetterProp>, Vec<usize>)> {
     let mut require_r_indices = Vec::new();
+    let mut named_getters = Vec::new();
+    let mut seen_names = HashSet::default();
     let mut odp_getters = Vec::new();
     let mut odp_indices = Vec::new();
     let mut seen_non_marker = false;
-    let mut index = decl_index + 1;
+    let mut function_reads_target = false;
+    let mut runs_code = false;
 
-    while index < items.len() {
-        let stmt = items[index].as_stmt();
+    for (index, item) in items.iter().enumerate().skip(decl_index + 1) {
+        if item.is_linking_declaration() {
+            continue;
+        }
+        let stmt = item.as_stmt();
         if stmt.is_some_and(|stmt| is_require_r_stmt(stmt, target, unresolved_mark)) {
             require_r_indices.push(index);
-            index += 1;
             continue;
+        }
+
+        // webpack 4 writes one `require.d(ns, "name", getter)` per export.
+        if let Some((name, getter)) =
+            stmt.and_then(|stmt| extract_require_d_named_getter(stmt, target, unresolved_mark))
+        {
+            if require_r_indices.is_empty() || !seen_names.insert(name) {
+                return None;
+            }
+            named_getters.push(getter);
+            require_r_indices.push(index);
+            continue;
+        }
+        if !named_getters.is_empty() {
+            break;
         }
 
         if let Some(getters) =
             stmt.and_then(|stmt| extract_require_d_map_getters(stmt, target, unresolved_mark))
         {
-            if require_r_indices.is_empty() || getters.len() < 2 {
+            if require_r_indices.is_empty() || (function_reads_target && runs_code) {
                 return None;
             }
             require_r_indices.push(index);
@@ -204,7 +262,6 @@ fn plan_webpack_namespace<T: NamespaceItem>(
             }) {
                 odp_getters.push(getter);
                 odp_indices.push(index);
-                index += 1;
                 continue;
             }
         }
@@ -213,11 +270,21 @@ fn plan_webpack_namespace<T: NamespaceItem>(
             break;
         }
 
-        if item_references_binding(&items[index], target) {
+        if item.is_function_declaration() {
+            function_reads_target |= item_references_binding(item, target);
+        } else if item_references_binding(item, target) {
             break;
+        } else {
+            runs_code |= !stmt.is_some_and(|stmt| stmt_runs_no_code(stmt, unresolved_mark));
         }
         seen_non_marker = true;
-        index += 1;
+    }
+
+    if !named_getters.is_empty() {
+        if function_reads_target && runs_code {
+            return None;
+        }
+        return Some((named_getters, require_r_indices));
     }
 
     if odp_getters.len() >= 2 {
@@ -227,6 +294,56 @@ fn plan_webpack_namespace<T: NamespaceItem>(
     }
 
     None
+}
+
+/// The statement calls no module code: a declaration whose initializers only
+/// create or copy a value, or a `require.r` / `require.d` call that defines
+/// another object.
+fn stmt_runs_no_code(stmt: &Stmt, unresolved_mark: Mark) -> bool {
+    match stmt {
+        Stmt::Empty(_) => true,
+        Stmt::Decl(Decl::Var(var)) => var.decls.iter().all(|declarator| {
+            matches!(declarator.name, Pat::Ident(_))
+                && declarator
+                    .init
+                    .as_deref()
+                    .is_none_or(creates_or_copies_value)
+        }),
+        Stmt::Expr(ExprStmt { expr, .. }) => {
+            let Expr::Call(call) = expr.as_ref() else {
+                return matches!(expr.as_ref(), Expr::Lit(_));
+            };
+            (is_require_member_call(call, "r", unresolved_mark)
+                || is_require_member_call(call, "d", unresolved_mark))
+                && call
+                    .args
+                    .iter()
+                    .all(|arg| arg.spread.is_none() && creates_or_copies_value(&arg.expr))
+        }
+        _ => false,
+    }
+}
+
+fn creates_or_copies_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Ident(_) | Expr::Fn(_) | Expr::Arrow(_) => true,
+        Expr::Object(object) => object.props.iter().all(|prop| {
+            let PropOrSpread::Prop(prop) = prop else {
+                return false;
+            };
+            match prop.as_ref() {
+                Prop::Shorthand(_) => true,
+                Prop::KeyValue(entry) => {
+                    !matches!(entry.key, PropName::Computed(_))
+                        && creates_or_copies_value(&entry.value)
+                }
+                Prop::Method(method) => !matches!(method.key, PropName::Computed(_)),
+                Prop::Getter(getter) => !matches!(getter.key, PropName::Computed(_)),
+                _ => false,
+            }
+        }),
+        _ => false,
+    }
 }
 
 fn rewrite_stmts(stmts: &mut Vec<Stmt>, unresolved_mark: Mark) {
@@ -609,6 +726,41 @@ fn extract_require_d_map_getters(
     }
 
     Some(getters)
+}
+
+/// The export name and getter of `require.d(target, "name", getter)`.
+fn extract_require_d_named_getter(
+    stmt: &Stmt,
+    target: &BindingId,
+    unresolved_mark: Mark,
+) -> Option<(String, GetterProp)> {
+    let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
+        return None;
+    };
+    let Expr::Call(call) = expr.as_ref() else {
+        return None;
+    };
+    if !is_require_member_call(call, "d", unresolved_mark) {
+        return None;
+    }
+    let [object, name, getter] = call.args.as_slice() else {
+        return None;
+    };
+    if !matches!(object.expr.as_ref(), Expr::Ident(id) if id.sym == target.0 && id.ctxt == target.1)
+    {
+        return None;
+    }
+    let Expr::Lit(Lit::Str(name)) = name.expr.as_ref() else {
+        return None;
+    };
+    Some((
+        name.value.as_str()?.to_string(),
+        GetterProp {
+            span: DUMMY_SP,
+            key: str_to_prop_name(name),
+            function: getter_function(extract_getter_body(getter.expr.as_ref())?),
+        },
+    ))
 }
 
 fn is_require_member_call(

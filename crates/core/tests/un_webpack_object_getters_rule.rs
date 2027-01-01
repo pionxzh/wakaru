@@ -520,3 +520,171 @@ require.d(r, {
 "#;
     assert_eq_normalized(&apply(input), input);
 }
+
+#[test]
+fn folds_webpack_require_d_map_with_one_export() {
+    let input = r#"
+const layout = {};
+require.r(layout);
+require.d(layout, {
+  spacing: ()=>gap
+});
+const gap = 4;
+use(layout);
+"#;
+    let expected = r#"
+const layout = {
+  get spacing() {
+    return gap;
+  }
+};
+const gap = 4;
+use(layout);
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn folds_webpack_require_d_map_after_an_export_specifier() {
+    // shape: producer webpack@5 module concatenation, a namespace object that
+    // another module imports by name.
+    let input = r#"
+const layout = {};
+export { layout as L };
+require.r(layout);
+require.d(layout, {
+  spacing: ()=>gap,
+  columns: ()=>count
+});
+const gap = 4;
+const count = 12;
+"#;
+    let expected = r#"
+const layout = {
+  get spacing() {
+    return gap;
+  },
+  get columns() {
+    return count;
+  }
+};
+export { layout as L };
+const gap = 4;
+const count = 12;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn folds_webpack_require_d_map_after_functions_that_read_the_namespace() {
+    // shape: producer webpack@5.111.1 mode=production (Terser), which moves
+    // the declarations ahead of the definitions.
+    let input = r#"
+import { first } from "./module-1.js";
+const layout = {};
+const theme = {};
+function keys() {
+  return Object.keys(layout);
+}
+export function themeKeys() {
+  return Object.keys(theme);
+}
+require.r(layout);
+require.d(layout, {
+  first: ()=>first
+});
+require.r(theme);
+require.d(theme, {
+  dark: ()=>first,
+  light: ()=>first
+});
+export { keys };
+"#;
+    let expected = r#"
+import { first } from "./module-1.js";
+const layout = {
+  get first() {
+    return first;
+  }
+};
+const theme = {
+  get dark() {
+    return first;
+  },
+  get light() {
+    return first;
+  }
+};
+function keys() {
+  return Object.keys(layout);
+}
+export function themeKeys() {
+  return Object.keys(theme);
+}
+export { keys };
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn preserves_webpack_require_d_map_when_a_reading_function_may_run_before_it() {
+    let input = r#"
+const layout = {};
+function keys() {
+  return Object.keys(layout);
+}
+start(keys);
+require.r(layout);
+require.d(layout, {
+  spacing: ()=>gap,
+  columns: ()=>count
+});
+"#;
+    assert_eq_normalized(&apply(input), input);
+}
+
+#[test]
+fn folds_webpack4_named_getters_after_the_namespace_marker() {
+    // shape: producer webpack@4 module concatenation.
+    let input = r#"
+const layout = {};
+require.r(layout);
+require.d(layout, "spacing", function() {
+  return gap;
+});
+require.d(layout, "max-columns", function() {
+  return count;
+});
+const gap = 4;
+const count = 12;
+"#;
+    let expected = r#"
+const layout = {
+  get spacing() {
+    return gap;
+  },
+  get "max-columns"() {
+    return count;
+  }
+};
+const gap = 4;
+const count = 12;
+"#;
+    assert_eq_normalized(&apply(input), expected);
+}
+
+#[test]
+fn preserves_webpack4_named_getters_with_a_repeated_name() {
+    // `require.d` keeps the first definition; an object literal keeps the last.
+    let input = r#"
+const layout = {};
+require.r(layout);
+require.d(layout, "spacing", function() {
+  return gap;
+});
+require.d(layout, "spacing", function() {
+  return count;
+});
+"#;
+    assert_eq_normalized(&apply(input), input);
+}
