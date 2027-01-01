@@ -505,12 +505,14 @@ body uses the anchor only through webpack's export helpers and none of its
 top-level bindings has a name that the statements after the wrapper mention;
 otherwise the wrapper stays.
 
-Entry declarations and side effects before an authored trailing call remain
-in `entry.js`, including entry expressions merged into the last runtime
-sequence. Terser can also merge the wrapper itself
-into that sequence (`r.d = ..., r.o = ..., (() => { ... })()`); the wrapper at
-the end of the sequence is unwrapped like a standalone one. Raw extraction uses
-the same boundary.
+Entry declarations and side effects before an authored trailing call remain in
+`entry.js`, including entry expressions merged into the last runtime sequence.
+Terser can also merge the wrapper itself into that sequence
+(`r.d = ..., r.o = ..., (() => { ... })()`); the wrapper at the end of the
+sequence is unwrapped like a standalone one. A library whose bootstrap returns
+the entry's exports can have the runtime and the startup in that `return`
+(`return r.d = ..., r.o = ..., r(100)`); the runtime is split from it the same
+way. Raw extraction uses the same boundary.
 
 Terser's `join_vars` (and Rspack's minifier) can declare a startup binding in
 the runtime's first statement (`var e, r = {…}, t = {}`); `entry.js` keeps

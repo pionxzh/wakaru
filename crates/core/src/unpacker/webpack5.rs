@@ -2414,6 +2414,70 @@ enum TableWrappers<'a> {
     Unsupported,
 }
 
+/// `body` with its final `return a, b, value` split into `a, b;` and
+/// `return value`, when the sequence assigns a member of a function the body
+/// declares.
+///
+/// A library's bootstrap returns the entry's exports, and Terser merges the
+/// runtime's `require.d = …` assignments and the startup into that `return`.
+/// Split, the runtime ends at a statement as in any other bootstrap.
+fn split_runtime_from_return(
+    body: &swc_core::ecma::ast::FunctionBody,
+) -> Option<swc_core::ecma::ast::FunctionBody> {
+    let (Stmt::Return(ret), before) = body.stmts.split_last()? else {
+        return None;
+    };
+    let Expr::Seq(seq) = strip_parens(ret.arg.as_deref()?) else {
+        return None;
+    };
+    let (value, effects) = seq.exprs.split_last()?;
+    let declares_function = |name: &Atom| {
+        before.iter().any(|stmt| match stmt {
+            Stmt::Decl(Decl::Fn(declaration)) => declaration.ident.sym == *name,
+            Stmt::Decl(Decl::Var(var)) => var.decls.iter().any(|declarator| {
+                matches!(&declarator.name, Pat::Ident(binding) if binding.id.sym == *name)
+                    && matches!(
+                        declarator.init.as_deref().map(strip_parens),
+                        Some(Expr::Fn(_) | Expr::Arrow(_))
+                    )
+            }),
+            _ => false,
+        })
+    };
+    let assigns_function_member = |expr: &Expr| {
+        let Expr::Assign(assign) = strip_parens(expr) else {
+            return false;
+        };
+        matches!(&assign.left, AssignTarget::Simple(SimpleAssignTarget::Member(member))
+            if matches!(strip_parens(&member.obj), Expr::Ident(object)
+                if declares_function(&object.sym)))
+    };
+    if !effects.iter().any(|expr| assigns_function_member(expr)) {
+        return None;
+    }
+
+    let effects = match effects {
+        [effect] => effect.clone(),
+        effects => Box::new(Expr::Seq(SeqExpr {
+            span: seq.span.with_hi(effects.last()?.span().hi()),
+            exprs: effects.to_vec(),
+        })),
+    };
+    let mut stmts = before.to_vec();
+    stmts.push(Stmt::Expr(ExprStmt {
+        span: effects.span(),
+        expr: effects,
+    }));
+    stmts.push(Stmt::Return(swc_core::ecma::ast::ReturnStmt {
+        span: value.span(),
+        arg: Some(value.clone()),
+    }));
+    Some(swc_core::ecma::ast::FunctionBody {
+        span: body.span,
+        stmts,
+    })
+}
+
 /// [`extract_webpack5_modules_with_plan`] for one bootstrap. With
 /// [`TableWrappers::Split`], the split's factories join the table, and any
 /// of them failing to normalize refuses the split.
@@ -2426,6 +2490,8 @@ fn extract_webpack5_modules_from_bootstrap(
     outer_strict: bool,
     wrapped: TableWrappers<'_>,
 ) -> Option<DetectedBundle> {
+    let split_return = split_runtime_from_return(bootstrap_body);
+    let bootstrap_body = split_return.as_ref().unwrap_or(bootstrap_body);
     let span = tracing::info_span!("webpack5: extract_modules");
     let _enter = span.enter();
     let strict = outer_strict || has_use_strict_directive(&bootstrap_body.stmts);

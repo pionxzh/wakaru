@@ -2,6 +2,7 @@
 //! need an IIFE wrapper: `var __webpack_exports__ = {};` followed by the entry
 //! statements. These bundles previously produced no entry.js.
 
+use crate::common::assert_eq_normalized;
 use wakaru_core::driver::test_support::{unpack, unpack_files, UnpackInput};
 use wakaru_core::unpacker::webpack5;
 use wakaru_core::{validate_output_modules, DecompileOptions};
@@ -1103,6 +1104,31 @@ t.o=(e,r)=>Object.prototype.hasOwnProperty.call(e,r),\
 t.r=e=>{{Object.defineProperty(e,Symbol.toStringTag,{{value:\"Module\"}}),Object.defineProperty(e,\"__esModule\",{{value:!0}})}};\
 {startup}"
     )
+}
+
+#[test]
+fn runtime_merged_into_a_umd_factory_return_is_not_entry_code() {
+    // shape: producer webpack@5.111.1 mode=production target=web
+    // output.library umd concatenateModules=false (Terser), CommonJS entry
+    // that reads `module` beside an ES module.
+    let wrap = |bootstrap: &str| {
+        format!(
+            r#"!function(e,t){{"object"==typeof exports&&"object"==typeof module?module.exports=t():"function"==typeof define&&define.amd?define([],t):"object"==typeof exports?exports.Lib=t():e.Lib=t()}}(self,()=>(()=>{{var e={{97(e,t,r){{var o=r(312);e.exports={{greet:o.greet}}}},312(e,t,r){{"use strict";function o(e){{return"hello "+e}}r.r(t),r.d(t,{{greet:()=>o}})}}}};const t={{}};function o(r){{const i=t[r];if(void 0!==i)return i.exports;const n=t[r]={{exports:{{}}}};return e[r](n,n.exports,o),n.exports}}{bootstrap}}})());"#
+        )
+    };
+    let runtime = r#"o.d=(e,t)=>{for(var r in t)o.o(t,r)&&!o.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})},o.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),o.r=e=>{Object.defineProperty(e,"__esModule",{value:!0})}"#;
+    for (startup, imports) in [
+        ("o(97)", vec!["./module-97.js"]),
+        ("o(312),o(97)", vec!["./module-312.js", "./module-97.js"]),
+    ] {
+        let pairs = expect_unpack(&wrap(&format!("return {runtime},{startup}")), "bundle.js");
+        let entry = entry_of(&pairs);
+        let expected: String = imports
+            .iter()
+            .map(|source| format!("import \"{source}\";\n"))
+            .collect();
+        assert_eq_normalized(entry, &expected);
+    }
 }
 
 #[test]
