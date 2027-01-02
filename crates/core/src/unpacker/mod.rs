@@ -1538,8 +1538,18 @@ fn detect_parsed_module(
         return Some(result);
     }
 
-    let unwrapped_candidates = wrappers::collect_unwrap_candidates(module);
-    for unwrapped in unwrapped_candidates {
+    for mut unwrapped in wrappers::unwrap_candidates(module) {
+        // Detection on `module` already found no bundle in the code beside
+        // the wrapper, so copy that code only once the body is one.
+        if unwrapped.lacks_code_beside() {
+            let body_is_bundle =
+                detect_unwrapped_candidate(module, &unwrapped, cm.clone(), source, positions)
+                    .is_some();
+            if !body_is_bundle {
+                continue;
+            }
+            unwrapped.add_code_beside();
+        }
         if let Some(mut result) =
             detect_unwrapped_candidate(module, &unwrapped, cm.clone(), source, positions)
         {
@@ -1585,7 +1595,7 @@ fn detect_parsed_module(
 /// whole: a split entry would read undeclared names.
 fn detect_unwrapped_candidate(
     module: &Module,
-    unwrapped: &wrappers::UnwrapCandidate,
+    unwrapped: &wrappers::UnwrapCandidate<'_>,
     cm: Lrc<SourceMap>,
     source: &str,
     positions: SourcePositions,

@@ -13,14 +13,32 @@ use crate::rules::decl_utils::collect_pat_names;
 use crate::utils::paren::{strip_parens, strip_parens_mut};
 
 /// The body of a bundle wrapper, as a module of its own.
-pub(super) struct UnwrapCandidate {
+pub(super) struct UnwrapCandidate<'a> {
     pub module: Module,
     /// Names the wrapper's factory took as parameters. The body lost their
     /// values, so a detector that keeps the body's code needs them bound.
     factory_params: Vec<Atom>,
+    /// The top-level statements of the input and the wrapper's index among
+    /// them, while `module` lacks the ones beside the wrapper.
+    beside: Option<(&'a [ModuleItem], usize)>,
 }
 
-impl UnwrapCandidate {
+impl UnwrapCandidate<'_> {
+    /// Whether the input holds code beside the wrapper (a raw banner or
+    /// footer, other scripts) that `module` lacks.
+    pub(super) fn lacks_code_beside(&self) -> bool {
+        self.beside.is_some()
+    }
+
+    /// Put the code beside the wrapper around its body, where the wrapper
+    /// stood. That code runs with the bundle, so a detector has to see it as
+    /// the code around the bundle instead of dropping it.
+    pub(super) fn add_code_beside(&mut self) {
+        if let Some((body, idx)) = self.beside.take() {
+            splice_wrapper_siblings(&mut self.module, body, idx);
+        }
+    }
+
     /// Whether the body reads a factory parameter that nothing binds any
     /// more. A parameter named like a CommonJS global reads that global.
     pub(super) fn reads_lost_params(&self) -> bool {
@@ -57,42 +75,45 @@ impl Visit for FreeNameFinder<'_> {
     }
 }
 
-pub(super) fn collect_unwrap_candidates(module: &Module) -> Vec<UnwrapCandidate> {
-    let mut candidates = Vec::new();
-
-    for (idx, item) in module.body.iter().enumerate() {
-        let ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) = item else {
-            continue;
-        };
-        let start = candidates.len();
-        for factory in [umd_factory(expr), amd_define_factory(expr)]
-            .into_iter()
-            .flatten()
-        {
-            let mut bodies = Vec::new();
-            collect_factory_expr_candidates(factory, &mut bodies);
-            candidates.extend(bodies.into_iter().map(|module| UnwrapCandidate {
-                module,
-                factory_params: factory_param_names(factory),
-            }));
-        }
-        // The code beside the wrapper (a raw banner or footer) runs with the
-        // bundle; the candidate keeps it where the wrapper stood, so a
-        // detector sees it as the code around the bundle instead of dropping
-        // it.
-        if module.body.len() > 1 {
-            for candidate in &mut candidates[start..] {
-                splice_wrapper_siblings(&mut candidate.module, &module.body, idx);
-            }
-        }
-    }
-    let mut plain = Vec::new();
-    collect_plain_iife_module_candidate(module, &mut plain);
-    candidates.extend(plain.into_iter().map(|module| UnwrapCandidate {
+/// The bodies of the bundle wrappers among `module`'s top-level statements.
+///
+/// Built one at a time: a file can hold hundreds of wrappers (every
+/// `define()` of a RequireJS bundle is one), so a candidate must not outlive
+/// its turn, nor copy the rest of the file before its own body looks like a
+/// bundle.
+pub(super) fn unwrap_candidates(module: &Module) -> impl Iterator<Item = UnwrapCandidate<'_>> {
+    let wrapped = (0..module.body.len()).flat_map(|idx| wrapper_candidates(&module.body, idx));
+    let plain = std::iter::once_with(|| {
+        let mut plain = Vec::new();
+        collect_plain_iife_module_candidate(module, &mut plain);
+        plain
+    })
+    .flatten()
+    .map(|module| UnwrapCandidate {
         module,
         factory_params: Vec::new(),
-    }));
+        beside: None,
+    });
+    wrapped.chain(plain)
+}
 
+fn wrapper_candidates(body: &[ModuleItem], idx: usize) -> Vec<UnwrapCandidate<'_>> {
+    let ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) = &body[idx] else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for factory in [umd_factory(expr), amd_define_factory(expr)]
+        .into_iter()
+        .flatten()
+    {
+        let mut bodies = Vec::new();
+        collect_factory_expr_candidates(factory, &mut bodies);
+        candidates.extend(bodies.into_iter().map(|module| UnwrapCandidate {
+            module,
+            factory_params: factory_param_names(factory),
+            beside: (body.len() > 1).then_some((body, idx)),
+        }));
+    }
     candidates
 }
 
@@ -587,7 +608,37 @@ fn module_from_stmts(stmts: Vec<Stmt>) -> Module {
 mod tests {
     use swc_core::common::{sync::Lrc, SourceMap, GLOBALS};
 
-    use super::try_detect_bun_compile_candidate;
+    use super::{try_detect_bun_compile_candidate, unwrap_candidates};
+
+    #[test]
+    fn a_candidate_holds_only_its_own_body_until_the_code_beside_it_is_added() {
+        GLOBALS.set(&Default::default(), || {
+            let cm: Lrc<SourceMap> = Default::default();
+            let wrappers = 50;
+            let source: String = (0..wrappers)
+                .map(|idx| format!("define(\"m{idx}\", [], function () {{ a({idx}); b(); }});\n"))
+                .collect();
+            let module = crate::unpacker::parse_es_module(&source, "defines.js", cm)
+                .expect("fixture should parse");
+
+            let mut seen = 0;
+            for (idx, mut candidate) in unwrap_candidates(&module).enumerate() {
+                assert!(candidate.lacks_code_beside());
+                assert_eq!(candidate.module.body.len(), 2);
+
+                let own = candidate.module.body.clone();
+                candidate.add_code_beside();
+                assert!(!candidate.lacks_code_beside());
+                let body = &candidate.module.body;
+                assert_eq!(body.len(), wrappers - 1 + own.len());
+                assert_eq!(body[..idx], module.body[..idx]);
+                assert_eq!(body[idx..idx + own.len()], own);
+                assert_eq!(body[idx + own.len()..], module.body[idx + 1..]);
+                seen += 1;
+            }
+            assert_eq!(seen, wrappers);
+        });
+    }
 
     #[test]
     fn rejected_bun_compile_candidate_restores_moved_body() {

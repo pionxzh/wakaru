@@ -407,6 +407,10 @@ top-level siblings retain their original boundary. A UMD factory or AMD
 its place, so a raw banner or footer around a UMD library reaches the
 detector as code around the bundle (see [Webpack 5 code around the
 bootstrap](#webpack-5-code-around-the-bootstrap)) instead of being dropped.
+Those statements are added only once the wrapper's own body is detected as a
+bundle, and candidates are built one at a time: every `define()` of a
+RequireJS bundle is a wrapper, and a copy of the file for each would exhaust
+memory.
 
 A candidate is the factory's body without its parameters. Detectors that take
 modules out of a bootstrap do not need them. The esbuild/rolldown splitter

@@ -1609,6 +1609,38 @@ globalThis.footer=2;"#;
 }
 
 #[test]
+fn a_bundle_in_a_later_umd_wrapper_keeps_the_wrappers_beside_it() {
+    // Scripts concatenated with a UMD library: wrappers whose body is no
+    // bundle stand before and after the one that is.
+    // shape: the library of `code_beside_a_umd_wrapper_stays_with_the_entry`
+    // between two hand-written UMD modules.
+    let plain = |name: &str| {
+        format!(
+            r#"!function(e,t){{"object"==typeof exports&&"object"==typeof module?module.exports=t():e.{name}=t()}}(globalThis,function(){{var n="{name}-body";return{{n:n}}}});"#
+        )
+    };
+    let library = r#"!function(e,t){"object"==typeof exports&&"object"==typeof module?module.exports=t():"function"==typeof define&&define.amd?define([],t):"object"==typeof exports?exports.Lib=t():e.Lib=t()}(global,()=>(()=>{var e={574(e,t,r){var o=r(240);t.describe=o.describe},240(e,t){t.describe=function(e){return"umd-provider:"+e}}};const t={};return globalThis.lib=function r(o){const n=t[o];if(void 0!==n)return n.exports;const i=t[o]={exports:{}};return e[o](i,i.exports,r),i.exports}(574),{}})());"#;
+    let source = format!("{}\n{library}\n{}", plain("First"), plain("Last"));
+
+    let pairs = expect_unpack(&source, "bundle.js");
+    for name in ["module-240.js", "module-574.js"] {
+        assert!(
+            pairs.iter().any(|(file, _)| file == name),
+            "{name} must be extracted, got {:?}",
+            pairs.iter().map(|(file, _)| file).collect::<Vec<_>>()
+        );
+    }
+    let entry = entry_of(&pairs);
+    let first = entry.find("First-body").expect("first script kept");
+    let lib = entry.find("globalThis.lib = lib").expect("startup kept");
+    let last = entry.find("Last-body").expect("last script kept");
+    assert!(
+        first < lib && lib < last,
+        "the scripts must keep their places around the startup, got:\n{entry}"
+    );
+}
+
+#[test]
 fn sequenced_directly_invoked_require_reading_a_bootstrap_local_stays_unsplit() {
     // The sequence's other elements read bootstrap bindings (`r`, `i`).
     // Moved to entry.js they would be free references, and dropping them
