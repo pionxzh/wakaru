@@ -538,9 +538,7 @@ var r=(e=>typeof require<"u"?require:typeof Proxy<"u"?new Proxy(e,{get:(t,o)=>(t
 var X=(e,t,o,a)=>{if(t&&typeof t=="object"||typeof t=="function")for(let l of G(t))!W.call(e,l)&&l!==o&&P(e,l,{get:()=>t[l],enumerable:!(a=q(t,l))||a.enumerable});return e};
 var Y=(e,t,o)=>(o=e!=null?H(Q(e)):{},X(t||!e||!e.__esModule?P(o,"default",{value:e,enumerable:!0}):o,e));
 var Z=Math.max;
-var react=r("react");
-var jsx=r("react/jsx-runtime");
-var D=(0,react.createContext)(null);
+var react=r("react"),jsx=r("react/jsx-runtime"),D=(0,react.createContext)(null);
 var wrapped=Y(r("react"));
 function App(){return (0,jsx.jsx)(wrapped.default.Fragment,{children:(0,jsx.jsx)(D.Provider,{value:null,children:"ok"})})}
 var Root=App;
@@ -609,9 +607,7 @@ var r=(e=>typeof require<"u"?require:typeof Proxy<"u"?new Proxy(e,{get:(t,o)=>(t
 var X=(e,t,o,a)=>{if(t&&typeof t=="object"||typeof t=="function")for(let l of G(t))!W.call(e,l)&&l!==o&&P(e,l,{get:()=>t[l],enumerable:!(a=q(t,l))||a.enumerable});return e};
 var Y=(e,t,o)=>(o=e!=null?H(Q(e)):{},X(t||!e||!e.__esModule?P(o,"default",{value:e,enumerable:!0}):o,e));
 var Z=Math.max;
-var react=r("react");
-var jsx=r("react/jsx-runtime");
-var D=(0,react.createContext)(null);
+var react=r("react"),jsx=r("react/jsx-runtime"),D=(0,react.createContext)(null);
 var wrapped=Y(r("react"));
 function App(){return (0,jsx.jsx)(wrapped.default.Fragment,{children:(0,jsx.jsx)(D.Provider,{value:null,children:"ok"})})}
 var Root=App;

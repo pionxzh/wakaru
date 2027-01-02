@@ -530,7 +530,28 @@ fn prepare_executable_body(body: Cow<'_, [ModuleItem]>) -> Option<Cow<'_, [Modul
     {
         return None;
     }
-    Some(name_default_exports(body))
+    Some(Cow::Owned(split_merged_statements(name_default_exports(
+        body,
+    ))))
+}
+
+/// A minifier joins neighbouring declarations into one `var a = 1, b = 2`
+/// and neighbouring expression statements into one comma sequence. It runs
+/// after concatenation, so such a statement can hold code of several modules.
+/// Give each declarator and each sequence element its own statement; both run
+/// in the same order as before.
+///
+/// Only whole top-level statements are divided. A declaration in a loop head
+/// or below other control flow, and an exported one, stay as they are, and a
+/// destructuring declarator stays one declarator.
+fn split_merged_statements(body: Cow<'_, [ModuleItem]>) -> Vec<ModuleItem> {
+    let mut module = Module {
+        span: DUMMY_SP,
+        body: split_declarators(&body),
+        shebang: None,
+    };
+    super::sequence_split::split_top_level_sequences(&mut module);
+    module.body
 }
 
 /// `export default function f() {}` becomes `function f() {}` and

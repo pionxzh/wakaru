@@ -1426,9 +1426,8 @@ fn destructuring_var_export_covers_every_bound_name() {
     let modules = split_valid(input);
     let producer = module_code(&modules, "chunk_a1.js");
     assert!(
-        producer.contains(
-            "export var make = mark(\"make\"), { forEach: each, slice: cut } = Array.prototype;"
-        ),
+        producer.contains("export var make = mark(\"make\");")
+            && producer.contains("export var { forEach: each, slice: cut } = Array.prototype;"),
         "the declarations should be exported inline:\n{producer}"
     );
     assert!(
@@ -2613,4 +2612,53 @@ fn executable_split_declines_a_top_level_using_declaration() {
         segment_group("b")
     );
     assert_does_not_split(&source, "the resource outlives its segment");
+}
+
+#[test]
+fn executable_split_divides_merged_declarators_and_sequences() {
+    // One `var` list and one sequence span the boundary between two groups.
+    let arrows = |name: &str| {
+        format!(
+            "{name}1 = () => 1, {name}2 = () => {name}1(), {name}3 = () => {name}2(), \
+             {name} = () => {name}3()"
+        )
+    };
+    let source = format!(
+        "var {}, {};\na(), globalThis.ready = b(), function () {{ b(); }}();\n{}{}\
+         console.log(a(), c(), d());",
+        arrows("a"),
+        arrows("b"),
+        segment_group("c"),
+        segment_group("d"),
+    );
+    let modules = split_valid(&source);
+    let holder = |needle: &str| {
+        modules
+            .iter()
+            .position(|(_, code, _)| code.contains(needle))
+            .unwrap_or_else(|| panic!("no module holds {needle}"))
+    };
+    assert_eq!(holder("a2 = "), 0);
+    assert_eq!(holder("b2 = "), 1);
+    assert_eq!(holder("globalThis.ready = "), 1);
+    assert!(
+        modules[1].1.contains("(function() {"),
+        "a function that now begins a statement needs parentheses:\n{}",
+        modules[1].1
+    );
+}
+
+#[test]
+fn executable_split_keeps_declarations_in_loop_heads_and_exports_whole() {
+    let source = format!(
+        "{}for (var i = 0, n = a(); i < n; i++) globalThis.loop = i;\n\
+         export const one = a(), two = one + 1;\n{}console.log(b(), i, two);",
+        segment_group("a"),
+        segment_group("b")
+    );
+    let modules = split_valid(&source);
+    assert!(modules[0].1.contains("for(var i = 0, n = a(); i < n; i++)"));
+    assert!(modules[0]
+        .1
+        .contains("export const one = a(), two = one + 1"));
 }
