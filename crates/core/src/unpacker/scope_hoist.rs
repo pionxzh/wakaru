@@ -666,7 +666,9 @@ fn source_order_labels(items: &[TopLevelItem], roots: &[Cluster]) -> Option<Vec<
 
 /// Cut the items at every label change, then join segments until each one
 /// refers only to itself and earlier ones, and no segment writes a binding of
-/// another. The entry comes last; it can be empty.
+/// another. A function declaration that an earlier item refers to moves to
+/// that item's segment (see [`hoisted_positions`]), so the reference alone
+/// joins nothing. The entry comes last; it can be empty.
 fn executable_segments(
     body: &[ModuleItem],
     items: &[TopLevelItem],
@@ -696,15 +698,18 @@ fn executable_segments(
             join(*first_declaration.entry(name).or_insert(index), index);
         }
     }
+    let positions = hoisted_positions(body, items, graph);
     for index in (0..items.len()).filter(|&index| !is_entry_module_request_or_export(&body[index]))
     {
         for &target in &graph.writes[index] {
-            join(index, target);
+            join(positions[index], positions[target]);
         }
         // A reference from a function body counts too. It may only run later,
         // but the import it needs would load the later segment first.
-        for &target in graph.references[index].iter().filter(|&&t| t > index) {
-            join(index, target);
+        for &target in &graph.references[index] {
+            if positions[target] > positions[index] {
+                join(positions[index], positions[target]);
+            }
         }
     }
     if let Some(index) = entry_start {
@@ -712,6 +717,7 @@ fn executable_segments(
     }
 
     let mut segments: Vec<Cluster> = Vec::new();
+    let mut segment_at: Vec<usize> = Vec::with_capacity(items.len());
     let mut end = None;
     for (index, &last) in reach.iter().enumerate() {
         if end.is_none_or(|end| index > end) {
@@ -721,9 +727,8 @@ fn executable_segments(
             });
         }
         end = end.max(Some(last));
-        segments
-            .last_mut()
-            .expect("the first item opens a segment")
+        segment_at.push(segments.len() - 1);
+        segments[segment_at[positions[index]]]
             .item_indices
             .push(index);
     }
@@ -750,6 +755,19 @@ fn executable_segments(
         });
     }
     segments.retain(|segment| !segment.item_indices.is_empty());
+    // Statements whose functions all moved away have no declaration of their
+    // own to stay with, so they stay with the segment before them.
+    segments.dedup_by(|segment, previous| {
+        let declares_nothing = segment
+            .item_indices
+            .iter()
+            .all(|&item| items[item].declared_names.is_empty());
+        if declares_nothing {
+            previous.item_indices.append(&mut segment.item_indices);
+            previous.item_indices.sort_unstable();
+        }
+        declares_nothing
+    });
     entry_items.sort_unstable();
     segments.push(Cluster {
         item_indices: entry_items,
@@ -766,12 +784,78 @@ fn executable_segments(
     segments
 }
 
+/// The source position whose segment holds each item: its own index, or for a
+/// function declaration the position of the earliest item that needs it. An
+/// item needs the functions it refers to, and the functions those refer to.
+///
+/// The engine creates a declared function before any statement runs, and
+/// evaluating the declaration does nothing, so any module that loads early
+/// enough can hold it. Classes, and functions that a variable holds, are
+/// created where they stand and keep their index. So does a function that
+/// another item assigns to, which has to share that item's module, and one
+/// whose name another item declares as well.
+fn hoisted_positions(
+    body: &[ModuleItem],
+    items: &[TopLevelItem],
+    graph: &ReferenceGraph,
+) -> Vec<usize> {
+    let mut movable: Vec<bool> = body.iter().map(is_function_declaration).collect();
+    for &written in graph.writes.iter().flatten() {
+        movable[written] = false;
+    }
+    let mut declared_by: HashMap<&Atom, usize> = HashMap::default();
+    for (index, item) in items.iter().enumerate() {
+        for name in &item.declared_names {
+            if let Some(other) = declared_by.insert(name, index) {
+                movable[other] = false;
+                movable[index] = false;
+            }
+        }
+    }
+
+    // Going through the items in source order, the first one that reaches a
+    // function is the earliest one that needs it.
+    let mut positions: Vec<Option<usize>> = vec![None; body.len()];
+    for index in 0..body.len() {
+        if positions[index].is_some() {
+            continue;
+        }
+        positions[index] = Some(index);
+        if is_entry_module_request_or_export(&body[index]) {
+            continue;
+        }
+        let mut pending = vec![index];
+        while let Some(item) = pending.pop() {
+            for &target in &graph.references[item] {
+                if movable[target] && positions[target].is_none() {
+                    positions[target] = Some(index);
+                    pending.push(target);
+                }
+            }
+        }
+    }
+    positions.into_iter().flatten().collect()
+}
+
+fn is_function_declaration(item: &ModuleItem) -> bool {
+    matches!(
+        item,
+        ModuleItem::Stmt(Stmt::Decl(Decl::Fn(_)))
+            | ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl {
+                decl: Decl::Fn(_),
+                ..
+            }))
+    )
+}
+
 /// Whether the statements that run stand in source order across the segments.
 fn segments_keep_source_order(segments: &[Cluster], body: &[ModuleItem]) -> bool {
     segments
         .iter()
         .flat_map(|segment| &segment.item_indices)
-        .filter(|&&item| !is_entry_module_request_or_export(&body[item]))
+        .filter(|&&item| {
+            !is_function_declaration(&body[item]) && !is_entry_module_request_or_export(&body[item])
+        })
         .is_sorted()
 }
 

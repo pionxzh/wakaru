@@ -2662,3 +2662,92 @@ fn executable_split_keeps_declarations_in_loop_heads_and_exports_whole() {
         .1
         .contains("export const one = a(), two = one + 1"));
 }
+
+/// The module that declares `function name`.
+fn module_declaring<'a>(modules: &'a [(String, String, bool)], name: &str) -> &'a str {
+    let pattern = format!("function {name}(");
+    let found = modules
+        .iter()
+        .filter(|(_, code, _)| code.contains(&pattern) || code.contains(&format!("* {name}(")))
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{name} in {modules:#?}");
+    &found[0].1
+}
+
+#[test]
+fn function_declaration_moves_to_the_first_segment_that_needs_it() {
+    // `a` calls `late`, which calls `later`: both move. The statement that
+    // sets a property of `late` keeps its place and stays with the
+    // declarations before it.
+    let source = format!(
+        "{}{}{}function late() {{ return later(); }}\n\
+         async function* later() {{ yield late.size; }}\n\
+         late.size = c();\nconsole.log(b(), late);",
+        segment_group("a").replace("return 1;", "return late;"),
+        segment_group("b"),
+        segment_group("c")
+    );
+    let modules = split_valid(&source);
+    assert_eq!(modules.len(), 4, "{modules:#?}");
+    for name in ["late", "later"] {
+        assert!(module_declaring(&modules, name).contains("function a1("));
+    }
+    let writer = module_containing(&modules, "late.size = c();");
+    assert!(writer.contains("import { late }"), "{writer}");
+    assert!(writer.contains("function c1("), "{writer}");
+}
+
+#[test]
+fn moved_exported_function_is_exported_from_the_entry() {
+    let source = format!(
+        "{}{}export function late() {{ return 2; }}\n{}console.log(b(), c());",
+        segment_group("a").replace("return 1;", "return late();"),
+        segment_group("b"),
+        segment_group("c")
+    );
+    let modules = split_valid(&source);
+    assert_eq!(modules.len(), 4, "{modules:#?}");
+    assert!(module_declaring(&modules, "late").contains("function a1("));
+    let entry = &modules.last().unwrap().1;
+    assert!(entry.contains("export { late }"), "{entry}");
+}
+
+#[test]
+fn moved_function_joins_the_segments_up_to_a_value_it_reads() {
+    // `late` reads `limit`, which exists only from the third group on.
+    let source = format!(
+        "{}{}{}const limit = c();\nfunction late() {{ return limit; }}\n{}console.log(b(), d());",
+        segment_group("a").replace("return 1;", "return late();"),
+        segment_group("b"),
+        segment_group("c"),
+        segment_group("d")
+    );
+    let modules = split_valid(&source);
+    assert_eq!(modules.len(), 3, "{modules:#?}");
+    let first = module_declaring(&modules, "late");
+    assert!(first.contains("limit = c()") && first.contains("function a1("));
+    assert!(modules[1].1.contains("function d1("));
+}
+
+#[test]
+fn only_an_unassigned_function_declaration_moves() {
+    for (declaration, moves) in [
+        ("function late() { return 2; }", true),
+        // The name inside belongs to the declaration itself.
+        ("function late() { late = () => 2; return late(); }", true),
+        ("function late() { return 2; }\nlate = b;", false),
+        ("var late = function() { return 2; };", false),
+        ("class late {}", false),
+        ("let late; { function inner() {} late = inner; }", false),
+    ] {
+        let source = format!(
+            "{}{}{declaration}\n{}console.log(b(), c());",
+            segment_group("a").replace("return 1;", "return late;"),
+            segment_group("b"),
+            segment_group("c")
+        );
+        let modules = split_valid(&source);
+        let joined = module_declaring(&modules, "a1").contains("function b1(");
+        assert_eq!(joined, !moves, "{declaration}: {modules:#?}");
+    }
+}
