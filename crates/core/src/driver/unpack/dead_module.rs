@@ -26,7 +26,9 @@ use crate::collections::HashSet;
 
 use anyhow::Result;
 use swc_core::common::{sync::Lrc, SourceMap, GLOBALS};
-use swc_core::ecma::ast::{CallExpr, Callee, Expr, Lit, Module, ModuleDecl, ModuleItem, Stmt};
+use swc_core::ecma::ast::{
+    CallExpr, Callee, Decl, Expr, Lit, Module, ModuleDecl, ModuleItem, Stmt,
+};
 use swc_core::ecma::visit::{Visit, VisitWith};
 
 use super::super::io::{parse_js, print_js};
@@ -35,6 +37,7 @@ use super::super::types::UnpackWarning;
 use crate::analysis::purity::{is_pure_decl, is_pure_default_decl, is_pure_init};
 use crate::facts::resolve_module_key;
 use crate::module_path::{file_part, resolve_relative_specifier};
+use crate::rules::transpiler_helper_utils::is_guarded_ts_helper;
 
 /// Per-module facts needed to decide dead-module elimination, gathered from the
 /// final Phase-2 AST (before print).
@@ -345,12 +348,12 @@ fn strip_side_effect_imports(
 /// disqualifying, so the only eager dependencies to reason about are imports.
 fn is_own_body_pure(module: &Module) -> bool {
     module.body.iter().all(|item| match item {
-        ModuleItem::Stmt(Stmt::Decl(decl)) => is_pure_decl(decl),
+        ModuleItem::Stmt(Stmt::Decl(decl)) => is_pure_decl_or_ts_helper(decl),
         ModuleItem::ModuleDecl(decl) => match decl {
             ModuleDecl::Import(_) => true,
             ModuleDecl::ExportAll(_) => false,
             ModuleDecl::ExportNamed(named) => named.src.is_none(),
-            ModuleDecl::ExportDecl(export) => is_pure_decl(&export.decl),
+            ModuleDecl::ExportDecl(export) => is_pure_decl_or_ts_helper(&export.decl),
             ModuleDecl::ExportDefaultDecl(export) => is_pure_default_decl(&export.decl),
             ModuleDecl::ExportDefaultExpr(export) => is_pure_init(&export.expr),
             _ => false,
@@ -358,6 +361,21 @@ fn is_own_body_pure(module: &Module) -> bool {
         // Bare expression statements, etc. are potential side effects.
         _ => false,
     })
+}
+
+/// [`is_pure_decl`], or a `var` that also binds helpers as TypeScript writes
+/// them: `var __assign = this && this.__assign || function …`. Reading the
+/// guard runs nothing.
+fn is_pure_decl_or_ts_helper(decl: &Decl) -> bool {
+    match decl {
+        Decl::Var(var) => var.decls.iter().all(|declarator| {
+            declarator
+                .init
+                .as_deref()
+                .is_none_or(|init| is_pure_init(init) || is_guarded_ts_helper(init))
+        }),
+        decl => is_pure_decl(decl),
+    }
 }
 
 #[derive(Default)]
@@ -548,6 +566,19 @@ mod tests {
     fn pure_helper_body_is_pure() {
         assert!(is_own_body_pure(&parse(
             "function _x() { return 1; } export default _x;"
+        )));
+    }
+
+    #[test]
+    fn a_guarded_typescript_helper_is_pure() {
+        assert!(is_own_body_pure(&parse(
+            "export var __assign = this && this.__assign || function() {
+                __assign = Object.assign;
+                return __assign.apply(this, arguments);
+            };"
+        )));
+        assert!(!is_own_body_pure(&parse(
+            "export var setup = this && this.setup || function() { return start(); }();"
         )));
     }
 

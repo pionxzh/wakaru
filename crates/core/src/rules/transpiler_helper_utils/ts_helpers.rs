@@ -664,6 +664,11 @@ fn ts_inline_helper_kind(expr: &Expr) -> Option<TsHelperKind> {
     let kind = ts_helper_name_kind(name)?;
     ts_inline_helper_fallback_matches(fallback, kind).then_some(kind)
 }
+/// Whether `expr` is a helper's initializer as TypeScript writes it:
+/// `this && this.__assign || function …`.
+pub(crate) fn is_guarded_ts_helper(expr: &Expr) -> bool {
+    ts_inline_helper_kind(expr).is_some()
+}
 pub(crate) fn ts_expr_matches_helper_kind(expr: &Expr, kind: TsHelperKind) -> bool {
     ts_inline_helper_kind(expr) == Some(kind)
 }
