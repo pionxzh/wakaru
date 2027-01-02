@@ -2772,6 +2772,25 @@ fn executable_entry_keeps_the_commonjs_exports_of_the_input() {
 }
 
 #[test]
+fn executable_entry_keeps_exports_written_by_a_declaration_or_define_property() {
+    for statement in [
+        "var api = module.exports = { first: a, last: b };",
+        "Object.defineProperty(exports, \"last\", { enumerable: true, get: function() { return b; } });",
+        "0, exports.last = b;",
+    ] {
+        let source = format!("{}{}{statement}", segment_group("a"), segment_group("b"));
+        let modules = split(&source).expect("the source should split");
+        for (filename, code, is_entry) in &modules {
+            assert_eq!(
+                code.contains("exports"),
+                *is_entry,
+                "{statement}: {filename}:\n{code}"
+            );
+        }
+    }
+}
+
+#[test]
 fn function_that_reads_the_commonjs_exports_does_not_move() {
     // `a` calls `late`, so both stay with the exports that `late` reads.
     let source = format!(

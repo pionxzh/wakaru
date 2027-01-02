@@ -1011,23 +1011,62 @@ fn commonjs_items(
         .collect()
 }
 
-/// An assignment to `module.exports`, `exports.name`, or a property below
-/// them that is a statement of its own.
+/// Whether the item, a statement or a variable declaration, writes the
+/// exports wherever control goes: it assigns to `module.exports`,
+/// `exports.name` or a property below them, or calls
+/// `Object.defineProperty` on one of those.
 fn always_writes_commonjs_exports(item: &ModuleItem, unresolved_mark: Mark) -> bool {
-    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
-        return false;
-    };
-    let Expr::Assign(assign) = strip_parens(&statement.expr) else {
-        return false;
-    };
-    let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left else {
-        return false;
-    };
-    let mut object = strip_parens(&target.obj);
-    while let Expr::Member(member) = object {
-        object = strip_parens(&member.obj);
+    match item {
+        ModuleItem::Stmt(Stmt::Expr(statement)) => {
+            expr_writes_commonjs_exports(&statement.expr, unresolved_mark)
+        }
+        ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => var
+            .decls
+            .iter()
+            .filter_map(|declarator| declarator.init.as_deref())
+            .any(|init| expr_writes_commonjs_exports(init, unresolved_mark)),
+        _ => false,
     }
-    matches!(object, Expr::Ident(_)) && references_commonjs_wrapper(object, unresolved_mark)
+}
+
+/// The writes of [`always_writes_commonjs_exports`] that `expr` always
+/// evaluates: itself, an element of a sequence, or the value of an assignment.
+fn expr_writes_commonjs_exports(expr: &Expr, unresolved_mark: Mark) -> bool {
+    let is_exports_object = |expr: &Expr| {
+        let mut object = strip_parens(expr);
+        while let Expr::Member(member) = object {
+            object = strip_parens(&member.obj);
+        }
+        matches!(object, Expr::Ident(_)) && references_commonjs_wrapper(object, unresolved_mark)
+    };
+    match strip_parens(expr) {
+        Expr::Seq(sequence) => sequence
+            .exprs
+            .iter()
+            .any(|expr| expr_writes_commonjs_exports(expr, unresolved_mark)),
+        Expr::Assign(assign) => {
+            matches!(
+                &assign.left,
+                AssignTarget::Simple(SimpleAssignTarget::Member(target))
+                    if is_exports_object(&target.obj)
+            ) || (assign.op == AssignOp::Assign
+                && expr_writes_commonjs_exports(&assign.right, unresolved_mark))
+        }
+        Expr::Call(call) => {
+            let Callee::Expr(callee) = &call.callee else {
+                return false;
+            };
+            let Expr::Member(callee) = strip_parens(callee) else {
+                return false;
+            };
+            matches!(strip_parens(&callee.obj), Expr::Ident(object) if object.sym == "Object" && object.ctxt.outer() == unresolved_mark)
+                && callee.prop.is_ident_with("defineProperty")
+                && call.args.first().is_some_and(|target| {
+                    target.spread.is_none() && is_exports_object(&target.expr)
+                })
+        }
+        _ => false,
+    }
 }
 
 /// A free `module` or `exports` reference other than a `typeof` operand. A
