@@ -3,7 +3,6 @@ use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 use swc_core::atoms::Atom;
 use swc_core::common::{sync::Lrc, Mark, SourceMap, Span, Spanned, DUMMY_SP, GLOBALS};
@@ -24,8 +23,8 @@ use super::{
 };
 
 const MIN_DECLARATIONS: usize = 10;
-const PATHOLOGICAL_ENTRY_SCC_MIN_CLUSTERS: usize = 64;
-const PATHOLOGICAL_ENTRY_SCC_MIN_FRACTION_DENOMINATOR: usize = 4;
+/// Groups with fewer declarations do not make a module of their own.
+const MIN_CLUSTER_DECLARATIONS: usize = 2;
 const INSPECT_MAX_CROSS_WRITE_COMPONENT_CLUSTERS: usize = 8;
 
 #[cfg(test)]
@@ -51,7 +50,8 @@ fn record_emit_relation_symbol_probe() {
 /// Selects how a completed scope-hoist plan is rendered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ScopeHoistRenderMode {
-    /// Merge cyclic components before emitting the recovered ESM graph.
+    /// Cut the source into consecutive segments that only import earlier ones,
+    /// so the modules evaluate in source order.
     #[default]
     Executable,
     /// Retain the finer planned clusters for static inspection.
@@ -322,8 +322,37 @@ fn split_from_module(
     }
 
     let body = split_scope_body(module)?;
-    let plan = analyze_scope_hoist(&body, render_mode, origin)?;
-    render_scope_hoist_plan(&body, plan, cm, render_mode, positions)
+    let modules = match render_mode {
+        ScopeHoistRenderMode::Executable => {
+            let body = prepare_executable_body(body)?;
+            let (items, segments) = plan_executable_segments(&body)?;
+            emit_clusters(
+                &body,
+                &items,
+                segments,
+                EmitMode::SourceOrder,
+                cm,
+                positions,
+            )?
+        }
+        ScopeHoistRenderMode::Inspect => {
+            let plan = plan_inspection_clusters(&body, origin)?;
+            emit_clusters(
+                &body,
+                &plan.items,
+                plan.clusters,
+                EmitMode::Inspect {
+                    context_by_item: &plan.context_by_item,
+                },
+                cm,
+                positions,
+            )?
+        }
+    };
+    Some(UnpackResult::without_cycle_warnings(
+        modules,
+        BundleFormat::ScopeHoisted,
+    ))
 }
 
 /// The statements the splitter partitions: the body of a leading IIFE
@@ -431,142 +460,391 @@ fn drop_shadowed_function_declarations(body: &[ModuleItem]) -> RepeatedFunctionD
     )
 }
 
-struct ScopeHoistPlan {
+struct InspectionPlan {
     items: Vec<TopLevelItem>,
-    graph: ReferenceGraph,
-    roots: Vec<Cluster>,
     clusters: Vec<Cluster>,
-    inspection_context_by_item: Option<Vec<usize>>,
+    context_by_item: Vec<usize>,
 }
 
-fn analyze_scope_hoist(
+fn has_enough_declarations(body: &[ModuleItem]) -> bool {
+    body.iter()
+        .filter(|item| {
+            !module_item_declared_names(item).is_empty() || !module_scope_var_names(item).is_empty()
+        })
+        .take(MIN_DECLARATIONS)
+        .count()
+        >= MIN_DECLARATIONS
+}
+
+fn plan_inspection_clusters(
     body: &[ModuleItem],
-    render_mode: ScopeHoistRenderMode,
     origin: ScopeHoistSource,
-) -> Option<ScopeHoistPlan> {
-    // Phase 1: collect top-level items with metadata.
-    let items = collect_top_level_items(body);
-    let decl_count = items
-        .iter()
-        .filter(|i| !i.declared_names.is_empty())
-        .count();
-    if decl_count < MIN_DECLARATIONS {
+) -> Option<InspectionPlan> {
+    if !has_enough_declarations(body) {
         return None;
     }
-
-    // Phase 2: build reference graph.
+    let items = collect_top_level_items(body);
     let graph = build_reference_graph(&items);
-
-    // Phase 3: cluster via union-find.
     let mut uf = UnionFind::new(items.len());
     apply_merge_signals(&items, &graph, &mut uf);
-    let inspection_context_by_item = match render_mode {
-        ScopeHoistRenderMode::Executable => {
-            merge_cross_item_writes(&graph, &mut uf);
-            None
+    let topology = analyze_cross_item_writes(&graph, &uf);
+    let context_by_item = topology
+        .signal_root_by_item
+        .iter()
+        .map(|&root| topology.write_component_by_root[root])
+        .collect();
+    match origin {
+        ScopeHoistSource::DirectAsset => {
+            merge_adjacent_cross_item_writes(&graph, &mut uf);
         }
-        ScopeHoistRenderMode::Inspect => {
-            let topology = analyze_cross_item_writes(&graph, &uf);
-            let context_by_item = topology
-                .signal_root_by_item
-                .iter()
-                .map(|&root| topology.write_component_by_root[root])
-                .collect();
-            match origin {
-                ScopeHoistSource::DirectAsset => {
-                    merge_adjacent_cross_item_writes(&graph, &mut uf);
-                }
-                ScopeHoistSource::NestedModule => {
-                    merge_bounded_cross_item_writes(
-                        &items,
-                        &graph,
-                        &mut uf,
-                        INSPECT_MAX_CROSS_WRITE_COMPONENT_CLUSTERS,
-                    );
-                }
-            }
-            Some(context_by_item)
+        ScopeHoistSource::NestedModule => {
+            merge_bounded_cross_item_writes(
+                &items,
+                &graph,
+                &mut uf,
+                INSPECT_MAX_CROSS_WRITE_COMPONENT_CLUSTERS,
+            );
         }
-    };
+    }
 
-    // Phase 4: extract the finest useful clusters and identify the entry.
     let roots = extract_root_clusters(&items, &mut uf);
     let clusters = extract_inspection_clusters(&items, &roots);
-    (clusters.len() >= 2).then_some(ScopeHoistPlan {
+    (clusters.len() >= 2).then_some(InspectionPlan {
         items,
-        graph,
-        roots,
         clusters,
-        inspection_context_by_item,
+        context_by_item,
     })
 }
 
-fn render_scope_hoist_plan(
-    body: &[ModuleItem],
-    plan: ScopeHoistPlan,
-    cm: Lrc<SourceMap>,
-    render_mode: ScopeHoistRenderMode,
-    positions: SourcePositions,
-) -> Option<UnpackResult> {
-    let ScopeHoistPlan {
-        items,
-        graph,
-        roots,
-        clusters,
-        inspection_context_by_item,
-    } = plan;
-    let clusters = match render_mode {
-        ScopeHoistRenderMode::Executable => {
-            let repartitioned = has_pathological_entry_scc(&clusters, &graph);
-            let base = if repartitioned {
-                extract_executable_clusters(&items, &graph, roots.clone())
-            } else {
-                clusters
-            };
-            let folded = merge_cyclic_clusters(
-                fold_startup_effects_into_entry(body, &items, &graph, base),
-                &graph,
-            );
-            if folded.len() >= 2 || repartitioned {
-                folded
-            } else {
-                // A singleton-contracted entry can form a false cycle with
-                // every chunk once bare statements return to it (the chunks
-                // reference the entry's singleton helpers, the statements
-                // reference the chunks). Repartitioning assigns optional
-                // singletons to nearby module clusters instead of the entry,
-                // which breaks the cycle and preserves the split.
-                merge_cyclic_clusters(
-                    fold_startup_effects_into_entry(
-                        body,
-                        &items,
-                        &graph,
-                        extract_executable_clusters(&items, &graph, roots),
-                    ),
-                    &graph,
-                )
-            }
-        }
-        ScopeHoistRenderMode::Inspect => clusters,
-    };
-    if clusters.len() < 2 {
+/// The split scope in the form the Executable partition works on. `None` when
+/// the scope cannot be divided without changing what it does.
+fn prepare_executable_body(body: Cow<'_, [ModuleItem]>) -> Option<Cow<'_, [ModuleItem]>> {
+    if !has_enough_declarations(&body) {
         return None;
     }
+    // `using` disposes its resource when the module that declares it has run,
+    // not when the last segment has.
+    if body
+        .iter()
+        .any(|item| matches!(item, ModuleItem::Stmt(Stmt::Decl(Decl::Using(_)))))
+    {
+        return None;
+    }
+    Some(name_default_exports(body))
+}
 
-    // Phase 5: emit modules.
-    let modules = emit_clusters(
-        body,
-        &items,
-        clusters,
-        inspection_context_by_item.as_deref(),
-        cm,
-        positions,
-        None,
-    )?;
-    Some(UnpackResult::without_cycle_warnings(
-        modules,
-        BundleFormat::ScopeHoisted,
-    ))
+/// `export default function f() {}` becomes `function f() {}` and
+/// `export { f as default }`, which bind and export the same thing: as a plain
+/// declaration `f` can live in any segment, and other segments can import it.
+fn name_default_exports(body: Cow<'_, [ModuleItem]>) -> Cow<'_, [ModuleItem]> {
+    let named = |item: &ModuleItem| -> Option<(Decl, Atom)> {
+        let ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(export)) = item else {
+            return None;
+        };
+        match &export.decl {
+            DefaultDecl::Fn(function) => {
+                let ident = function.ident.clone()?;
+                let name = ident.sym.clone();
+                let decl = Decl::Fn(FnDecl {
+                    ident,
+                    declare: false,
+                    function: function.function.clone(),
+                });
+                Some((decl, name))
+            }
+            DefaultDecl::Class(class) => {
+                let ident = class.ident.clone()?;
+                let name = ident.sym.clone();
+                let decl = Decl::Class(ClassDecl {
+                    ident,
+                    declare: false,
+                    class: class.class.clone(),
+                });
+                Some((decl, name))
+            }
+            DefaultDecl::TsInterfaceDecl(_) => None,
+        }
+    };
+    if !body.iter().any(|item| named(item).is_some()) {
+        return body;
+    }
+    let mut out = Vec::with_capacity(body.len() + 1);
+    for item in body.iter() {
+        match named(item) {
+            Some((decl, name)) => {
+                out.push(ModuleItem::Stmt(Stmt::Decl(decl)));
+                out.push(make_named_export_stmt_with_aliases(&[(
+                    name,
+                    "default".into(),
+                )]));
+            }
+            None => out.push(item.clone()),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Partition the body for Executable output: consecutive segments, in source
+/// order, where a segment refers only to itself and earlier ones, and the
+/// entry last. Nothing refers to the entry, no import cycle exists, and an
+/// entry that imports the segments in order evaluates the whole program in
+/// source order.
+///
+/// The entry holds the input's module requests and export lists, and code only
+/// from the first item that [`runs_only_in_entry`] on. `None` when the program
+/// makes fewer than two groups; such a tail is one only when it declares as
+/// much as any other group.
+fn plan_executable_segments(body: &[ModuleItem]) -> Option<(Vec<TopLevelItem>, Vec<Cluster>)> {
+    let items = collect_top_level_items(body);
+    let graph = build_reference_graph(&items);
+    let mut uf = UnionFind::new(items.len());
+    apply_merge_signals(&items, &graph, &mut uf);
+    merge_adjacent_cross_item_writes(&graph, &mut uf);
+    let labels = source_order_labels(&items, &extract_root_clusters(&items, &mut uf))?;
+    let segments = executable_segments(body, &items, &graph, &labels);
+    let (entry, chunks) = segments.split_last()?;
+    let entry_declarations = entry
+        .item_indices
+        .iter()
+        .filter(|&&item| !items[item].declared_names.is_empty())
+        .count();
+    let groups = chunks.len() + usize::from(entry_declarations >= MIN_CLUSTER_DECLARATIONS);
+    (groups >= 2).then_some((items, segments))
+}
+
+/// The group each item belongs to before segments are cut. An item that
+/// declares nothing, or whose group is too small for a module, joins the item
+/// before it: true modules are runs of consecutive items. Items before the
+/// first large group join that group. `None` without a large group.
+fn source_order_labels(items: &[TopLevelItem], roots: &[Cluster]) -> Option<Vec<usize>> {
+    let mut labels: Vec<Option<usize>> = vec![None; items.len()];
+    for (group, root) in roots.iter().enumerate() {
+        let declaring = || {
+            root.item_indices
+                .iter()
+                .copied()
+                .filter(|&item| !items[item].declared_names.is_empty())
+        };
+        if declaring().count() >= MIN_CLUSTER_DECLARATIONS {
+            for item in declaring() {
+                labels[item] = Some(group);
+            }
+        }
+    }
+    let mut current = labels.iter().flatten().next().copied()?;
+    Some(
+        labels
+            .into_iter()
+            .map(|label| {
+                current = label.unwrap_or(current);
+                current
+            })
+            .collect(),
+    )
+}
+
+/// Cut the items at every label change, then join segments until each one
+/// refers only to itself and earlier ones, and no segment writes a binding of
+/// another. The entry comes last; it can be empty.
+fn executable_segments(
+    body: &[ModuleItem],
+    items: &[TopLevelItem],
+    graph: &ReferenceGraph,
+    labels: &[usize],
+) -> Vec<Cluster> {
+    let Some(last_item) = items.len().checked_sub(1) else {
+        return Vec::new();
+    };
+    // For each item, the last item that has to share its segment. Two items
+    // that belong together take everything between them along.
+    let mut reach: Vec<usize> = (0..items.len()).collect();
+    let mut join = |a: usize, b: usize| {
+        let (first, last) = (a.min(b), a.max(b));
+        reach[first] = reach[first].max(last);
+    };
+
+    let entry_start = body.iter().position(runs_only_in_entry);
+    for (item, pair) in labels.windows(2).enumerate() {
+        if pair[0] == pair[1] && entry_start != Some(item + 1) {
+            join(item, item + 1);
+        }
+    }
+    let mut first_declaration: HashMap<&Atom, usize> = HashMap::default();
+    for (index, item) in items.iter().enumerate() {
+        for name in &item.declared_names {
+            join(*first_declaration.entry(name).or_insert(index), index);
+        }
+    }
+    for index in (0..items.len()).filter(|&index| !is_entry_module_request_or_export(&body[index]))
+    {
+        for &target in &graph.writes[index] {
+            join(index, target);
+        }
+        // A reference from a function body counts too. It may only run later,
+        // but the import it needs would load the later segment first.
+        for &target in graph.references[index].iter().filter(|&&t| t > index) {
+            join(index, target);
+        }
+    }
+    if let Some(index) = entry_start {
+        join(index, last_item);
+    }
+
+    let mut segments: Vec<Cluster> = Vec::new();
+    let mut end = None;
+    for (index, &last) in reach.iter().enumerate() {
+        if end.is_none_or(|end| index > end) {
+            segments.push(Cluster {
+                item_indices: Vec::new(),
+                is_entry: false,
+            });
+        }
+        end = end.max(Some(last));
+        segments
+            .last_mut()
+            .expect("the first item opens a segment")
+            .item_indices
+            .push(index);
+    }
+
+    // The entry stands for the input, so it holds the input's own module
+    // requests and export lists, which run nothing, and the items that cannot
+    // run anywhere else.
+    let mut entry_items = Vec::new();
+    if entry_start.is_some() {
+        entry_items.extend(
+            segments
+                .pop()
+                .into_iter()
+                .flat_map(|tail| tail.item_indices),
+        );
+    }
+    for segment in &mut segments {
+        segment.item_indices.retain(|&index| {
+            let moves = is_entry_module_request_or_export(&body[index]);
+            if moves {
+                entry_items.push(index);
+            }
+            !moves
+        });
+    }
+    segments.retain(|segment| !segment.item_indices.is_empty());
+    entry_items.sort_unstable();
+    segments.push(Cluster {
+        item_indices: entry_items,
+        is_entry: true,
+    });
+    debug_assert!(
+        segments_refer_backwards(&segments, graph),
+        "an Executable segment refers to a later one"
+    );
+    debug_assert!(
+        segments_keep_source_order(&segments, body),
+        "Executable segments reorder statements that run"
+    );
+    segments
+}
+
+/// Whether the statements that run stand in source order across the segments.
+fn segments_keep_source_order(segments: &[Cluster], body: &[ModuleItem]) -> bool {
+    segments
+        .iter()
+        .flat_map(|segment| &segment.item_indices)
+        .filter(|&&item| !is_entry_module_request_or_export(&body[item]))
+        .is_sorted()
+}
+
+fn segments_refer_backwards(segments: &[Cluster], graph: &ReferenceGraph) -> bool {
+    let mut segment_by_item = vec![0; graph.references.len()];
+    for (index, segment) in segments.iter().enumerate() {
+        for &item in &segment.item_indices {
+            segment_by_item[item] = index;
+        }
+    }
+    (0..segment_by_item.len()).all(|item| {
+        graph.references[item]
+            .iter()
+            .all(|&target| segment_by_item[target] <= segment_by_item[item])
+            && graph.writes[item]
+                .iter()
+                .all(|&target| segment_by_item[target] == segment_by_item[item])
+    })
+}
+
+/// An `import`, `export … from`, or `export { … }`: evaluating it runs no
+/// code of this module.
+fn is_entry_module_request_or_export(item: &ModuleItem) -> bool {
+    matches!(
+        item,
+        ModuleItem::ModuleDecl(
+            ModuleDecl::Import(_) | ModuleDecl::ExportNamed(_) | ModuleDecl::ExportAll(_)
+        )
+    )
+}
+
+/// The imports that evaluate, in order, every module the items request. An
+/// `export … from` evaluates its module too, but later steps write imports
+/// above it, so it gets a bare import here and keeps its own statement.
+///
+/// An import keeps the bindings that `keeps` accepts.
+fn module_request_imports<'a>(
+    items: impl Iterator<Item = &'a ModuleItem>,
+    keeps: impl Fn(&Atom) -> bool,
+) -> Vec<ModuleItem> {
+    let mut imports = Vec::new();
+    for item in items {
+        let ModuleItem::ModuleDecl(decl) = item else {
+            continue;
+        };
+        let (src, with) = match decl {
+            ModuleDecl::Import(import) => {
+                let mut import = import.clone();
+                // `import defer` and `import source` need their binding.
+                if import.phase == ImportPhase::Evaluation {
+                    import
+                        .specifiers
+                        .retain(|specifier| import_specifier_local(specifier).is_none_or(&keeps));
+                }
+                imports.push(ModuleItem::ModuleDecl(ModuleDecl::Import(import)));
+                continue;
+            }
+            ModuleDecl::ExportAll(export) => (export.src.clone(), export.with.clone()),
+            ModuleDecl::ExportNamed(NamedExport {
+                src: Some(src),
+                with,
+                ..
+            }) => (src.clone(), with.clone()),
+            _ => continue,
+        };
+        imports.push(ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
+            span: DUMMY_SP,
+            specifiers: Vec::new(),
+            src,
+            type_only: false,
+            with,
+            phase: Default::default(),
+        })));
+    }
+    imports
+}
+
+/// Whether the item and everything after it have to run in the entry.
+///
+/// - A top-level `await`: an asynchronous module does not hold back a sibling
+///   that does not import it, so a later segment would run during the wait.
+/// - A `return` of a lifted function body ends the rest of that body.
+/// - `export default` of an unnamed value has no binding to re-export.
+fn runs_only_in_entry(item: &ModuleItem) -> bool {
+    match item {
+        ModuleItem::Stmt(statement) => {
+            super::stmts_have_function_level_return(std::slice::from_ref(statement))
+                || super::module_items_have_top_level_await(std::slice::from_ref(item))
+        }
+        ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(_)) => {
+            super::module_items_have_top_level_await(std::slice::from_ref(item))
+        }
+        ModuleItem::ModuleDecl(_) => !is_entry_module_request_or_export(item),
+    }
 }
 
 /// Detect and unwrap an IIFE wrapper: `(()=>{ ... })()`, `(function(){ ... })()`,
@@ -660,18 +938,8 @@ fn debug_clusters(source: &str) -> Vec<(Vec<String>, bool)> {
         let module = super::parse_es_module(source, "bundle.js", cm)
             .ok()
             .unwrap();
-        let items = collect_top_level_items(&module.body);
-        let graph = build_reference_graph(&items);
-        let mut uf = UnionFind::new(items.len());
-        apply_merge_signals(&items, &graph, &mut uf);
-        let roots = extract_root_clusters(&items, &mut uf);
-        let inspection_clusters = extract_inspection_clusters(&items, &roots);
-        let clusters = if has_pathological_entry_scc(&inspection_clusters, &graph) {
-            extract_executable_clusters(&items, &graph, roots)
-        } else {
-            inspection_clusters
-        };
-        let clusters = merge_cyclic_clusters(clusters, &graph);
+        let body = prepare_executable_body(Cow::Borrowed(&module.body)).unwrap();
+        let (items, clusters) = plan_executable_segments(&body).unwrap();
         clusters
             .iter()
             .map(|c| {
@@ -1391,26 +1659,16 @@ impl UnionFind {
     }
 }
 
-/// ESM imports are immutable bindings. If one planned cluster writes a binding
-/// declared by another, emitting that edge as an import would produce invalid
-/// JavaScript. Keep each writer with the item that owns the mutable binding.
-fn merge_cross_item_writes(graph: &ReferenceGraph, uf: &mut UnionFind) {
-    for (writer, targets) in graph.writes.iter().enumerate() {
-        for &target in targets {
-            uf.union(writer, target);
-        }
-    }
-}
-
 /// Direct-asset Inspect policy: the contiguity invariant. Scope-hoisting
 /// bundlers emit each original module as one contiguous run of top-level
 /// items, so a writer/owner merge is same-module evidence only when the two
 /// clusters are neighbors in item order. A merge is accepted when the
 /// clusters' item-index hulls overlap or touch; runtime hubs that mutate
 /// state across distant modules fail the test and are skipped instead of
-/// gluing unrelated modules together. Executable rendering keeps the
-/// unconditional merge: splitting a writer from its owner would turn the
-/// write into an assignment to an imported binding. Edges are processed in
+/// gluing unrelated modules together. Executable rendering starts from the
+/// same merge and joins the remaining writers in [`executable_segments`]:
+/// splitting a writer from its owner would turn the write into an assignment
+/// to an imported binding. Edges are processed in
 /// sorted order so the result cannot depend on hash iteration order.
 fn merge_adjacent_cross_item_writes(graph: &ReferenceGraph, uf: &mut UnionFind) {
     let item_count = graph.writes.len();
@@ -1810,23 +2068,9 @@ fn extract_root_clusters(items: &[TopLevelItem], uf: &mut UnionFind) -> Vec<Clus
         .into_values()
         .map(|mut item_indices| {
             item_indices.sort_unstable();
-            let decl_count = item_indices
-                .iter()
-                .filter(|&&item_index| !items[item_index].declared_names.is_empty())
-                .count();
-            let has_module_decl = item_indices
-                .iter()
-                .any(|&item_index| items[item_index].is_module_decl);
-            let has_declarationless_item = item_indices
-                .iter()
-                .any(|&item_index| items[item_index].declared_names.is_empty());
             Cluster {
                 item_indices,
-                // Declarationless effects and native module declarations must
-                // remain reachable through the executable entry. Singleton
-                // declarations are optional entry material and are repartitioned
-                // below instead of being marked here.
-                is_entry: has_module_decl || (decl_count < 2 && has_declarationless_item),
+                is_entry: false,
             }
         })
         .collect();
@@ -1835,10 +2079,8 @@ fn extract_root_clusters(items: &[TopLevelItem], uf: &mut UnionFind) -> Vec<Clus
 }
 
 fn extract_inspection_clusters(items: &[TopLevelItem], roots: &[Cluster]) -> Vec<Cluster> {
-    let min_cluster_decls = 2;
-
     // Classify: clusters with enough declarations are "module clusters".
-    // Small clusters (< min_cluster_decls declarations) and clusters with
+    // Small clusters (< MIN_CLUSTER_DECLARATIONS declarations) and clusters with
     // ModuleDecl items get folded into the entry.
     let mut entry_indices: Vec<usize> = Vec::new();
     let mut module_clusters: Vec<Cluster> = Vec::new();
@@ -1854,7 +2096,7 @@ fn extract_inspection_clusters(items: &[TopLevelItem], roots: &[Cluster]) -> Vec
             .iter()
             .any(|&i| items[i].is_module_decl);
 
-        if has_module_decl || decl_count < min_cluster_decls {
+        if has_module_decl || decl_count < MIN_CLUSTER_DECLARATIONS {
             entry_indices.extend(cluster.item_indices.iter().copied());
         } else {
             module_clusters.push(Cluster {
@@ -1880,280 +2122,6 @@ fn extract_inspection_clusters(items: &[TopLevelItem], roots: &[Cluster]) -> Vec
     }
 
     module_clusters
-}
-
-/// Build executable clusters without contracting every singleton declaration
-/// into one global entry.
-///
-/// Root SCCs are merged first. The resulting condensation graph is a DAG, so
-/// assigning singleton SCCs to the nearest established module in one stable
-/// topological order creates contiguous DAG regions and cannot introduce a
-/// cycle between those module regions. Module declarations and declarationless
-/// effects remain in the entry; the normal SCC merge below still handles any
-/// cycle involving that mandatory entry material.
-fn extract_executable_clusters(
-    items: &[TopLevelItem],
-    graph: &ReferenceGraph,
-    roots: Vec<Cluster>,
-) -> Vec<Cluster> {
-    let root_graph = build_cluster_graph(&roots, graph);
-    let mut atoms: Vec<Cluster> = strongly_connected_components(&root_graph)
-        .into_iter()
-        .map(|component| {
-            let mut item_indices = Vec::new();
-            let mut is_entry = false;
-            for root_index in component {
-                item_indices.extend(roots[root_index].item_indices.iter().copied());
-                is_entry |= roots[root_index].is_entry;
-            }
-            item_indices.sort_unstable();
-            Cluster {
-                item_indices,
-                is_entry,
-            }
-        })
-        .collect();
-    atoms.sort_by_key(|atom| atom.item_indices[0]);
-
-    let atom_graph = build_cluster_graph(&atoms, graph);
-    let Some(topo_order) = stable_topological_order(&atoms, &atom_graph) else {
-        // SCC contraction should always produce a DAG. Preserve correctness if
-        // that invariant is ever violated by falling back to one source-ordered
-        // executable component.
-        let mut item_indices = (0..items.len()).collect::<Vec<_>>();
-        item_indices.sort_unstable();
-        return vec![Cluster {
-            item_indices,
-            is_entry: true,
-        }];
-    };
-
-    let mut anchors: Vec<(usize, Cluster)> = Vec::new();
-    let mut singleton_atoms: Vec<(usize, Vec<usize>)> = Vec::new();
-    let mut entry_indices = Vec::new();
-    for (topo_position, atom_index) in topo_order.into_iter().enumerate() {
-        let atom = &atoms[atom_index];
-        let decl_count = atom
-            .item_indices
-            .iter()
-            .filter(|&&item_index| !items[item_index].declared_names.is_empty())
-            .count();
-        if atom.is_entry {
-            entry_indices.extend(atom.item_indices.iter().copied());
-        } else if decl_count == 1 {
-            singleton_atoms.push((topo_position, atom.item_indices.clone()));
-        } else {
-            anchors.push((
-                topo_position,
-                Cluster {
-                    item_indices: atom.item_indices.clone(),
-                    is_entry: false,
-                },
-            ));
-        }
-    }
-
-    if anchors.is_empty() {
-        entry_indices.extend(
-            singleton_atoms
-                .into_iter()
-                .flat_map(|(_, item_indices)| item_indices),
-        );
-        entry_indices.sort_unstable();
-        return vec![Cluster {
-            item_indices: entry_indices,
-            is_entry: true,
-        }];
-    }
-
-    // Preserve an executable entry when the old small-root policy would have
-    // supplied one but the source has no declarationless or module-declaration
-    // root. The latest singleton is the closest available approximation of
-    // trailing startup/export state in a flat scope-hoisted file.
-    if entry_indices.is_empty() && !singleton_atoms.is_empty() {
-        let entry_atom_index = singleton_atoms
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, (_, item_indices))| item_indices.last().copied().unwrap_or(0))
-            .map(|(index, _)| index)
-            .expect("non-empty singleton atoms checked above");
-        let (_, item_indices) = singleton_atoms.swap_remove(entry_atom_index);
-        entry_indices.extend(item_indices);
-    }
-
-    for (topo_position, item_indices) in singleton_atoms {
-        let anchor_index = (0..anchors.len())
-            .min_by_key(|&anchor_index| {
-                (
-                    topo_position.abs_diff(anchors[anchor_index].0),
-                    anchor_index,
-                )
-            })
-            .expect("non-empty anchors checked above");
-        anchors[anchor_index].1.item_indices.extend(item_indices);
-    }
-
-    let mut clusters = anchors
-        .into_iter()
-        .map(|(_, mut cluster)| {
-            cluster.item_indices.sort_unstable();
-            cluster
-        })
-        .collect::<Vec<_>>();
-    if !entry_indices.is_empty() {
-        entry_indices.sort_unstable();
-        clusters.push(Cluster {
-            item_indices: entry_indices,
-            is_entry: true,
-        });
-    }
-    clusters.sort_by_key(|cluster| cluster.item_indices[0]);
-    clusters
-}
-
-fn stable_topological_order(clusters: &[Cluster], graph: &[HashSet<usize>]) -> Option<Vec<usize>> {
-    let mut indegree = vec![0usize; graph.len()];
-    for targets in graph {
-        for &target in targets {
-            indegree[target] += 1;
-        }
-    }
-
-    let mut ready = BinaryHeap::new();
-    for (cluster_index, &degree) in indegree.iter().enumerate() {
-        if degree == 0 {
-            ready.push(Reverse((
-                clusters[cluster_index].item_indices[0],
-                cluster_index,
-            )));
-        }
-    }
-
-    let mut order = Vec::with_capacity(graph.len());
-    while let Some(Reverse((_, cluster_index))) = ready.pop() {
-        order.push(cluster_index);
-        for &target in &graph[cluster_index] {
-            indegree[target] -= 1;
-            if indegree[target] == 0 {
-                ready.push(Reverse((clusters[target].item_indices[0], target)));
-            }
-        }
-    }
-
-    (order.len() == graph.len()).then_some(order)
-}
-
-/// Executable outputs must preserve top-level effect order: a declarationless
-/// item (a bare effect statement such as `state++;` or a top-level call) runs
-/// whenever the module holding it is first imported, so emitting it inside a
-/// lazily imported chunk reorders it against the entry statements around it.
-/// Move each such item into the entry, which emits items in original source
-/// order. A bare writer drags its whole write-group along — every item that
-/// writes a binding must stay with the declaration (imported bindings are
-/// immutable), while pure readers may stay behind and import the moved
-/// binding as a live view. Inspect mode keeps fine-grained clusters and
-/// explicitly does not promise initialization order.
-fn fold_startup_effects_into_entry(
-    body: &[ModuleItem],
-    items: &[TopLevelItem],
-    graph: &ReferenceGraph,
-    clusters: Vec<Cluster>,
-) -> Vec<Cluster> {
-    let clusters = move_bare_statements_into_entry(items, graph, clusters);
-    fold_unreachable_effectful_clusters(body, graph, clusters)
-}
-
-fn move_bare_statements_into_entry(
-    items: &[TopLevelItem],
-    graph: &ReferenceGraph,
-    clusters: Vec<Cluster>,
-) -> Vec<Cluster> {
-    let mut write_groups = UnionFind::new(items.len());
-    // The write edges in `graph` reach only the last item declaring a name,
-    // so a bare writer must first be joined with every item declaring that
-    // hoisted binding — otherwise the fold drags one declaration into the
-    // entry while another stays behind in an exporting cluster, and the
-    // entry ends up importing and redeclaring the same binding.
-    union_duplicate_var_declarations(items, &mut write_groups);
-    merge_cross_item_writes(graph, &mut write_groups);
-    let mut entry_write_roots = HashSet::default();
-    for (item_index, item) in items.iter().enumerate() {
-        if item.declared_names.is_empty() && !item.is_module_decl {
-            entry_write_roots.insert(write_groups.find(item_index));
-        }
-    }
-    if entry_write_roots.is_empty() {
-        return clusters;
-    }
-
-    let mut entry_indices = Vec::new();
-    let mut kept = Vec::new();
-    for cluster in clusters {
-        if cluster.is_entry {
-            entry_indices.extend(cluster.item_indices);
-            continue;
-        }
-        let (moved, stay): (Vec<_>, Vec<_>) = cluster
-            .item_indices
-            .into_iter()
-            .partition(|&item_index| entry_write_roots.contains(&write_groups.find(item_index)));
-        entry_indices.extend(moved);
-        if !stay.is_empty() {
-            kept.push(Cluster {
-                item_indices: stay,
-                is_entry: false,
-            });
-        }
-    }
-    if entry_indices.is_empty() {
-        return kept;
-    }
-    entry_indices.sort_unstable();
-    kept.push(Cluster {
-        item_indices: entry_indices,
-        is_entry: true,
-    });
-    kept.sort_by_key(|cluster| cluster.item_indices[0]);
-    kept
-}
-
-/// A cluster the entry never transitively imports never executes, so a
-/// side-effectful initializer parked there (singleton repartitioning attaches
-/// singletons by topological distance, without requiring a reference) is
-/// silently dropped from the program. Fold every unreachable cluster that
-/// carries startup effects into the entry — its items return to their source
-/// positions there. Pure unreachable clusters stay split: never running them
-/// is unobservable, and they remain readable output.
-fn fold_unreachable_effectful_clusters(
-    body: &[ModuleItem],
-    graph: &ReferenceGraph,
-    mut clusters: Vec<Cluster>,
-) -> Vec<Cluster> {
-    if !clusters.iter().any(|cluster| cluster.is_entry) {
-        return clusters;
-    }
-    let cluster_graph = build_cluster_graph(&clusters, graph);
-    let fold = unreachable_effectful_clusters(body, &clusters, &cluster_graph);
-    if !fold.iter().any(|&folds| folds) {
-        return clusters;
-    }
-
-    let mut entry_indices = Vec::new();
-    let mut kept = Vec::new();
-    for (index, cluster) in clusters.drain(..).enumerate() {
-        if cluster.is_entry || fold[index] {
-            entry_indices.extend(cluster.item_indices);
-        } else {
-            kept.push(cluster);
-        }
-    }
-    entry_indices.sort_unstable();
-    kept.push(Cluster {
-        item_indices: entry_indices,
-        is_entry: true,
-    });
-    kept.sort_by_key(|cluster| cluster.item_indices[0]);
-    kept
 }
 
 /// Which clusters run startup effects but are not reachable from the entry
@@ -2206,145 +2174,6 @@ fn item_executes_startup_effects(item: &ModuleItem) -> bool {
             _ => true,
         },
     }
-}
-
-/// Detect when the synthetic entry turns a substantial part of a large plan into
-/// one component. Small SCCs keep the established clustering behavior.
-fn has_pathological_entry_scc(clusters: &[Cluster], graph: &ReferenceGraph) -> bool {
-    if clusters.len() < PATHOLOGICAL_ENTRY_SCC_MIN_CLUSTERS {
-        return false;
-    }
-
-    let cluster_graph = build_cluster_graph(clusters, graph);
-    strongly_connected_components(&cluster_graph)
-        .into_iter()
-        .any(|component| {
-            component.len() >= PATHOLOGICAL_ENTRY_SCC_MIN_CLUSTERS
-                && component
-                    .len()
-                    .saturating_mul(PATHOLOGICAL_ENTRY_SCC_MIN_FRACTION_DENOMINATOR)
-                    >= clusters.len()
-                && component
-                    .iter()
-                    .any(|&cluster_index| clusters[cluster_index].is_entry)
-        })
-}
-
-/// Merge import cycles created by cluster extraction before imports are emitted.
-///
-/// Small item clusters are folded into one synthetic entry. That contraction can
-/// create a cycle even when the original item graph is acyclic. Merging after
-/// emission is too late because emitted module order does not retain source order;
-/// combining the clusters here lets us sort their original item indices instead.
-fn merge_cyclic_clusters(clusters: Vec<Cluster>, graph: &ReferenceGraph) -> Vec<Cluster> {
-    if clusters.len() < 2 {
-        return clusters;
-    }
-
-    let cluster_graph = build_cluster_graph(&clusters, graph);
-    let components = strongly_connected_components(&cluster_graph);
-    if components.iter().all(|component| component.len() == 1) {
-        return clusters;
-    }
-
-    let mut merged = Vec::with_capacity(components.len());
-    for component in components {
-        let mut item_indices = Vec::new();
-        let mut is_entry = false;
-        for cluster_index in component {
-            item_indices.extend(clusters[cluster_index].item_indices.iter().copied());
-            is_entry |= clusters[cluster_index].is_entry;
-        }
-        item_indices.sort_unstable();
-        merged.push(Cluster {
-            item_indices,
-            is_entry,
-        });
-    }
-    merged.sort_by_key(|cluster| cluster.item_indices[0]);
-    merged
-}
-
-fn build_cluster_graph(clusters: &[Cluster], graph: &ReferenceGraph) -> Vec<HashSet<usize>> {
-    let mut item_to_cluster = vec![usize::MAX; graph.references.len()];
-    for (cluster_index, cluster) in clusters.iter().enumerate() {
-        for &item_index in &cluster.item_indices {
-            item_to_cluster[item_index] = cluster_index;
-        }
-    }
-
-    let mut cluster_graph = vec![HashSet::default(); clusters.len()];
-    for (cluster_index, cluster) in clusters.iter().enumerate() {
-        for &item_index in &cluster.item_indices {
-            for &target_item in &graph.references[item_index] {
-                let target_cluster = item_to_cluster[target_item];
-                if target_cluster != usize::MAX && target_cluster != cluster_index {
-                    cluster_graph[cluster_index].insert(target_cluster);
-                }
-            }
-        }
-    }
-    cluster_graph
-}
-
-/// Iterative Kosaraju traversal, avoiding recursion for large scope-hoisted files.
-fn strongly_connected_components(graph: &[HashSet<usize>]) -> Vec<Vec<usize>> {
-    let adjacency: Vec<Vec<usize>> = graph
-        .iter()
-        .map(|neighbors| neighbors.iter().copied().collect())
-        .collect();
-    let mut visited = vec![false; graph.len()];
-    let mut finish_order = Vec::with_capacity(graph.len());
-
-    for start in 0..graph.len() {
-        if visited[start] {
-            continue;
-        }
-        visited[start] = true;
-        let mut stack = vec![(start, 0usize)];
-        while let Some((node, next_neighbor)) = stack.last_mut() {
-            if *next_neighbor < adjacency[*node].len() {
-                let neighbor = adjacency[*node][*next_neighbor];
-                *next_neighbor += 1;
-                if !visited[neighbor] {
-                    visited[neighbor] = true;
-                    stack.push((neighbor, 0));
-                }
-            } else {
-                finish_order.push(*node);
-                stack.pop();
-            }
-        }
-    }
-
-    let mut reverse = vec![Vec::new(); graph.len()];
-    for (source, targets) in adjacency.iter().enumerate() {
-        for &target in targets {
-            reverse[target].push(source);
-        }
-    }
-
-    visited.fill(false);
-    let mut components = Vec::new();
-    for &start in finish_order.iter().rev() {
-        if visited[start] {
-            continue;
-        }
-        visited[start] = true;
-        let mut component = Vec::new();
-        let mut stack = vec![start];
-        while let Some(node) = stack.pop() {
-            component.push(node);
-            for &neighbor in &reverse[node] {
-                if !visited[neighbor] {
-                    visited[neighbor] = true;
-                    stack.push(neighbor);
-                }
-            }
-        }
-        components.push(component);
-    }
-    components
 }
 
 // ---------------------------------------------------------------------------
@@ -2445,15 +2274,32 @@ fn item_spans(body: &[ModuleItem]) -> Vec<Span> {
         .collect()
 }
 
+/// How the modules of a partition are linked.
+enum EmitMode<'a> {
+    /// The clusters are source-order segments followed by the entry, which
+    /// imports every one of them in that order.
+    SourceOrder,
+    /// Clusters import what they refer to, and the entry also imports the
+    /// effectful clusters no import reaches.
+    Inspect { context_by_item: &'a [usize] },
+    /// Each cluster is an original file with a known output name. The entry
+    /// loads every other module in body order.
+    SourceFiles { filenames: Vec<String> },
+}
+
 fn emit_clusters(
     body: &[ModuleItem],
     items: &[TopLevelItem],
     clusters: Vec<Cluster>,
-    inspection_context_by_item: Option<&[usize]>,
+    mode: EmitMode<'_>,
     cm: Lrc<SourceMap>,
     positions: SourcePositions,
-    final_filenames: Option<Vec<String>>,
 ) -> Option<Vec<UnpackedModule>> {
+    let (source_order, inspection_context_by_item, final_filenames) = match mode {
+        EmitMode::SourceOrder => (true, None, None),
+        EmitMode::Inspect { context_by_item } => (false, Some(context_by_item), None),
+        EmitMode::SourceFiles { filenames } => (false, None, Some(filenames)),
+    };
     let dynamic_require_helpers = collect_dynamic_require_helpers(body);
     let esbuild_to_esm_helpers = collect_esbuild_to_esm_helpers(body);
     let import_decls = collect_import_decls(body);
@@ -2546,7 +2392,7 @@ fn emit_clusters(
             item_referenced_and_written_names(&emitted_item).0
         })
         .collect();
-    let cluster_link_referenced: Vec<HashSet<Atom>> = clusters
+    let mut cluster_link_referenced: Vec<HashSet<Atom>> = clusters
         .iter()
         .map(|cluster| {
             cluster
@@ -2556,6 +2402,26 @@ fn emit_clusters(
                 .collect()
         })
         .collect();
+
+    // `export const x = …` of the input that sits in another segment exports
+    // `x` from there. The entry stands for the input, so it exports `x` too.
+    let mut reexported: Vec<Atom> = Vec::new();
+    if source_order {
+        for (cluster, referenced) in clusters.iter().zip(&mut cluster_link_referenced) {
+            if cluster.is_entry {
+                referenced.extend(reexported.iter().cloned());
+                break;
+            }
+            for &item in &cluster.item_indices {
+                if matches!(
+                    body[item],
+                    ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(_))
+                ) {
+                    reexported.extend(items[item].declared_names.iter().cloned());
+                }
+            }
+        }
+    }
 
     let mut symbol_links = build_cluster_symbol_links(&cluster_declared, &cluster_link_referenced);
     let link_export_names: Vec<LinkExportNames> = clusters
@@ -2634,8 +2500,33 @@ fn emit_clusters(
             ));
         }
 
+        // The input evaluated every module it requests before its own body, so
+        // the entry requests them before the segments that hold that body.
+        // Then it loads every segment in source order. A binding that only
+        // segments use is imported there.
+        let lists_segments = source_order && cluster.is_entry;
+        if lists_segments {
+            module_items.extend(module_request_imports(
+                cluster.item_indices.iter().map(|&i| &body[i]),
+                |local| {
+                    cluster_referenced[ci].contains(local)
+                        || !cluster_referenced.iter().any(|names| names.contains(local))
+                },
+            ));
+            let linked = std::mem::take(&mut symbol_links.imports_by_consumer[ci]);
+            let mut linked = linked.into_iter().peekable();
+            symbol_links.imports_by_consumer[ci] = (0..ci)
+                .map(|producer| {
+                    linked
+                        .next_if(|(index, _)| *index == producer)
+                        .unwrap_or_else(|| (producer, Vec::new()))
+                })
+                .collect();
+        }
+
         // Synthesize imports from the indexed cross-cluster symbol links.
         for (producer_index, needed) in &symbol_links.imports_by_consumer[ci] {
+            debug_assert!(!source_order || *producer_index < ci);
             let aliases = &link_export_names[*producer_index].aliases;
             let names: Vec<(Atom, Atom)> = needed
                 .iter()
@@ -2673,6 +2564,9 @@ fn emit_clusters(
         let mut leftover_exports: Vec<Atom> = Vec::new();
         let mut default_interop_bindings = HashSet::default();
         for &i in &cluster.item_indices {
+            if lists_segments && matches!(body[i], ModuleItem::ModuleDecl(ModuleDecl::Import(_))) {
+                continue;
+            }
             let mut item = body[i].clone();
             rewrite_emitted_runtime_helpers(
                 &mut item,
@@ -2717,6 +2611,10 @@ fn emit_clusters(
                 .collect::<Vec<_>>();
             aliased.sort();
             module_items.push(make_named_export_stmt_with_aliases(&aliased));
+        }
+
+        if lists_segments && !reexported.is_empty() {
+            module_items.push(make_named_export_stmt(&reexported));
         }
 
         if !default_interop_bindings.is_empty() {
@@ -3169,10 +3067,9 @@ pub(crate) fn split_module_by_source(
         &body,
         &items,
         clusters,
-        None,
+        EmitMode::SourceFiles { filenames },
         cm,
         positions,
-        Some(filenames),
     )?;
     (modules.len() >= 2)
         .then(|| UnpackResult::without_cycle_warnings(modules, BundleFormat::ScopeHoisted))

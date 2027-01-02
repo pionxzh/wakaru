@@ -462,8 +462,11 @@ console.log(publicA() + publicB());
     );
 
     let entry = range_text(source, provenance_for(&output.provenance, "entry.js")).join("\n");
-    assert!(entry.contains("console.log(publicA() + publicB())"));
     assert!(!entry.contains("function helper"), "{entry}");
+    assert!(
+        family("function helperB1").contains("console.log(publicA() + publicB())"),
+        "{nested:#?}"
+    );
 
     assert_eq!(
         output.provenance,
@@ -509,8 +512,11 @@ fn nested_scope_split_separates_the_declarators_of_one_statement() {
         child.contains("helperA1 =") && !child.contains("helperB1 ="),
         "{child}"
     );
+    let other = text("module-100/chunk_helperB1.js");
     assert!(
-        parent.contains("helperB1 =") && !parent.contains("helperA1 ="),
-        "{parent}"
+        other.contains("helperB1 =") && !other.contains("helperA1 ="),
+        "{other}"
     );
+    // The parent only loads the children and exports from them.
+    assert!(!parent.contains("helper"), "{parent}");
 }

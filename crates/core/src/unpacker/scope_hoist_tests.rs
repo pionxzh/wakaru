@@ -207,42 +207,29 @@ fn too_few_declarations_returns_none() {
 
 #[test]
 fn iife_with_function_level_return_restores_callable_entry_boundary() {
-    let input = r#"
-        (function() {
-            if (window.disabled) return;
-
-            function a1() { return 1; }
-            function a2() { return a1() + 1; }
-            function a3() { return a2() * 2; }
-            function a4() { return a3() + 3; }
-            function a5() { return a4() - 1; }
-
-            function b1() { return 10; }
-            function b2() { return b1() + 10; }
-            function b3() { return b2() * 20; }
-            function b4() { return b3() + 30; }
-            function b5() { return b4() - 10; }
-
-            const result = a5() + b5();
-            console.log(result);
-        })();
-    "#;
-
-    let modules = split(input).expect("the IIFE should remain safely splittable");
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .map(|(_, code, _)| code)
-        .expect("the split should retain an entry module");
-    assert!(
-        entry.contains("return;") && (entry.contains("(()=>{") || entry.contains("(() =>")),
-        "the entry should restore a function boundary around the lifted return:\n{entry}"
+    let source = format!(
+        "(function() {{\n{}if (window.disabled) return;\n{}console.log(a() + b());\n}})();",
+        segment_group("a"),
+        segment_group("b")
     );
-    let pairs = modules
-        .into_iter()
-        .map(|(filename, code, _)| (filename, code))
-        .collect::<Vec<_>>();
-    assert_eq!(crate::validate_output_modules(&pairs), vec![]);
+    let modules = split_valid(&source);
+    let (entry, chunks) = modules.split_last().unwrap();
+    assert_eq!(chunks.len(), 1);
+    assert!(chunks[0].1.contains("function a1()"));
+    assert!(
+        entry.1.contains("return;") && entry.1.contains("(()=>{"),
+        "the entry should restore a function boundary around the lifted return:\n{}",
+        entry.1
+    );
+    assert!(entry.1.contains("function b1()"), "{}", entry.1);
+
+    // The return ends everything after it, so nothing after it can leave.
+    let source = format!(
+        "(function() {{\nif (window.disabled) return;\n{}{}console.log(a() + b());\n}})();",
+        segment_group("a"),
+        segment_group("b")
+    );
+    assert_does_not_split(&source, "a leading return guards the whole body");
 }
 
 #[test]
@@ -374,7 +361,7 @@ fn iife_unwrap_declines_named_function_self_bindings() {
 }
 
 #[test]
-fn named_iife_self_binding_keeps_wrapper_in_split_entry() {
+fn named_iife_self_binding_keeps_wrapper_in_split_output() {
     let input = r#"
         (function shared() {
             globalThis.readInner = () => shared;
@@ -399,16 +386,11 @@ fn named_iife_self_binding_keeps_wrapper_in_split_entry() {
     "#;
 
     let modules = split(input).expect("the guarded named-IIFE fixture should still split");
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .map(|(_, code, _)| code)
-        .expect("the split should retain an entry module");
+    assert_valid_modules(&modules);
+    let holder = module_containing(&modules, "readInner");
     assert!(
-        entry.contains("function shared()")
-            && entry.contains("readInner")
-            && entry.contains("var shared = 42"),
-        "the named IIFE self-binding needs the retained function boundary:\n{entry}"
+        holder.contains("(function shared()") && holder.contains("var shared = 42"),
+        "the named IIFE self-binding needs the retained function boundary:\n{holder}"
     );
 }
 
@@ -437,7 +419,7 @@ fn iife_unwrap_ignores_bindings_that_keep_a_nested_scope() {
 }
 
 #[test]
-fn iife_collision_keeps_wrapper_in_split_entry() {
+fn iife_collision_keeps_wrapper_in_split_output() {
     let input = r#"
         (function () {
             try {
@@ -465,19 +447,13 @@ fn iife_collision_keeps_wrapper_in_split_entry() {
     "#;
 
     let modules = split(input).expect("the guarded IIFE fixture should still split");
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .map(|(_, code, _)| code)
-        .expect("the split should retain an entry module");
+    let holder = module_containing(&modules, "var shared = globalThis");
     assert!(
-        entry.contains("value as shared")
-            && entry.contains("var shared = globalThis")
-            && (entry.contains("(function()")
-                || entry.contains("(()=>{")
-                || entry.contains("(() =>")),
-        "the import and captured var need the retained function boundary:\n{entry}"
+        holder.contains("(function()"),
+        "the import and captured var need the retained function boundary:\n{holder}"
     );
+    let entry = module_code(&modules, "entry.js");
+    assert!(entry.contains("value as shared"), "{entry}");
 }
 
 #[test]
@@ -677,8 +653,10 @@ fn duplicate_top_level_var_writers_share_one_output_module() {
 
         console.log(firstRun(), secondRun(), publicA());
     "#;
+    assert_does_not_split(input, "one joined span covers every group");
 
-    let modules = split(input).expect("the independent helper group should still allow a split");
+    let source = format!("{input}{}console.log(c());", segment_group("c"));
+    let modules = split(&source).expect("a group after the span should split off");
     assert!(
         modules
             .iter()
@@ -717,8 +695,10 @@ fn nested_and_direct_module_var_declarations_share_one_output_module() {
 
         console.log(firstUse(), secondUse(), publicA());
     "#;
+    assert_does_not_split(input, "one joined span covers every group");
 
-    let modules = split(input).expect("the independent helper group should still allow a split");
+    let source = format!("{input}{}console.log(c());", segment_group("c"));
+    let modules = split(&source).expect("a group after the span should split off");
     let nested_declaration = modules
         .iter()
         .find(|(_, code, _)| code.contains("if (gate)"))
@@ -743,12 +723,11 @@ fn nested_and_direct_module_var_declarations_share_one_output_module() {
 }
 
 #[test]
-fn duplicate_var_declarations_follow_a_bare_entry_writer() {
-    // A bare top-level writer statement is folded into the entry together
-    // with everything in its write group. The write edge reaches only the
-    // last declaring item, so both distant `var shared;` declarations must
-    // travel with it — otherwise the entry imports the binding from the
-    // cluster keeping the first declaration while also redeclaring it.
+fn duplicate_var_declarations_follow_a_bare_writer() {
+    // The write edge of a bare writer reaches only the last item declaring
+    // the name, so the two distant `var shared;` declarations have to join
+    // on their own. Otherwise one module imports the binding from the module
+    // with the first declaration while also redeclaring it.
     let input = r#"
         var shared;
         function libA1() { return 1; }
@@ -764,23 +743,18 @@ fn duplicate_var_declarations_follow_a_bare_entry_writer() {
         var shared;
         console.log(shared, stateA, stateB);
     "#;
+    assert_does_not_split(input, "one joined span covers every group");
 
-    let modules = split(input).expect("the two helper groups should still allow a split");
+    let source = format!("{input}{}console.log(c());", segment_group("c"));
+    let modules = split(&source).expect("a group after the span should split off");
     for (filename, code, _) in &modules {
         assert!(
             !code.contains("import { shared") && !code.contains("shared }"),
-            "a hoisted binding written by the entry must never be imported ({filename}):\n{code}"
+            "a hoisted binding must stay with its writer ({filename}):\n{code}"
         );
     }
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("an entry module should exist");
-    assert!(
-        entry.1.contains("var shared") && entry.1.contains("shared = entryUse()"),
-        "the entry must own both the declarations and the bare writer:\n{}",
-        entry.1
-    );
+    let owner = module_containing(&modules, "shared = entryUse()");
+    assert_eq!(owner.matches("var shared").count(), 2, "{owner}");
 }
 
 fn assert_valid_modules(modules: &[(String, String, bool)]) {
@@ -825,7 +799,12 @@ fn concatenated_scripts_with_repeated_helpers(first_body: &str, second_body: &st
         function secondRead(value) {{ return describe(value); }}
         function secondRun() {{ return secondRead(2); }}
 
-        console.log(firstRun(), secondRun(), publicA());
+        function helperB1() {{ return 1; }}
+        function helperB2() {{ return helperB1() + 1; }}
+        function helperB3() {{ return helperB2() * 2; }}
+        function helperB4() {{ return helperB3() + 3; }}
+
+        console.log(firstRun(), secondRun(), publicA(), helperB4());
         "#
     )
 }
@@ -1004,24 +983,25 @@ fn inspection_bounds_cross_item_write_components() {
         "every fine module from one write component should share one context range set"
     );
 
-    // Executable mode cannot import a binding and then assign to it, so its
-    // correctness merge remains unconditional for the same large component.
-    let executable =
-        split_scope_hoisted(&above_limit).expect("the executable fixture should split");
+    // Executable mode cannot import a binding and then assign to it, so the
+    // writer shares one module with every owner and all that lies between.
+    assert_does_not_split(&above_limit, "the writer's span covers the whole source");
+    let source = format!("{above_limit}{}console.log(c());", segment_group("c"));
+    let executable = split_scope_hoisted(&source).expect("a group after the span should split off");
     let executable_writer = executable
         .modules
         .iter()
         .find(|module| module.code.contains("function mutateAll"))
         .expect("executable output should contain the writer");
-    assert!(
-        executable_writer.code.contains("var state0")
-            && executable_writer.code.contains(&format!(
-                "var state{}",
-                INSPECT_MAX_CROSS_WRITE_COMPONENT_CLUSTERS - 1
-            )),
-        "executable output must keep every mutable owner with the writer:\n{}",
-        executable_writer.code
-    );
+    for owner in 0..INSPECT_MAX_CROSS_WRITE_COMPONENT_CLUSTERS {
+        assert!(
+            executable_writer
+                .code
+                .contains(&format!("var state{owner} ")),
+            "executable output must keep every mutable owner with the writer:\n{}",
+            executable_writer.code
+        );
+    }
     assert!(
         executable
             .modules
@@ -1350,28 +1330,31 @@ fn vite_fixture_import_export() {
         );
     }
 
-    // Entry should import from the chunks it references.
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("should have entry");
-    assert!(
-        entry.1.contains("import"),
-        "entry should have import statements"
+    // The entry loads every chunk in order and holds only the export.
+    let (entry, chunks) = modules.split_last().expect("modules exist");
+    assert!(entry.2);
+    assert_eq!(
+        relative_imports(&entry.1),
+        chunks
+            .iter()
+            .map(|(filename, _, _)| format!("./{filename}"))
+            .collect::<Vec<_>>()
     );
     assert!(
         entry
             .1
-            .contains("import { getPosts, getUser } from \"./chunk_BASE_URL.js\";"),
-        "entry imports from API chunk should be sorted, got:\n{}",
+            .trim_end()
+            .ends_with("import { main } from \"./chunk_BASE_URL.js\";\nexport { main };"),
+        "{}",
         entry.1
     );
+
+    let app = module_code(&modules, "chunk_BASE_URL.js");
     assert!(
-        entry
-            .1
-            .contains("import { LogLevel, Logger } from \"./chunk_LogLevel.js\";"),
-        "entry imports from Logger chunk should be sorted, got:\n{}",
-        entry.1
+        app.contains(
+            "import { LogLevel, Logger, add, capitalize, formatDate, multiply, truncate } from"
+        ),
+        "the names of one import should be sorted, got:\n{app}"
     );
 }
 
@@ -1440,21 +1423,17 @@ fn destructuring_var_export_covers_every_bound_name() {
             console.log(a4());
         "#;
 
-    let modules = split(input).expect("should split");
-    let entry = &modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("should have entry")
-        .1;
+    let modules = split_valid(input);
+    let producer = module_code(&modules, "chunk_a1.js");
     assert!(
-        entry.contains(
+        producer.contains(
             "export var make = mark(\"make\"), { forEach: each, slice: cut } = Array.prototype;"
         ),
-        "the declaration should be exported inline:\n{entry}"
+        "the declarations should be exported inline:\n{producer}"
     );
     assert!(
-        !entry.contains("export {"),
-        "no name should be exported a second time:\n{entry}"
+        !producer.contains("export {"),
+        "no name should be exported a second time:\n{producer}"
     );
 }
 
@@ -1478,27 +1457,18 @@ fn partially_exported_destructuring_declarator_stays_local() {
             console.log(a4());
         "#;
 
-    let modules = split(input).expect("should split");
-    let entry = &modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("should have entry")
-        .1;
+    let modules = split_valid(input);
+    let producer = module_code(&modules, "chunk_a1.js");
     assert!(
-        entry.contains("var { forEach: each, slice: cut } = Array.prototype;")
-            && !entry.contains("export var {")
-            && entry.contains("export { each };"),
-        "only the consumed name should be exported:\n{entry}"
+        producer.contains("var { forEach: each, slice: cut } = Array.prototype;")
+            && !producer.contains("export var {")
+            && producer.contains("export { each };"),
+        "only the consumed name should be exported:\n{producer}"
     );
 }
 
 #[test]
 fn partial_var_export_preserves_declarator_order() {
-    // The b-group consumes `exported` from the entry without the entry
-    // referencing the b-group back: an entry-side consumer of b5 would form
-    // an entry↔chunk cycle, and the executable-order fold plus cycle merge
-    // would (correctly) collapse the chunk into the entry, leaving nothing
-    // for the partial var export to split.
     let input = r#"
             function a1() { return 1; }
             function a2() { return a1() + 1; }
@@ -1514,23 +1484,17 @@ fn partial_var_export_preserves_declarator_order() {
             console.log(a4());
         "#;
 
-    let modules = split(input).expect("should split");
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("should have entry");
-    let exported_pos = entry
-        .1
+    let modules = split_valid(input);
+    let producer = module_code(&modules, "chunk_a1.js");
+    let exported_pos = producer
         .find("export const exported = mark(\"exported\");")
         .expect("should export the referenced declarator inline");
-    let kept_pos = entry
-        .1
-        .find("const kept = mark(\"kept\");")
+    let kept_pos = producer
+        .find("\nconst kept = mark(\"kept\");")
         .expect("should keep the unreferenced declarator");
     assert!(
         exported_pos < kept_pos,
-        "partial var export should preserve declarator order, got:\n{}",
-        entry.1
+        "partial var export should preserve declarator order, got:\n{producer}"
     );
 }
 
@@ -1601,10 +1565,9 @@ fn emission_relation_planning_scales_with_symbols_not_cluster_product() {
 }
 
 #[test]
-fn cluster_cycle_merge_preserves_original_initialization_order() {
-    // Folding small roots into the synthetic entry can create a cluster-level
-    // cycle even though the original item graph is acyclic. If emitted as two
-    // ESM modules, `result = make()` runs while `A` is still in its TDZ.
+fn eager_initializer_runs_after_the_class_it_constructs() {
+    // `result = make()` constructs `A` while the modules load, so the module
+    // of `A` has to be complete by then.
     let input = r#"
             class A {}
             const x1 = 1; function f1() { return x1; }
@@ -1617,29 +1580,31 @@ fn cluster_cycle_merge_preserves_original_initialization_order() {
             export { result };
         "#;
 
-    let modules = split(input).expect("should split");
-    assert_eq!(modules.len(), 5, "entry cycle should be merged");
-
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("should have entry");
-    let class_pos = entry.1.find("class A").expect("entry should contain A");
-    let init_pos = entry
-        .1
-        .find("result = make()")
-        .expect("entry should contain eager initialization");
-    assert!(
-        class_pos < init_pos,
-        "merged entry must retain source initialization order:\n{}",
-        entry.1
-    );
-    assert!(
+    let modules = split_valid(input);
+    let index = |needle: &str| {
         modules
             .iter()
-            .all(|(_, code, _)| !code.contains("from \"./entry.js\"")),
-        "split output must not retain the synthesized entry cycle"
+            .position(|(_, code, _)| code.contains(needle))
+            .unwrap_or_else(|| panic!("no module holds {needle}"))
+    };
+    let (class, initializer) = (index("class A"), index("result = make()"));
+    assert!(class < initializer, "{modules:#?}");
+    assert!(
+        modules[initializer].1.contains("import { A"),
+        "{modules:#?}"
     );
+    for (own, (_, code, _)) in modules.iter().enumerate() {
+        for specifier in relative_imports(code) {
+            let target = modules
+                .iter()
+                .position(|(filename, _, _)| specifier == format!("./{filename}"))
+                .expect("a relative import names a module");
+            assert!(
+                target < own,
+                "an import has to point backwards: {modules:#?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1901,57 +1866,40 @@ fn iife_trailing_statements_preserved() {
 }
 
 #[test]
-fn top_level_writer_statement_folds_its_cluster_into_entry() {
-    // A bare top-level write must keep its source position relative to the
-    // entry statements around it. Emitting `state++` inside a lazily imported
-    // chunk runs it at import time — before entry statements that preceded it
-    // in the source — silently changing observable values.
-    let input = r#"
-        var state = 0;
-        function readState() { return state; }
-        function formatState() { return `state:${readState()}`; }
-        function stateIsEven() { return readState() % 2 === 0; }
-        function stateLabel() { return stateIsEven() ? formatState() : "odd"; }
-
-        function helperA1() { return 1; }
-        function helperA2() { return helperA1() + 1; }
-        function helperA3() { return helperA2() * 2; }
-        function helperA4() { return helperA3() + 3; }
-        function publicA() { return helperA4(); }
-
-        function helperB1() { return 5; }
-        function helperB2() { return helperB1() + 5; }
-        function helperB3() { return helperB2() * 6; }
-        function helperB4() { return helperB3() + 7; }
-        function publicB() { return helperB4(); }
-
-        console.log("before-increment", readState());
-        state++;
-        console.log("after-increment", readState(), publicA(), publicB());
-    "#;
-
-    let modules = split(input).expect("the independent helper groups should still split");
-    let entry = modules
-        .iter()
-        .find(|(_, _, is_entry)| *is_entry)
-        .expect("should have an entry module");
-    let decl_pos = entry
-        .1
-        .find("var state")
-        .expect("the mutable binding must fold into the entry alongside its writer");
-    let before_pos = entry
-        .1
-        .find("before-increment")
-        .expect("entry should keep the preceding log statement");
-    let write_pos = entry
-        .1
-        .find("state++")
-        .expect("the top-level write must execute from the entry");
-    assert!(
-        decl_pos < before_pos && before_pos < write_pos,
-        "entry must retain source execution order:\n{}",
-        entry.1
+fn top_level_writer_statement_keeps_its_position() {
+    // The bare write runs between two reads of the binding, and after an
+    // effectful declaration of another group.
+    let source = format!(
+        "{}let state = 0;\nfunction readState() {{ return state; }}\n\
+         console.log(\"before\", readState());\nstate++;\n\
+         {}const seen = log(readState());\n{}console.log(a(), b(), c(), seen);",
+        segment_group("a"),
+        segment_group("b"),
+        segment_group("c")
     );
+    let modules = split_valid(&source);
+    let owner = module_containing(&modules, "state++");
+    let at = |needle: &str| {
+        owner
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {owner}"))
+    };
+    assert!(at("let state = 0") < at("before") && at("before") < at("state++"));
+    let index = |needle: &str| {
+        modules
+            .iter()
+            .position(|(_, code, _)| code.contains(needle))
+            .unwrap()
+    };
+    assert!(index("state++") < index("const seen = log(readState())"));
+
+    // A write to a binding at the start reaches over everything between.
+    let source = format!(
+        "let state = 0;\n{}{}state++;\nconsole.log(state, a(), b());",
+        segment_group("a"),
+        segment_group("b")
+    );
+    assert_does_not_split(&source, "the write joins the whole source");
 }
 
 #[test]
@@ -2206,6 +2154,22 @@ fn exported_name_collision_fixture(helper_export: &str) -> String {
     .join("\n")
 }
 
+/// The Inspect split of a direct asset. Its entry keeps code, so chunks import
+/// from it.
+fn split_inspect(source: &str) -> Vec<(String, String, bool)> {
+    split_scope_hoisted_with_mode(
+        source,
+        ScopeHoistRenderMode::Inspect,
+        ScopeHoistSource::DirectAsset,
+        crate::unpacker::SourcePositions::Discard,
+    )
+    .expect("the source should split")
+    .modules
+    .into_iter()
+    .map(|module| (module.filename, module.code, module.is_entry))
+    .collect()
+}
+
 fn module_code<'a>(modules: &'a [(String, String, bool)], filename: &str) -> &'a str {
     &modules
         .iter()
@@ -2218,8 +2182,8 @@ fn module_code<'a>(modules: &'a [(String, String, bool)], filename: &str) -> &'a
 fn synthesized_export_avoids_an_export_name_the_module_already_uses() {
     // `b` is exported as `qM`, so the chunk that needs the local `b` must
     // import it under a different export name.
-    let modules =
-        split(&exported_name_collision_fixture("export { qM as b };")).expect("should split");
+    let source = exported_name_collision_fixture("export { qM as b };");
+    let modules = split_inspect(&source);
     let entry = module_code(&modules, "entry.js");
     assert!(
         entry.contains("export { qM as b };") && entry.contains("export { b as b$2 };"),
@@ -2234,11 +2198,19 @@ fn synthesized_export_avoids_an_export_name_the_module_already_uses() {
         consumer.contains("import { b$2 as b } from \"./entry.js\";"),
         "consumer should import the helper through the alias:\n{consumer}"
     );
+
+    // The Executable entry exports nothing that a chunk imports, so the chunk
+    // that declares the helper exports it under its own name.
+    let modules = split_valid(&source);
+    let entry = module_code(&modules, "entry.js");
+    assert!(entry.contains("export { qM as b };"), "{entry}");
+    let consumer = module_code(&modules, "chunk_c1.js");
+    assert!(consumer.contains("import { b } from"), "{consumer}");
 }
 
 #[test]
 fn synthesized_export_reuses_an_existing_export_of_the_same_binding() {
-    let modules = split(&exported_name_collision_fixture("export { b };")).expect("should split");
+    let modules = split_inspect(&exported_name_collision_fixture("export { b };"));
     let entry = module_code(&modules, "entry.js");
     assert_eq!(
         entry.matches("export").count(),
@@ -2456,4 +2428,189 @@ fn captured_local_write_does_not_join_the_owner_of_the_same_name() {
         &input,
         "a write to a captured local should not merge the groups",
     );
+}
+
+/// Five functions that form one group, the last one exposing `name`.
+fn segment_group(name: &str) -> String {
+    format!(
+        "function {name}1() {{ return 1; }}\n\
+         function {name}2() {{ return {name}1(); }}\n\
+         function {name}3() {{ return {name}2(); }}\n\
+         function {name}4() {{ return {name}3(); }}\n\
+         function {name}() {{ return {name}4(); }}\n"
+    )
+}
+
+/// The code of the one module that contains `needle`.
+fn module_containing<'a>(modules: &'a [(String, String, bool)], needle: &str) -> &'a str {
+    let found = modules
+        .iter()
+        .filter(|(_, code, _)| code.contains(needle))
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{needle} in {modules:#?}");
+    &found[0].1
+}
+
+/// The `./…` specifiers a module imports, in order.
+fn relative_imports(code: &str) -> Vec<&str> {
+    code.lines()
+        .filter(|line| line.starts_with("import "))
+        .filter_map(|line| line.split('"').nth(1))
+        .filter(|specifier| specifier.starts_with("./"))
+        .collect()
+}
+
+fn split_valid(source: &str) -> Vec<(String, String, bool)> {
+    let modules = split(source).expect("the source should split");
+    assert_valid_modules(&modules);
+    assert!(
+        modules.last().expect("modules exist").2,
+        "the entry comes last"
+    );
+    modules
+}
+
+#[test]
+fn executable_entry_loads_every_segment_in_source_order() {
+    let source = format!(
+        "{}globalThis.seen = 1;\n{}globalThis.seen += 1;\n{}console.log(a(), c());\nexport {{ b }};",
+        segment_group("a"),
+        segment_group("b"),
+        segment_group("c")
+    );
+    let modules = split_valid(&source);
+    let (entry, chunks) = modules.split_last().unwrap();
+    assert!(chunks[0].1.contains("globalThis.seen = 1"));
+    assert!(chunks[1].1.contains("globalThis.seen += 1"));
+    assert!(chunks[2].1.contains("console.log(a(), c())"));
+    // The entry holds none of the input's code, only links.
+    assert_eq!(
+        entry.1.trim(),
+        "import \"./chunk_a1.js\";\n\
+         import { b } from \"./chunk_b1.js\";\n\
+         import \"./chunk_c1.js\";\n\
+         export { b };"
+    );
+}
+
+#[test]
+fn executable_segments_join_across_a_forward_reference_in_a_function_body() {
+    let source = format!(
+        "function early() {{ return late; }}\nfunction early2() {{ return early(); }}\n{}\
+         {}const late = b();\n{}console.log(early2(), c());",
+        segment_group("a"),
+        segment_group("b"),
+        segment_group("c")
+    );
+    let modules = split_valid(&source);
+    assert_eq!(modules.len(), 3);
+    assert!(modules[0].1.contains("function early()"));
+    assert!(modules[0].1.contains("const late = b()"));
+    assert!(relative_imports(&modules[0].1).is_empty());
+}
+
+#[test]
+fn executable_entry_exports_declarations_of_earlier_segments() {
+    let source = format!(
+        "{}export const first = a();\n{}export default class Shape {{ size() {{ return b(); }} }}\n\
+         {}console.log(new Shape(), c());",
+        segment_group("a"),
+        segment_group("b"),
+        segment_group("c")
+    );
+    let modules = split_valid(&source);
+    let (entry, chunks) = modules.split_last().unwrap();
+    assert!(chunks
+        .iter()
+        .any(|(_, code, _)| code.contains("first = a()")));
+    assert!(chunks
+        .iter()
+        .any(|(_, code, _)| code.contains("class Shape")));
+    assert!(
+        entry.1.contains("export { Shape as default }"),
+        "{}",
+        entry.1
+    );
+    assert!(entry.1.contains("export { first }"), "{}", entry.1);
+    assert!(
+        chunks.iter().all(|(_, code, _)| !code.contains("default")),
+        "only the entry exports the input's default"
+    );
+}
+
+#[test]
+fn executable_entry_requests_external_modules_before_segments() {
+    let source = format!(
+        "import {{ one, two, unused }} from \"lib\";\n{}log(one);\n{}import \"setup\";\n\
+         export {{ x }} from \"other\";\nimport whole from \"whole\";\n\
+         console.log(a(), b(), whole);\nexport {{ two }};",
+        segment_group("a"),
+        segment_group("b")
+    );
+    let modules = split_valid(&source);
+    let (entry, chunks) = modules.split_last().unwrap();
+    // A binding that only a segment uses is imported there; the entry still
+    // evaluates its module at the input's place.
+    assert_eq!(
+        entry.1.trim(),
+        "import { two, unused } from \"lib\";\n\
+         import \"setup\";\n\
+         import \"other\";\n\
+         import \"whole\";\n\
+         import \"./chunk_a1.js\";\n\
+         import \"./chunk_b1.js\";\n\
+         export { x } from \"other\";\n\
+         export { two };"
+    );
+    assert!(chunks[0].1.contains("import { one } from \"lib\""));
+    assert!(chunks[1].1.contains("import whole from \"whole\""));
+}
+
+#[test]
+fn executable_entry_keeps_everything_after_a_top_level_await() {
+    let source = format!(
+        "{}{}await a();\n{}console.log(b(), c());",
+        segment_group("a"),
+        segment_group("b"),
+        segment_group("c")
+    );
+    let modules = split_valid(&source);
+    let (entry, chunks) = modules.split_last().unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert!(chunks.iter().all(|(_, code, _)| !code.contains("await")));
+    assert!(entry.1.contains("await a()") && entry.1.contains("function c1()"));
+    assert!(!entry.1.contains("function b1()"), "{}", entry.1);
+}
+
+#[test]
+fn executable_entry_keeps_an_unnamed_default_export() {
+    let source = format!(
+        "{}{}console.log(a());\nexport default a() + b();",
+        segment_group("a"),
+        segment_group("b")
+    );
+    let modules = split_valid(&source);
+    let (entry, chunks) = modules.split_last().unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert!(chunks[1].1.contains("console.log(a())"));
+    assert!(entry.1.contains("export default a() + b()"), "{}", entry.1);
+    assert!(!entry.1.contains("console.log"), "{}", entry.1);
+
+    // One group beside an entry that declares nothing is no split.
+    let source = format!(
+        "{}{}export default a();",
+        segment_group("a"),
+        segment_group("b").replace("return 1;", "return a();")
+    );
+    assert_does_not_split(&source, "the program is one group");
+}
+
+#[test]
+fn executable_split_declines_a_top_level_using_declaration() {
+    let source = format!(
+        "{}using handle = a();\n{}console.log(b(), handle);",
+        segment_group("a"),
+        segment_group("b")
+    );
+    assert_does_not_split(&source, "the resource outlives its segment");
 }

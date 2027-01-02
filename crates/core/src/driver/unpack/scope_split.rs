@@ -198,7 +198,10 @@ fn split_nested_scope_hoisted_module(
         scope_hoist::ScopeHoistSource::NestedModule,
         positions,
     );
-    if raw_split.as_ref().is_some_and(is_usable_heuristic_split) {
+    if raw_split
+        .as_ref()
+        .is_some_and(|split| is_usable_heuristic_split(split, render_mode))
+    {
         // The split cost is already paid; the format check runs only for a
         // usable candidate.
         return recovers_without_commonjs(&module.code, &module.filename, level)
@@ -216,7 +219,7 @@ fn split_nested_scope_hoisted_module(
         positions,
         level,
     )
-    .filter(is_usable_heuristic_split)
+    .filter(|split| is_usable_heuristic_split(split, render_mode))
 }
 
 /// Split `module` along the original files its input's source map names,
@@ -379,13 +382,26 @@ fn rebase_relative_imports(
         .collect()
 }
 
-/// A heuristic split is kept only when its entry links to another module
+/// Whether a heuristic split is worth keeping.
+///
+/// An Executable split is: its plan already has at least two groups of the
+/// module's code, and its entry holds none by design, so an entry that only
+/// loads the children says nothing about the split.
+///
+/// An Inspect entry collects what belongs to no cluster, so it is the evidence
+/// that the clusters are parts of one module. It has to link to another module
 /// beyond the children it imports solely for their effects. Without such a
 /// link, the split moves the module's whole body into children and leaves an
 /// entry that holds little else.
-fn is_usable_heuristic_split(split: &UnpackResult) -> bool {
-    is_usable_nested_split(split)
-        && split
+fn is_usable_heuristic_split(
+    split: &UnpackResult,
+    render_mode: scope_hoist::ScopeHoistRenderMode,
+) -> bool {
+    if !is_usable_nested_split(split) {
+        return false;
+    }
+    render_mode == scope_hoist::ScopeHoistRenderMode::Executable
+        || split
             .modules
             .iter()
             .find(|module| module.is_entry)
@@ -1302,12 +1318,22 @@ mod tests {
         let safe = split(scope_hoist::ScopeHoistRenderMode::Executable);
         let inspection = split(scope_hoist::ScopeHoistRenderMode::Inspect);
 
-        assert_eq!(safe.modules.len(), 5, "safe mode should merge the cycle");
+        // The segments and the entry that loads them, with imports that only
+        // point backwards.
+        assert_eq!(safe.modules.len(), 6);
+        assert!(safe
+            .modules
+            .iter()
+            .all(|module| !module.code.contains("../module-100.js")));
         assert_eq!(
             inspection.modules.len(),
             6,
             "inspection mode should retain the finer cyclic clusters"
         );
+        assert!(inspection
+            .modules
+            .iter()
+            .any(|module| module.code.contains("../module-100.js")));
     }
 
     #[test]

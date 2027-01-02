@@ -1406,8 +1406,18 @@ fn scope_hoist_processed_input_keeps_public_esm_path() {
             )
         });
     assert!(
-        facade.contains("export let liveValue") && facade.contains("liveValue += 1"),
-        "the facade must retain the reassigned live export:\n{facade}"
+        facade.contains("export { liveValue }") && facade.contains("readDefault as default"),
+        "the facade must export what the input exported:\n{facade}"
+    );
+    let owner = output
+        .modules
+        .iter()
+        .find(|(_, code)| code.contains("liveValue = 1"))
+        .map(|(_, code)| code)
+        .expect("one child declares the live export");
+    assert!(
+        owner.contains("liveValue += 1") || owner.contains("liveValue++"),
+        "the writer of a live export must stay with its declaration:\n{owner}"
     );
     assert!(
         facade.contains("export * from \"./left.js\"")
@@ -7409,4 +7419,128 @@ fn a_physical_input_keeps_its_spelling_of_a_shared_directory() {
         ["B/Qo.js", "B/plain.js", "B/qT.js", "R/W3.js", "entry.js"]
     );
     assert_eq!(validate_output_modules(&output.modules), vec![]);
+}
+
+/// The code of every module in the order an ES module loader evaluates them
+/// from `entry`. Panics on an import cycle.
+fn evaluated_code(modules: &[(String, String)], entry: &str) -> String {
+    fn visit(
+        modules: &[(String, String)],
+        name: &str,
+        active: &mut Vec<String>,
+        done: &mut Vec<String>,
+        out: &mut String,
+    ) {
+        if done.iter().any(|seen| seen == name) {
+            return;
+        }
+        assert!(
+            !active.iter().any(|seen| seen == name),
+            "import cycle: {active:?} -> {name}"
+        );
+        active.push(name.to_string());
+        let code = module_code(modules, name);
+        for line in code.lines().filter(|line| {
+            line.starts_with("import ") || (line.starts_with("export ") && line.contains(" from "))
+        }) {
+            if let Some((_, rest)) = line.split_once("\"./") {
+                let specifier = rest.split('"').next().unwrap_or_default();
+                visit(modules, specifier, active, done, out);
+            }
+        }
+        active.pop();
+        done.push(name.to_string());
+        out.push_str(code);
+    }
+    let mut out = String::new();
+    visit(modules, entry, &mut Vec::new(), &mut Vec::new(), &mut out);
+    out
+}
+
+#[test]
+fn scope_hoisted_modules_evaluate_in_source_order() {
+    let group = |name: &str| {
+        format!(
+            "function {name}1(v) {{ return [v, '{name}']; }}\n\
+             function {name}2(v) {{ return {name}1(v); }}\n\
+             function {name}3(v) {{ return {name}2(v); }}\n\
+             function {name}(v) {{ return {name}3(v); }}\n"
+        )
+    };
+    let cases = [
+        // A bare statement sets up what a later declaration reads.
+        (
+            format!(
+                "{}const registry = new Map();\nregistry.set('theme', alpha('dark'));\n\
+                 {}const theme = registry.get('theme');\n{}console.log(beta(theme), gamma(1));",
+                group("alpha"),
+                group("beta"),
+                group("gamma")
+            ),
+            ["new Map()", ".set(", "registry.get(", "console.log("],
+        ),
+        // A method is assigned before a call that runs while loading.
+        (
+            format!(
+                "{}var Panel = function () {{ this.size = alpha(2); }};\n\
+                 Panel.prototype.open = function () {{ return this.size; }};\n\
+                 {}var opened = new Panel().open();\n{}console.log(opened, beta(3), gamma(4));",
+                group("alpha"),
+                group("beta"),
+                group("gamma")
+            ),
+            [
+                "this.size = ",
+                ".prototype.open",
+                "new Panel()",
+                "console.log(",
+            ],
+        ),
+        // A bare call advances a seed between two reads of it.
+        (
+            format!(
+                "{}let seed = 7;\nfunction next() {{ seed = seed * 31 % 101; return seed; }}\n\
+                 const first = next();\n{}next();\nconst second = beta(next());\n\
+                 {}console.log(first, second, gamma(5));",
+                group("alpha"),
+                group("beta"),
+                group("gamma")
+            ),
+            ["seed = 7", "first = next()", "\nnext();", "second = "],
+        ),
+    ];
+    for (source, order) in cases {
+        for raw in [true, false] {
+            let inputs = vec![UnpackInput {
+                filename: "app.js".to_string(),
+                source: source.clone(),
+            }];
+            let options = DecompileOptions {
+                heuristic_split: true,
+                ..Default::default()
+            };
+            let output = if raw {
+                unpack_files_raw(inputs, &options)
+            } else {
+                unpack_files(inputs, options)
+            }
+            .expect("the source should unpack");
+            assert!(output.modules.len() > 2, "{:#?}", output.modules);
+            assert_valid_module_graph(&output.modules);
+            let entry = output
+                .modules
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .find(|name| matches!(*name, "entry.js" | "app.js"))
+                .expect("an entry exists");
+            assert!(unreachable_modules(&output.modules, entry).is_empty());
+            let evaluated = evaluated_code(&output.modules, entry);
+            let positions = order.map(|needle| {
+                evaluated
+                    .find(needle)
+                    .unwrap_or_else(|| panic!("{needle} in:\n{evaluated}"))
+            });
+            assert!(positions.is_sorted(), "{order:?} in:\n{evaluated}");
+        }
+    }
 }
