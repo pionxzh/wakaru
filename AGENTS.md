@@ -85,7 +85,9 @@ that resists unpacking keeps one giant AST alive through the whole rule
 pipeline and can use tens of gigabytes. Until you know an input splits
 cleanly, run anything around 20 MB of JavaScript or larger (or of unknown
 shape) under `scripts/guard-rss.sh <limit-gb> -- <command>`, with a ceiling
-that leaves the machine usable (for example, half of physical RAM).
+that leaves the machine usable (for example, half of physical RAM). The
+script runs on macOS, Linux, and Git Bash on Windows. It watches only the
+command's own process, so pass the `wakaru` binary, not `cargo run`.
 
 ## Testing
 
