@@ -6,12 +6,13 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use swc_core::atoms::Atom;
-use swc_core::common::{sync::Lrc, SourceMap, Span, Spanned, DUMMY_SP, GLOBALS};
+use swc_core::common::{sync::Lrc, Mark, SourceMap, Span, Spanned, DUMMY_SP, GLOBALS};
 use swc_core::ecma::ast::*;
 use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::rules::has_nested_strict_only_syntax;
 use crate::rules::rename_utils::collect_module_names;
+use crate::utils::paren::strip_parens;
 
 use super::emit_esm::{
     dedup_filename, emit_items, make_named_export_stmt, make_named_export_stmt_with_aliases,
@@ -720,8 +721,7 @@ fn collect_top_level_items(body: &[ModuleItem]) -> Vec<TopLevelItem> {
                     .filter(|name| seen_names.insert((*name).clone()))
                     .cloned(),
             );
-            let (referenced_names, written_names) =
-                item_referenced_and_written_names(item, &declared_names);
+            let (referenced_names, written_names) = item_referenced_and_written_names(item);
             let is_module_decl = matches!(item, ModuleItem::ModuleDecl(_));
             TopLevelItem {
                 declared_names,
@@ -767,318 +767,99 @@ fn module_scope_var_names(item: &ModuleItem) -> Vec<Atom> {
     names
 }
 
-fn item_referenced_and_written_names(
-    item: &ModuleItem,
-    own_names: &[Atom],
-) -> (HashSet<Atom>, HashSet<Atom>) {
-    let own: HashSet<&Atom> = own_names.iter().collect();
+/// The names `item` refers to and the names it writes that it does not bind
+/// itself: another top-level item's binding, or a global.
+///
+/// The names alone do not tell, because minified code reuses a top-level name
+/// for function locals. So a copy of the item is resolved as a module of its
+/// own, and only what that leaves unresolved counts. The copy drops the
+/// contexts the item came with: lifting a wrapper's body or rewriting a helper
+/// makes them stale.
+///
+/// Where the resolver misses a binding, the name is reported although it is
+/// local: a `switch` case that uses a declaration of a later case, a parameter
+/// default that closes over a later rest parameter, and, in a sloppy script, a
+/// function declared in a block and used after it. That joins items that could
+/// be apart; the reverse, a missing name, would break the output.
+fn item_referenced_and_written_names(item: &ModuleItem) -> (HashSet<Atom>, HashSet<Atom>) {
+    let mut module = Module {
+        span: DUMMY_SP,
+        body: vec![item.clone()],
+        shebang: None,
+    };
+    let unresolved_mark = super::resolve_prepared_module(&mut module);
     let mut collector = RefCollector {
         refs: HashSet::default(),
         writes: HashSet::default(),
-        own_names: &own,
-        block_bindings: HashSet::default(),
-        var_bindings: HashSet::default(),
+        unresolved_mark,
     };
-    item.visit_with(&mut collector);
+    module.visit_with(&mut collector);
     (collector.refs, collector.writes)
 }
 
-struct RefCollector<'a> {
+struct RefCollector {
     refs: HashSet<Atom>,
     writes: HashSet<Atom>,
-    own_names: &'a HashSet<&'a Atom>,
-    /// Block-scoped bindings (let/const, params, catch). Saved/restored on
-    /// block and function boundaries.
-    block_bindings: HashSet<Atom>,
-    /// Function-scoped `var` bindings. Saved/restored only on function
-    /// boundaries so they survive block-level restores.
-    var_bindings: HashSet<Atom>,
+    unresolved_mark: Mark,
 }
 
-impl RefCollector<'_> {
-    fn is_local(&self, sym: &Atom) -> bool {
-        self.block_bindings.contains(sym) || self.var_bindings.contains(sym)
-    }
-
+impl RefCollector {
     fn record_write(&mut self, ident: &Ident) {
-        if !self.own_names.contains(&ident.sym) && !self.is_local(&ident.sym) {
-            self.refs.insert(ident.sym.clone());
+        if ident.ctxt.outer() == self.unresolved_mark {
             self.writes.insert(ident.sym.clone());
         }
     }
 
-    fn visit_assignment_expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Ident(ident) => self.record_write(ident),
-            Expr::Paren(paren) => self.visit_assignment_expr(&paren.expr),
-            Expr::TsAs(ts_as) => self.visit_assignment_expr(&ts_as.expr),
-            Expr::TsSatisfies(ts_satisfies) => self.visit_assignment_expr(&ts_satisfies.expr),
-            Expr::TsNonNull(ts_non_null) => self.visit_assignment_expr(&ts_non_null.expr),
-            Expr::TsTypeAssertion(ts_assertion) => self.visit_assignment_expr(&ts_assertion.expr),
-            Expr::TsInstantiation(ts_instantiation) => {
-                self.visit_assignment_expr(&ts_instantiation.expr)
-            }
-            _ => expr.visit_with(self),
-        }
-    }
-
-    fn visit_assignment_pat(&mut self, pat: &Pat) {
-        match pat {
-            Pat::Ident(binding) => self.record_write(&binding.id),
-            Pat::Array(array) => {
-                for element in array.elems.iter().flatten() {
-                    self.visit_assignment_pat(element);
-                }
-            }
-            Pat::Object(object) => {
-                for prop in &object.props {
-                    match prop {
-                        ObjectPatProp::KeyValue(key_value) => {
-                            if let PropName::Computed(computed) = &key_value.key {
-                                computed.visit_with(self);
-                            }
-                            self.visit_assignment_pat(&key_value.value);
-                        }
-                        ObjectPatProp::Assign(assign) => {
-                            self.record_write(&assign.key);
-                            assign.value.visit_with(self);
-                        }
-                        ObjectPatProp::Rest(rest) => self.visit_assignment_pat(&rest.arg),
-                    }
-                }
-            }
-            Pat::Assign(assign) => {
-                self.visit_assignment_pat(&assign.left);
-                assign.right.visit_with(self);
-            }
-            Pat::Rest(rest) => self.visit_assignment_pat(&rest.arg),
-            Pat::Expr(expr) => self.visit_assignment_expr(expr),
-            Pat::Invalid(_) => {}
-        }
-    }
-
-    fn visit_assignment_target(&mut self, target: &AssignTarget) {
-        match target {
-            AssignTarget::Simple(SimpleAssignTarget::Ident(binding)) => {
-                self.record_write(&binding.id)
-            }
-            AssignTarget::Simple(SimpleAssignTarget::Paren(paren)) => {
-                self.visit_assignment_expr(&paren.expr)
-            }
-            AssignTarget::Simple(simple) => simple.visit_children_with(self),
-            AssignTarget::Pat(AssignTargetPat::Array(array)) => {
-                self.visit_assignment_pat(&Pat::Array(array.clone()))
-            }
-            AssignTarget::Pat(AssignTargetPat::Object(object)) => {
-                self.visit_assignment_pat(&Pat::Object(object.clone()))
-            }
-            AssignTarget::Pat(AssignTargetPat::Invalid(_)) => {}
+    fn record_written_expr(&mut self, expr: &Expr) {
+        if let Expr::Ident(ident) = strip_parens(expr) {
+            self.record_write(ident);
         }
     }
 }
 
-impl Visit for RefCollector<'_> {
+impl Visit for RefCollector {
     fn visit_ident(&mut self, ident: &Ident) {
-        if !self.own_names.contains(&ident.sym) && !self.is_local(&ident.sym) {
+        if ident.ctxt.outer() == self.unresolved_mark {
             self.refs.insert(ident.sym.clone());
         }
     }
 
-    fn visit_assign_expr(&mut self, assign: &AssignExpr) {
-        self.visit_assignment_target(&assign.left);
-        assign.right.visit_with(self);
+    // A declaration binds its identifiers, so an unresolved one is the target
+    // of an assignment or of a `for` head.
+    fn visit_binding_ident(&mut self, binding: &BindingIdent) {
+        self.record_write(&binding.id);
+        binding.visit_children_with(self);
+    }
+
+    fn visit_pat(&mut self, pat: &Pat) {
+        if let Pat::Expr(expr) = pat {
+            self.record_written_expr(expr);
+        }
+        pat.visit_children_with(self);
+    }
+
+    fn visit_simple_assign_target(&mut self, target: &SimpleAssignTarget) {
+        if let SimpleAssignTarget::Paren(paren) = target {
+            self.record_written_expr(&paren.expr);
+        }
+        target.visit_children_with(self);
     }
 
     fn visit_update_expr(&mut self, update: &UpdateExpr) {
-        self.visit_assignment_expr(&update.arg);
+        self.record_written_expr(&update.arg);
+        update.visit_children_with(self);
     }
 
-    fn visit_var_decl(&mut self, decl: &VarDecl) {
-        let target = match decl.kind {
-            VarDeclKind::Var => &mut self.var_bindings,
-            VarDeclKind::Let | VarDeclKind::Const => &mut self.block_bindings,
-        };
-        for d in &decl.decls {
-            collect_pat_bindings(&d.name, target);
-        }
-        for d in &decl.decls {
-            d.name.visit_with(self);
-            d.init.visit_with(self);
-        }
-    }
-
-    fn visit_fn_decl(&mut self, decl: &FnDecl) {
-        self.block_bindings.insert(decl.ident.sym.clone());
-        decl.function.visit_with(self);
-    }
-
-    fn visit_class_decl(&mut self, decl: &ClassDecl) {
-        self.block_bindings.insert(decl.ident.sym.clone());
-        decl.class.visit_with(self);
-    }
-
-    fn visit_fn_expr(&mut self, expr: &FnExpr) {
-        let outer = self.block_bindings.clone();
-        if let Some(ident) = &expr.ident {
-            self.block_bindings.insert(ident.sym.clone());
-        }
-        expr.function.visit_with(self);
-        self.block_bindings = outer;
-    }
-
-    fn visit_class_expr(&mut self, expr: &ClassExpr) {
-        let outer = self.block_bindings.clone();
-        if let Some(ident) = &expr.ident {
-            self.block_bindings.insert(ident.sym.clone());
-        }
-        expr.class.visit_with(self);
-        self.block_bindings = outer;
-    }
-
-    fn visit_function(&mut self, f: &Function) {
-        let outer_block = self.block_bindings.clone();
-        let outer_var = self.var_bindings.clone();
-        self.var_bindings.clear();
-        for param in &f.params {
-            collect_pat_bindings(&param.pat, &mut self.block_bindings);
-        }
-        for param in &f.params {
-            param.visit_with(self);
-        }
-        f.body.visit_with(self);
-        self.block_bindings = outer_block;
-        self.var_bindings = outer_var;
-    }
-
-    fn visit_arrow_expr(&mut self, arrow: &ArrowExpr) {
-        let outer_block = self.block_bindings.clone();
-        let outer_var = self.var_bindings.clone();
-        self.var_bindings.clear();
-        for param in &arrow.params {
-            collect_pat_bindings(param, &mut self.block_bindings);
-        }
-        for param in &arrow.params {
-            param.visit_with(self);
-        }
-        arrow.body.visit_with(self);
-        self.block_bindings = outer_block;
-        self.var_bindings = outer_var;
-    }
-
-    fn visit_catch_clause(&mut self, clause: &CatchClause) {
-        let outer = self.block_bindings.clone();
-        if let Some(param) = &clause.param {
-            collect_pat_bindings(param, &mut self.block_bindings);
-        }
-        clause.body.visit_with(self);
-        self.block_bindings = outer;
-    }
-
-    fn visit_block_stmt(&mut self, block: &BlockStmt) {
-        let outer = self.block_bindings.clone();
-        for stmt in &block.stmts {
-            stmt.visit_with(self);
-        }
-        self.block_bindings = outer;
-    }
-
-    fn visit_for_stmt(&mut self, stmt: &ForStmt) {
-        let outer = self.block_bindings.clone();
-        stmt.init.visit_with(self);
-        stmt.test.visit_with(self);
-        stmt.update.visit_with(self);
-        stmt.body.visit_with(self);
-        self.block_bindings = outer;
-    }
-
-    fn visit_for_in_stmt(&mut self, stmt: &ForInStmt) {
-        let outer = self.block_bindings.clone();
-        match &stmt.left {
-            ForHead::Pat(pat) => self.visit_assignment_pat(pat),
-            _ => stmt.left.visit_with(self),
-        }
-        stmt.right.visit_with(self);
-        stmt.body.visit_with(self);
-        self.block_bindings = outer;
-    }
-
-    fn visit_for_of_stmt(&mut self, stmt: &ForOfStmt) {
-        let outer = self.block_bindings.clone();
-        match &stmt.left {
-            ForHead::Pat(pat) => self.visit_assignment_pat(pat),
-            _ => stmt.left.visit_with(self),
-        }
-        stmt.right.visit_with(self);
-        stmt.body.visit_with(self);
-        self.block_bindings = outer;
-    }
-
-    fn visit_member_prop(&mut self, _prop: &MemberProp) {}
-
-    fn visit_member_expr(&mut self, expr: &MemberExpr) {
-        expr.obj.visit_with(self);
-        if let MemberProp::Computed(c) = &expr.prop {
-            c.visit_with(self);
-        }
-    }
-
-    fn visit_super_prop(&mut self, prop: &SuperProp) {
-        if let SuperProp::Computed(c) = prop {
-            c.visit_with(self);
-        }
-    }
-
-    fn visit_jsx_member_expr(&mut self, expr: &JSXMemberExpr) {
-        expr.obj.visit_with(self);
-    }
-
-    fn visit_prop(&mut self, prop: &Prop) {
-        match prop {
-            Prop::Shorthand(ident) => {
-                if !self.own_names.contains(&ident.sym) && !self.is_local(&ident.sym) {
-                    self.refs.insert(ident.sym.clone());
-                }
-            }
-            Prop::KeyValue(kv) => {
-                if let PropName::Computed(c) = &kv.key {
-                    c.visit_with(self);
-                }
-                kv.value.visit_with(self);
-            }
-            Prop::Method(m) => {
-                if let PropName::Computed(c) = &m.key {
-                    c.visit_with(self);
-                }
-                m.function.visit_with(self);
-            }
-            Prop::Getter(g) => {
-                if let PropName::Computed(c) = &g.key {
-                    c.visit_with(self);
-                }
-                g.function.visit_with(self);
-            }
-            Prop::Setter(s) => {
-                if let PropName::Computed(c) = &s.key {
-                    c.visit_with(self);
-                }
-                s.function.visit_with(self);
-            }
-            Prop::Assign(a) => {
-                a.value.visit_with(self);
+    // A lowercase JSX tag is an element name, which the resolver also leaves
+    // unresolved.
+    fn visit_jsx_element_name(&mut self, name: &JSXElementName) {
+        if let JSXElementName::Ident(ident) = name {
+            if ident.sym.starts_with(|c: char| c.is_ascii_lowercase()) {
+                return;
             }
         }
+        name.visit_children_with(self);
     }
-
-    fn visit_key_value_pat_prop(&mut self, prop: &KeyValuePatProp) {
-        if let PropName::Computed(c) = &prop.key {
-            c.visit_with(self);
-        }
-        prop.value.visit_with(self);
-    }
-
-    // Import specifiers declare locals; their imported names belong to the
-    // source module.
-    fn visit_import_decl(&mut self, _: &ImportDecl) {}
 
     // Only a local `orig` is a reference. An exported name, and every name in
     // `export { ... } from "..."`, is not a binding of this module.
@@ -2762,7 +2543,7 @@ fn emit_clusters(
                 &esbuild_to_esm_helpers,
                 &mut default_interop_bindings,
             );
-            item_referenced_and_written_names(&emitted_item, &item_info.declared_names).0
+            item_referenced_and_written_names(&emitted_item).0
         })
         .collect();
     let cluster_link_referenced: Vec<HashSet<Atom>> = clusters

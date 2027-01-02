@@ -2271,3 +2271,189 @@ fn export_and_import_names_are_not_local_references() {
         "entry should import only `qM` from the chunk:\n{entry}"
     );
 }
+
+/// Whether the second item of a file that starts with `var a = 1;` has a
+/// reference edge and a write edge to that declaration.
+fn edges_to_top_level_a(item: &str) -> (bool, bool) {
+    let trace = trace_scope_hoisted(&format!("var a = 1;\n{item}"))
+        .unwrap_or_else(|| panic!("should parse:\n{item}"));
+    let item = &trace.items[1];
+    (
+        item.referenced_items.contains(&0),
+        item.written_items.contains(&0),
+    )
+}
+
+#[test]
+fn local_binding_of_a_top_level_name_makes_no_edge() {
+    // Each row: an item that binds `a` itself, the same item without that
+    // binding, and whether the second one writes the top-level `a`.
+    for (local, free, writes) in [
+        (
+            "function f(a) { return () => a; }",
+            "function f(b) { return () => a; }",
+            false,
+        ),
+        (
+            "function f() { var a = 0; return v => (a += v); }",
+            "function f() { var b = 0; return v => (a += v); }",
+            true,
+        ),
+        (
+            "function f(x) { var a = 0; return x ? v => (a += v) : v => (a -= v); }",
+            "function f(x) { var b = 0; return x ? v => (a += v) : v => (a -= v); }",
+            true,
+        ),
+        (
+            "function f(g) { var a = 0, b = 1; return g(b, v => (a += v)); }",
+            "function f(g) { var b = 1; return g(b, v => (a += v)); }",
+            true,
+        ),
+        (
+            "function f() { var a = 0; function g() { return 1; } return a; }",
+            "function f() { var b = 0; function g() { return 1; } return a; }",
+            false,
+        ),
+        (
+            "function f() { function g() { a = 2; } var a; return g; }",
+            "function f() { function g() { a = 2; } var b; return g; }",
+            true,
+        ),
+        (
+            "function f() { const g = () => { a = 2; }; let a; return g; }",
+            "function f() { const g = () => { a = 2; }; let b; return g; }",
+            true,
+        ),
+        (
+            "class C { constructor(a) { this.b = a; } }",
+            "class C { constructor(b) { this.b = a; } }",
+            false,
+        ),
+        (
+            "function f() { for (var a = 0; a < 3; a++); return a; }",
+            "function f() { for (var b = 0; a < 3; a++); return b; }",
+            true,
+        ),
+        (
+            "function f() { return function a() { return a; }; }",
+            "function f() { return function b() { return a; }; }",
+            false,
+        ),
+        (
+            "function f() { try {} catch (a) { return a; } }",
+            "function f() { try {} catch (b) { return a; } }",
+            false,
+        ),
+        (
+            "function f({ a }) { return a; }",
+            "function f({ a: b }) { return a; }",
+            false,
+        ),
+        (
+            "function f({ a = 1 } = {}) { return a; }",
+            "function f({ b = a } = {}) { return b; }",
+            false,
+        ),
+        (
+            "function f(o) { let { a, ...r } = o; return () => { a = r; }; }",
+            "function f(o) { let { b, ...r } = o; return () => { a = r; }; }",
+            true,
+        ),
+        (
+            "function f() { return a(); function a() {} }",
+            "function f() { return a(); function b() {} }",
+            false,
+        ),
+        (
+            "function f() { if (1) { var a = 2; } return a; }",
+            "function f() { if (1) { var b = 2; } return a; }",
+            false,
+        ),
+        (
+            "function f() { return { m(a) { return a; }, set s(a) { this.x = a; } }; }",
+            "function f() { return { m(b) { return a; }, set s(b) { this.x = a; } }; }",
+            false,
+        ),
+        // Further binding forms.
+        (
+            "function f(...a) { return () => a; }",
+            "function f(...b) { return () => a; }",
+            false,
+        ),
+        (
+            "function f() { return new a(); class a {} }",
+            "function f() { return new a(); class b {} }",
+            false,
+        ),
+        (
+            "function f() { a: for (;;) { break a; } }",
+            "function f() { b: for (;;) { a; break b; } }",
+            false,
+        ),
+    ] {
+        assert_eq!(edges_to_top_level_a(local), (false, false), "{local}");
+        assert_eq!(edges_to_top_level_a(free), (true, writes), "{free}");
+    }
+}
+
+#[test]
+fn jsx_element_name_makes_no_edge() {
+    assert_eq!(
+        edges_to_top_level_a("function f() { return <a />; }"),
+        (false, false)
+    );
+}
+
+#[test]
+fn reference_outside_the_scope_of_a_local_keeps_its_edge() {
+    for item in [
+        // A parameter default does not see the body's declarations.
+        "function f(x = a) { var a; return x; }",
+        "var f = (x = a) => { var a; return x; };",
+        "class C { constructor(x = a) { var a; } }",
+        // A binding ends with its block, function, or class.
+        "function f() { { let a; } return a; }",
+        "function f() { { function a() {} } return a; }",
+        "function f() { try {} catch (a) {} return a; }",
+        "function f() { do { let a; } while (a); }",
+        "class C { static { var a; } m() { return a; } }",
+        // A class field or a property key binds no variable.
+        "class C { a = 1; b = a; }",
+        "class C { [a]() {} }",
+        "class C { static { this.b = a; } }",
+        "var o = { a };",
+        "var o = { [a]: 1 };",
+        "function f() { return typeof a; }",
+        "function f(t) { return t`x${a}y`; }",
+        "function f() { a.b = 1; }",
+        "function f() { return <a.b />; }",
+        "export { a as b };",
+    ] {
+        assert_eq!(edges_to_top_level_a(item), (true, false), "{item}");
+    }
+    for item in [
+        "function f() { a++; }",
+        "function f() { (a)++; }",
+        "function f() { (a) = 2; }",
+        "function f() { a ||= 2; }",
+        "function f() { ({ a } = {}); }",
+        "function f() { ({ a = 1 } = {}); }",
+        "function f() { ({ b: a, ...this.c } = {}); }",
+        "function f() { [, ...a] = []; }",
+        "function f() { [(a)] = []; }",
+        "function f(o) { for (a in o); }",
+        "function f(o) { for ({ a } of o); }",
+        "a = 2;",
+    ] {
+        assert_eq!(edges_to_top_level_a(item), (true, true), "{item}");
+    }
+}
+
+#[test]
+fn captured_local_write_does_not_join_the_owner_of_the_same_name() {
+    let input = two_group_fixture("function b1() { var a5 = 0; return v => (a5 += v); }");
+    assert_splits(
+        &input,
+        "a write to a captured local should not merge the groups",
+    );
+}
