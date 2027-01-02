@@ -101,8 +101,9 @@ Limits of the signal:
    segment that defines each binding.
 4. **Merge on cycles.** A function in an earlier segment that references a
    binding in a later segment creates a cycle once both are modules. Merge
-   segments whose split would create an activation-time cycle, using the
-   scope-hoist emitter's existing SCC merge. A merge can reintroduce the
+   segments whose split would create an activation-time cycle, as the
+   scope-hoist splitter's Executable partition joins segments that refer
+   forwards. A merge can reintroduce the
    reorder inside the merged segment; the hoisting barrier is the guard
    there.
 5. **Level.** Run at every level that runs UnEsm on unpacked modules. The

@@ -91,8 +91,8 @@ normal rewrite pipeline. Outputs carry source text and may carry a private
 prepared AST; both enter the same driver boundary.
 
 Unmatched bundles can fall back to heuristic scope-hoisted splitting. Normal
-output merges cyclic synthetic clusters to protect initialization order;
-`--unpack=inspect` retains finer boundaries for static inspection and may not
+output consists of consecutive source-order segments, which keeps evaluation
+order and allows no import cycle; `--unpack=inspect` retains finer boundaries for static inspection and may not
 execute. `--unpack=strict` disables heuristic fallback. Unsupported shapes must
 preserve the appropriate original boundary rather than invent module edges.
 

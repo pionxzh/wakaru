@@ -246,7 +246,8 @@ resulting module graph may not preserve the bundle's initialization order and
 must not be treated as executable reconstruction; the CLI always prints a
 warning for this mode. `--raw` remains independent: without it Wakaru still
 runs the normal readability pipeline over each inspection module. Normal
-`--unpack` continues to merge cyclic components before emission.
+`--unpack` splits such a bundle into consecutive pieces that evaluate in
+source order and import each other without a cycle.
 
 With `--provenance`, fine modules split from the same oversized write component
 also receive identical optional `context_ranges`. These ranges identify a

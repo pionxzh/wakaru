@@ -43,10 +43,10 @@ From the gate comment written at birth, plus the raw-mode twin's comment:
 
 Cycle merging is legitimate exactly where the cycle is an artifact of
 wakaru's *own* clustering rather than of the original bundle: the scope-hoist
-splitter merges cyclic **synthesized** clusters before emission
-(`d48a27d0`, `unpacker/scope_hoist.rs`), preserving the original single-file
+splitter joins **synthesized** segments that refer forwards before emission
+(`unpacker/scope_hoist.rs`), preserving the original single-file
 initialization order. `--unpack=inspect` renders the finer cyclic clusters
-without merging for static inspection.
+without joining them, for static inspection.
 
 The driver keeps only the diagnostics pass. Detector outputs whose recovered
 edges are not source-level ESM edges (Closure ModuleManager fragments,

@@ -1427,25 +1427,25 @@ Pure ESM scope-hoisted output (from esbuild, Bun, Rollup, or Vite) without
 `__export` / `__commonJS` markers has no runtime markers to detect. When no
 bundle format matches, the driver falls back to heuristic scope-hoisted
 splitting (`scope_hoist.rs`, format `scope-hoisted`): it clusters top-level
-declarations by reference graph and emits one module per cluster. This
-fallback is on by default for `--unpack` (disabled by `--unpack=strict`) and
-requires a minimum declaration count plus at least two clusters; otherwise
-the file goes through single-file decompile. The same splitter also runs on
-detected modules to break up scope-hoisted chunks nested inside another
-bundle format (at aggressive level, and at any level under
-`--unpack=inspect`). That nested split writes the parent and
-its children as ES modules linked by `import`, so it leaves a module whole
-when the module, run through `UnEsm` and the late factory-IIFE recovery, still
-references a free `module` or `exports` other than as a `typeof` operand.
-The split is also dropped when a module it makes imports a relative path that
-no module of the bundle has, unless the unsplit module already imported that
-path: another input (a shared runtime chunk), or an id outside the input.
-When the bundle's modules move below their input's public path, a child
-carries such a specifier as the input wrote it and the move rebases it, as it
-does for the detector's own modules; otherwise the split rebases it to the
-child's directory. A module that imports `./entry.js`, or a path the split
-gives to one of its own modules, stays whole, because that import would read
-as a link to the split.
+declarations by reference graph and derives the output modules from the
+clusters. This fallback is on by default for `--unpack` (disabled by
+`--unpack=strict`) and requires a minimum declaration count plus at least two
+groups of code; otherwise the file goes through single-file decompile. The
+same splitter also runs on detected modules to break up scope-hoisted chunks
+nested inside another bundle format (at aggressive level, and at any level
+under `--unpack=inspect`). That nested split writes the parent and its
+children as ES modules linked by `import`, so it leaves a module whole when
+the module, run through `UnEsm` and the late factory-IIFE recovery, still
+references a free `module` or `exports` other than as a `typeof` operand. The
+split is also dropped when a module it makes imports a relative path that no
+module of the bundle has, unless the unsplit module already imported that
+path: another input (a shared runtime chunk), or an id outside the input. When
+the bundle's modules move below their input's public path, a child carries
+such a specifier as the input wrote it and the move rebases it, as it does for
+the detector's own modules; otherwise the split rebases it to the child's
+directory. A module that imports `./entry.js`, or a path the split gives to
+one of its own modules, stays whole, because that import would read as a link
+to the split.
 
 A classic script can declare one function name more than once. Concatenated
 scripts that each carry their own inline transpiler helpers have this shape
@@ -1461,18 +1461,64 @@ declaration in that scope binds the same name, the scope is not split: in a
 Script a `var` initializer replaces the function when it runs, and module
 scope rejects that pair too.
 
-Synthetic clusters that form an import cycle are merged before
-normal emission so the recovered ESM graph preserves the original single-file
-initialization order. Internally, the splitter first builds a scope-hoist plan
-containing the finest useful clusters and their reference graph, then selects
-an emission policy. When one synthetic entry would otherwise turn a substantial
-part of a large plan into a single cyclic component, executable rendering first
-merges the underlying root SCCs and assigns singleton roots to contiguous
-regions of a stable topological order; the final SCC merge still protects
-initialization order. Small plans retain the established clustering behavior.
-`--unpack=inspect` renders the original fine-grained plan recursively without
-merging cyclic components; its finer module graph is for static inspection and
-may not execute.
+Two partitions come from that graph: Inspect under `--unpack=inspect`, and
+Executable otherwise.
+
+The **Executable** modules, loaded from the entry, evaluate the input's
+statements in source order, and their imports form no cycle. They are
+segments, each a run of consecutive top-level items, and an entry. The
+bundler writes modules one after another, so a true module is such a run, and
+the reference clusters only tell where one ends. The steps are:
+
+1. Divide merged statements. Minifiers join neighbouring declarations into
+   one `var a = 1, b = 2` and neighbouring expression statements into one
+   comma sequence after concatenation, so one statement can hold code of
+   several modules. Each declarator of a top-level declaration and each
+   element of a top-level sequence becomes its own item. Exported
+   declarations, loop heads, and statements below other control flow stay
+   whole.
+2. Cut between items of different clusters. An item that declares nothing,
+   or whose cluster has fewer than the minimum number of declarations, stays
+   with the item before it.
+3. Place each function declaration in the segment of the earliest item that
+   needs it, directly or through other declared functions. The engine creates
+   declared functions before any statement runs, so their position has no
+   effect. Classes, functions held by a variable, functions another item
+   assigns to, and functions whose name another item also declares keep their
+   place.
+4. Join segments until each one refers only to itself and earlier ones. A
+   segment that refers to a binding of a later one takes in everything up to
+   that binding. A reference inside a function body counts too, because the
+   import it needs would load the later segment first. All declarations of
+   one name and all items that assign to it also share one segment, because
+   an imported binding is read-only.
+
+For example, in `A B C D` where `B` reads a `const` that `D` declares, the
+result is the two segments `A` and `B C D`.
+
+The entry holds the input's interface and no program code. In this order, it
+contains an import of each module the input imports or re-exports from, one
+import per segment in source order (named where the entry itself uses the
+binding, otherwise for its effects only), and the input's exports. The
+external imports come first because the input evaluated those modules before
+its own body. Some code cannot leave the entry, and then it stays there
+together with everything after it:
+
+- a top-level `await`: a module that waits does not hold back a sibling that
+  does not import it;
+- a `return` that belongs to a lifted IIFE body, because it ends the rest of
+  that body;
+- an `export default` of a value without a name, which has no binding to
+  export from another module.
+
+An input with a top-level `using` declaration is not split, since the resource
+has to outlive every segment. Neither is an input whose joined segments leave
+fewer than two groups.
+
+The **Inspect** modules are the clusters themselves, split recursively,
+including those whose imports form a cycle. Its entry collects the items that
+belong to no cluster. The finer module graph is for static inspection and may
+not execute.
 
 An Inspect cluster that runs startup effects stays its own module even when no
 chain of symbol imports leads to it from the entry, as when a bare statement
@@ -1500,7 +1546,7 @@ allowed to cancel across independent components.
 
 For corpus analysis, `cargo run -p wakaru-core --example scope_hoist_trace --
 path/to/bundle.js` emits item ranges, Signal 1–5 clusters, cross-write topology,
-and the selected Inspect partition as JSON. This is an internal research
+the selected Inspect partition, and the Executable modules as JSON. This is an internal research
 surface rather than part of the supported `wakaru` façade API.
 
 When Inspect splits one oversized write component into multiple fine modules,
