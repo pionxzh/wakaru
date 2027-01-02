@@ -5,19 +5,20 @@ use swc_core::common::{sync::Lrc, Mark, SourceMap, Span, Spanned, SyntaxContext,
 use swc_core::ecma::ast::*;
 use swc_core::ecma::codegen::Config;
 use swc_core::ecma::transforms::base::resolver;
-use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
+use swc_core::ecma::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::module_path::relative_import_specifier;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
 use crate::unpacker::emit_esm::{dedup_filename, FilenameDedupStyle};
+use crate::unpacker::surrounding::{SurroundingCode, PRELUDE_FILENAME};
 use crate::unpacker::umd_node_branch::{
     umd_node_call, HoistedNames, UmdArg, UmdNodeCall, UmdResult,
 };
 use crate::unpacker::{
-    arrow_iife_call_with_async, deconflict_runtime_binding_renames, emit_module_with_positions,
-    expr_has_function_level_special_bindings, function_level_returns, sanitize_relative_path,
-    span_byte_range, stmts_have_function_level_special_bindings, BundleFormat, MappedCode,
-    SourcePositions, UnpackResult, UnpackedModule,
+    arrow_iife_call_with_async, clear_syntax_contexts, deconflict_runtime_binding_renames,
+    emit_module_with_positions, expr_has_function_level_special_bindings, function_level_returns,
+    sanitize_relative_path, span_byte_range, stmts_have_function_level_special_bindings,
+    BundleFormat, MappedCode, SourcePositions, UnpackResult, UnpackedModule,
 };
 use crate::utils::paren::strip_parens;
 use crate::utils::swc_safety::apply_fixer;
@@ -42,24 +43,34 @@ pub(super) fn detect_from_module(
         .or_else(|| emit_plain_umd_module(module, cm, positions))
 }
 
-/// A file of only top-level `define(…)` calls (and directives), split into
-/// one module per define.
+/// The file the code beside the defines goes to, unless a factory reads its
+/// names and it becomes the prelude.
+const SURROUNDING_ENTRY: &str = "entry.js";
+
+/// A file of top-level `define(…)` calls, split into one module per define.
+/// Two or more named defines also split when other code stands beside them
+/// (see [`code_beside_defines`]).
 pub(super) fn detect_define_modules_from_module(
     module: &Module,
     cm: Lrc<SourceMap>,
     positions: SourcePositions,
 ) -> Option<UnpackResult> {
     let mut defines = Vec::new();
+    let mut define_positions = Vec::new();
     let mut only_defines = true;
-    for item in &module.body {
+    for (position, item) in module.body.iter().enumerate() {
         match item {
+            ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) if is_directive_expr(expr) => {}
             ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) => {
-                if is_directive_expr(expr) {
-                    continue;
-                }
                 if let Some(define) = parse_define_call(expr) {
                     defines.push(define);
+                    define_positions.push(position);
                 } else {
+                    // The defines of a sequence are only seen once it is
+                    // split, which the second detection pass does.
+                    if sequence_has_define(expr) {
+                        return None;
+                    }
                     only_defines = false;
                 }
             }
@@ -68,10 +79,221 @@ pub(super) fn detect_define_modules_from_module(
         }
     }
 
-    if defines.is_empty() || !only_defines {
+    if defines.is_empty() {
         return None;
     }
-    emit_define_modules(defines, cm, positions)
+    // Distinct ids can give one filename (`x*y` and `x_y`, `A` and `a`), so
+    // each id gets its own before any specifier is written.
+    let mut seen_filenames = HashSet::default();
+    if only_defines && defines.iter().all(lifts_to_module) {
+        let id_to_filename = define_filenames(&defines, &mut seen_filenames);
+        return emit_define_modules(
+            defines,
+            &id_to_filename,
+            &SurroundingCode::default(),
+            cm,
+            positions,
+        );
+    }
+
+    if defines.iter().any(|define| define.is_anonymous) {
+        return None;
+    }
+    // A define no module can stand for stays with the other code: its factory
+    // uses its own `this`, or is no inline value and so may be a function the
+    // loader calls.
+    let (defines, define_positions): (Vec<_>, Vec<_>) = defines
+        .into_iter()
+        .zip(define_positions)
+        .filter(|(define, _)| is_inline_factory(define.factory) && lifts_to_module(define))
+        .unzip();
+    // One define beside other code is mostly a library that names itself, and
+    // that code is the file's subject.
+    if defines.len() < 2 {
+        return None;
+    }
+    let mut define_items = Vec::new();
+    let mut other_items = Vec::new();
+    let mut next_define = define_positions.into_iter().peekable();
+    for (position, item) in module.body.iter().enumerate() {
+        if next_define.next_if_eq(&position).is_some() {
+            define_items.push(item);
+        } else {
+            other_items.push(item);
+        }
+    }
+    seen_filenames
+        .extend([SURROUNDING_ENTRY, PRELUDE_FILENAME].map(crate::driver::filename_case_key));
+    let id_to_filename = define_filenames(&defines, &mut seen_filenames);
+    let surrounding = code_beside_defines(&other_items, &define_items, &defines, &id_to_filename)?;
+    emit_define_modules(defines, &id_to_filename, &surrounding, cm, positions)
+}
+
+/// Whether `expr` is a comma sequence with a `define(…)` call as an element.
+fn sequence_has_define(expr: &Expr) -> bool {
+    matches!(strip_parens(expr), Expr::Seq(seq)
+        if seq.exprs.iter().any(|expr| parse_define_call(expr).is_some()))
+}
+
+/// Whether the factory can stand at module scope.
+fn lifts_to_module(define: &AmdDefine<'_>) -> bool {
+    factory_to_module(
+        define.factory,
+        &define.deps,
+        "module.js",
+        &define.id,
+        &HashMap::default(),
+    )
+    .is_some()
+}
+
+fn is_inline_factory(factory: &Expr) -> bool {
+    matches!(
+        strip_parens(factory),
+        Expr::Fn(_) | Expr::Arrow(_) | Expr::Object(_) | Expr::Array(_) | Expr::Lit(_)
+    )
+}
+
+/// The top-level code beside named defines, such as the helpers TypeScript
+/// puts before the modules of `--module amd --outFile`, or a UMD library and
+/// the `require` call that starts the application. A define only registers
+/// its factory, so this code keeps its meaning with the defines taken out.
+///
+/// Its `require` calls of a define's id get the module's file. `None` when
+/// the code declares the loader's names, when a factory uses a name of the
+/// code that cannot be bound (see [`SurroundingCode::beside_registrations`]),
+/// or when the code runs such a factory itself: `require("id")` runs it in
+/// the middle of the code, and a module that reads the code's names would load
+/// a file that is still running.
+fn code_beside_defines(
+    items: &[&ModuleItem],
+    define_items: &[&ModuleItem],
+    defines: &[AmdDefine<'_>],
+    id_to_filename: &HashMap<String, String>,
+) -> Option<SurroundingCode> {
+    let mut code = Module {
+        span: DUMMY_SP,
+        body: items.iter().map(|item| (*item).clone()).collect(),
+        shebang: None,
+    };
+    let unresolved_mark = Mark::new();
+    code.visit_mut_with(&mut resolver(unresolved_mark, Mark::new(), false));
+    let mut linker = RequireLinker {
+        unresolved_ctxt: SyntaxContext::empty().apply_mark(unresolved_mark),
+        id_to_filename,
+        run: Vec::new(),
+    };
+    code.visit_mut_with(&mut linker);
+    clear_syntax_contexts(&mut code);
+
+    let factory_spans: Vec<Span> = defines.iter().map(|define| define.factory.span()).collect();
+    let surrounding = SurroundingCode::beside_registrations(
+        code.body,
+        define_items,
+        &["require", "requirejs", "define"],
+        &factory_spans,
+    )?;
+    if surrounding.has_prelude() {
+        // The loader runs a define that stays in the code just the same.
+        let staying: Vec<AmdDefine<'_>> = items
+            .iter()
+            .filter_map(|item| match item {
+                ModuleItem::Stmt(Stmt::Expr(stmt)) => parse_define_call(&stmt.expr),
+                _ => None,
+            })
+            .collect();
+        let mut by_id: HashMap<&str, Vec<&AmdDefine<'_>>> = HashMap::default();
+        for define in defines.iter().chain(&staying) {
+            by_id.entry(&define.id).or_default().push(define);
+        }
+        let mut pending = linker.run;
+        let mut seen: HashSet<String> = pending.iter().cloned().collect();
+        while let Some(id) = pending.pop() {
+            for define in by_id.get(id.as_str()).into_iter().flatten() {
+                if surrounding.prelude_read_in(define.factory.span()) {
+                    return None;
+                }
+                for dep in mentioned_ids(define) {
+                    if seen.insert(dep.clone()) {
+                        pending.push(dep);
+                    }
+                }
+            }
+        }
+    }
+    Some(surrounding)
+}
+
+/// The ids `define` may load: every string in it, from its dependency array,
+/// from a `require` in the factory, or one that is no id at all.
+fn mentioned_ids(define: &AmdDefine<'_>) -> Vec<String> {
+    struct Strings(Vec<String>);
+    impl Visit for Strings {
+        fn visit_str(&mut self, string: &Str) {
+            self.0.extend(string.value.as_str().map(str::to_string));
+        }
+    }
+    let mut strings = Strings(define.deps.clone());
+    define.factory.visit_with(&mut strings);
+    strings
+        .0
+        .into_iter()
+        .map(|dep| resolve_amd_id(&define.id, &dep))
+        .collect()
+}
+
+/// Gives the loader calls of top-level code, `require("id")` and
+/// `require(["id", …], callback)`, the files of the defines they name. The
+/// loader is a global there, so an id is not relative to a module. An id
+/// without a define stays as written.
+struct RequireLinker<'a> {
+    unresolved_ctxt: SyntaxContext,
+    id_to_filename: &'a HashMap<String, String>,
+    /// The ids `require("id")` runs at once. The array form runs its modules
+    /// after the script.
+    run: Vec<String>,
+}
+
+impl RequireLinker<'_> {
+    /// The id `expr` names.
+    fn link(&self, expr: &mut Expr) -> Option<String> {
+        let id = resolve_amd_id("", &string_lit_value(expr)?);
+        if let Some(filename) = self.id_to_filename.get(&id) {
+            // Both files the code can go to are at the root of the output.
+            let specifier = relative_import_specifier(SURROUNDING_ENTRY, filename);
+            *expr = Expr::Lit(Lit::Str(Str {
+                span: expr.span(),
+                value: specifier.into(),
+                raw: None,
+            }));
+        }
+        Some(id)
+    }
+}
+
+impl VisitMut for RequireLinker<'_> {
+    fn visit_mut_call_expr(&mut self, call: &mut CallExpr) {
+        call.visit_mut_children_with(self);
+        let is_loader = matches!(&call.callee, Callee::Expr(callee)
+            if matches!(strip_parens(callee), Expr::Ident(ident)
+                if ident.ctxt == self.unresolved_ctxt
+                    && matches!(ident.sym.as_ref(), "require" | "requirejs")));
+        let Some(arg) = call.args.first_mut().filter(|_| is_loader) else {
+            return;
+        };
+        if arg.spread.is_some() {
+            return;
+        }
+        if let Expr::Array(array) = &mut *arg.expr {
+            for elem in array.elems.iter_mut().flatten() {
+                if elem.spread.is_none() {
+                    self.link(&mut elem.expr);
+                }
+            }
+        } else if let Some(id) = self.link(&mut arg.expr) {
+            self.run.push(id);
+        }
+    }
 }
 
 fn parse_define_call(expr: &Expr) -> Option<AmdDefine<'_>> {
@@ -140,8 +362,31 @@ fn string_lit_value(expr: &Expr) -> Option<String> {
     }
 }
 
+/// The output file of each named define.
+fn define_filenames(
+    defines: &[AmdDefine<'_>],
+    seen_filenames: &mut HashSet<String>,
+) -> HashMap<String, String> {
+    let mut id_to_filename: HashMap<String, String> = HashMap::default();
+    for define in defines.iter().filter(|define| !define.is_anonymous) {
+        if !id_to_filename.contains_key(&define.id) {
+            let filename = dedup_filename(
+                &amd_id_to_filename(&define.id),
+                seen_filenames,
+                FilenameDedupStyle::PathAware {
+                    fallback_stem: "module",
+                },
+            );
+            id_to_filename.insert(define.id.clone(), filename);
+        }
+    }
+    id_to_filename
+}
+
 fn emit_define_modules(
     defines: Vec<AmdDefine<'_>>,
+    id_to_filename: &HashMap<String, String>,
+    surrounding: &SurroundingCode,
     cm: Lrc<SourceMap>,
     positions: SourcePositions,
 ) -> Option<UnpackResult> {
@@ -151,23 +396,11 @@ fn emit_define_modules(
         return None;
     }
 
-    // Distinct ids can give one filename (`x*y` and `x_y`, `A` and `a`), so
-    // each id gets its own before any specifier is written.
-    let mut seen_filenames = HashSet::default();
-    let mut id_to_filename: HashMap<String, String> = HashMap::default();
-    for define in defines.iter().filter(|define| !define.is_anonymous) {
-        if !id_to_filename.contains_key(&define.id) {
-            let filename = dedup_filename(
-                &amd_id_to_filename(&define.id),
-                &mut seen_filenames,
-                FilenameDedupStyle::PathAware {
-                    fallback_stem: "module",
-                },
-            );
-            id_to_filename.insert(define.id.clone(), filename);
-        }
-    }
-
+    // The code beside the defines is the entry. Without any, or when it only
+    // declares names for them, the last define is: a build puts a module
+    // after the ones it needs.
+    let last_is_entry =
+        surrounding.is_empty() || (surrounding.has_prelude() && surrounding.only_declares());
     let last_index = defines.len().saturating_sub(1);
     let mut modules = Vec::new();
     for (index, define) in defines.iter().enumerate() {
@@ -179,17 +412,18 @@ fn emit_define_modules(
         } else {
             id_to_filename[&define.id].clone()
         };
-        let module = factory_to_module(
+        let mut module = factory_to_module(
             define.factory,
             &define.deps,
             &filename,
             &define.id,
-            &id_to_filename,
+            id_to_filename,
         )?;
+        surrounding.bind_factory(&mut module, SyntaxContext::empty(), &filename)?;
         let emitted = emit_module(module, cm.clone(), positions).ok()?;
         modules.push(UnpackedModule {
             id: define.id.clone(),
-            is_entry: index == last_index,
+            is_entry: last_is_entry && index == last_index,
             code: emitted.code,
             filename,
             source_ranges: span_byte_range(&cm, define.span).into_iter().collect(),
@@ -200,6 +434,16 @@ fn emit_define_modules(
             mapped_in_every_mode: false,
             to_esm_namespace_imports: false,
         });
+    }
+
+    if surrounding.push_prelude(&mut modules, &cm)? {
+        // Nothing of the code is left for an entry.js, so the prelude is the
+        // entry when it has startup code.
+        if let Some(prelude) = modules.last_mut() {
+            prelude.is_entry = !last_is_entry;
+        }
+    } else if !surrounding.is_empty() {
+        modules.push(surrounding.entry_module(SURROUNDING_ENTRY, &[], &cm)?);
     }
 
     Some(UnpackResult::new(modules, BundleFormat::Amd))
@@ -250,7 +494,7 @@ pub(super) fn lifted_factory_module(module: &Module) -> Option<Module> {
         None => define_factory_call(&parse_define_call(expr)?),
     };
     let mut lifted = umd_factory_to_module(&call)?;
-    super::clear_syntax_contexts(&mut lifted);
+    clear_syntax_contexts(&mut lifted);
     lifted.span = call.factory.span();
     place_synthetic_statements(&mut lifted, call.factory);
     Some(lifted)

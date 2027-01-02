@@ -881,7 +881,14 @@ pub(super) fn detect_chunk_from_module_prepared(
         // export, and any other use keeps the input whole.
         let (before, after) = prelude_items.split_at(prelude_before_push);
         let names = because(
-            surrounding::PreludeNames::plan(before, after, &push_items, &factory_spans, false),
+            surrounding::PreludeNames::plan(
+                before,
+                after,
+                &push_items,
+                &factory_spans,
+                false,
+                &surrounding::UNBINDABLE_NAMES,
+            ),
             SplitRefusalReason::SurroundingCode,
         )?;
         // An opaque module keeps its raw body and gets no binding.

@@ -28,6 +28,7 @@ use crate::module_path::relative_import_specifier;
 use crate::rules::eval_utils::{has_dynamic_scope_construct, node_has_dynamic_scope_construct};
 use crate::rules::has_strict_only_syntax;
 use crate::rules::rename_utils::{rename_bindings_in_module, BindingRename};
+use crate::rules::transpiler_helper_utils::{ts_expr_matches_helper_kind, TsHelperKind};
 use crate::rules::un_esbuild_keep_names::is_name_descriptor;
 use crate::unpacker::chunk_prelude::declares_top_level;
 use crate::unpacker::{
@@ -109,11 +110,61 @@ impl SurroundingCode {
         let before: Vec<&ModuleItem> = items.before.iter().collect();
         let after: Vec<&ModuleItem> = items.after.iter().collect();
         let bundle: Vec<&ModuleItem> = items.bundle.into_iter().collect();
-        let prelude = PreludeNames::plan(&before, &after, &bundle, factory_spans, true)?;
+        let prelude = PreludeNames::plan(
+            &before,
+            &after,
+            &bundle,
+            factory_spans,
+            true,
+            &UNBINDABLE_NAMES,
+        )?;
 
         Some(Self {
             before: items.before.to_vec(),
             after: items.after.to_vec(),
+            names: names.names,
+            all_names: names.all_names,
+            prelude,
+        })
+    }
+
+    /// [`Self::collect`] for a file whose `registrations` (AMD `define`
+    /// calls) only hand their factories to a loader. They run nothing, so
+    /// `code`, the other top-level items in source order, counts as the code
+    /// before the bundle wherever it stands between them. The caller makes
+    /// sure that no factory reading its names runs while it does.
+    pub(super) fn beside_registrations(
+        code: Vec<ModuleItem>,
+        registrations: &[&ModuleItem],
+        entry_free_names: &[&str],
+        factory_spans: &[Span],
+    ) -> Option<Self> {
+        let names = SurroundingNameCollector::collect(code.iter());
+        if entry_free_names
+            .iter()
+            .any(|name| names.top_level_names.contains(&Atom::from(*name)))
+        {
+            return None;
+        }
+        // An AMD factory has no webpack `global`: the name is an ordinary
+        // one, which Terser also declares when it hoists the parameters of a
+        // UMD wrapper (`var global, factory;`).
+        let unbindable: Vec<&str> = UNBINDABLE_NAMES
+            .into_iter()
+            .filter(|name| *name != "global")
+            .collect();
+        let before: Vec<&ModuleItem> = code.iter().collect();
+        let prelude = PreludeNames::plan(
+            &before,
+            &[],
+            registrations,
+            factory_spans,
+            true,
+            &unbindable,
+        )?;
+        Some(Self {
+            before: code,
+            after: Vec::new(),
             names: names.names,
             all_names: names.all_names,
             prelude,
@@ -159,6 +210,27 @@ impl SurroundingCode {
         prelude
             .bind_factory_reads(module, require_ctxt, &specifier, false)
             .map(|_| ())
+    }
+
+    /// Whether the code inside `span`, which lies in a factory, reads a name
+    /// of the prelude.
+    pub(super) fn prelude_read_in(&self, span: Span) -> bool {
+        self.prelude.as_ref().is_some_and(|prelude| {
+            prelude
+                .factory_read_spans
+                .iter()
+                .any(|read| span.contains(*read))
+        })
+    }
+
+    /// Whether the code only declares names, so moving it to a prelude leaves
+    /// no startup behind.
+    pub(super) fn only_declares(&self) -> bool {
+        self.before.iter().chain(&self.after).all(|item| {
+            matches!(item, ModuleItem::Stmt(Stmt::Decl(_) | Stmt::Empty(_)))
+                || matches!(item, ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. }))
+                    if matches!(&**expr, Expr::Lit(Lit::Str(_))))
+        })
     }
 
     /// Whether the code before the bundle goes to [`PRELUDE_FILENAME`].
@@ -355,7 +427,7 @@ pub(super) struct PreludeNames {
 /// `define`, from webpack's `require.g` and `require.amdO`), and names a
 /// strict-mode binding cannot take, since the prelude and its importers are
 /// ES modules.
-const UNBINDABLE_NAMES: [&str; 17] = [
+pub(super) const UNBINDABLE_NAMES: [&str; 17] = [
     "require",
     "module",
     "exports",
@@ -387,7 +459,8 @@ impl PreludeNames {
     ///   or writes a declared name;
     /// - the code before the bundle writes a name a factory reads inside a
     ///   function, which can run after a module copied the value;
-    /// - a read name is one of [`UNBINDABLE_NAMES`];
+    /// - a read name is one of `unbindable` ([`UNBINDABLE_NAMES`], or the
+    ///   part of them that applies to the format);
     /// - the code before the bundle has a module declaration, a `with`
     ///   statement, or a direct `eval`.
     ///
@@ -401,6 +474,7 @@ impl PreludeNames {
         bundle: &[&ModuleItem],
         factory_spans: &[Span],
         after_in_entry: bool,
+        unbindable: &[&str],
     ) -> Option<Option<Self>> {
         let mut probe = Module {
             span: DUMMY_SP,
@@ -439,7 +513,7 @@ impl PreludeNames {
                 after_uses.declared.contains(name)
                     || after_uses.written.contains(name)
                     || before_uses.written_in_function.contains(name)
-                    || UNBINDABLE_NAMES.contains(&name.as_ref())
+                    || unbindable.contains(&name.as_ref())
             })
             || before.iter().any(|item| {
                 matches!(item, ModuleItem::ModuleDecl(_)) || node_has_dynamic_scope_construct(*item)
@@ -1005,7 +1079,9 @@ struct BindingUses {
     /// Names assigned, updated, or deleted (an initialized declaration is
     /// not a write).
     written: HashSet<Atom>,
-    /// Written names whose write is inside a function or class body.
+    /// Written names whose write is inside a function or class body, apart
+    /// from TypeScript's `__assign`, which replaces itself with an equal
+    /// function when it is first called.
     written_in_function: HashSet<Atom>,
 }
 
@@ -1023,6 +1099,7 @@ impl BindingUses {
             names,
             spans,
             function_depth: 0,
+            assign_helper: None,
             uses: Self::default(),
         };
         items.visit_with(&mut collector);
@@ -1035,6 +1112,8 @@ struct BindingUseCollector<'a> {
     names: Option<&'a HashSet<Atom>>,
     spans: Option<&'a [Span]>,
     function_depth: usize,
+    /// The name whose `__assign` helper is being visited.
+    assign_helper: Option<Atom>,
     uses: BindingUses,
 }
 
@@ -1054,7 +1133,7 @@ impl BindingUseCollector<'_> {
     fn write(&mut self, ident: &Ident) {
         if self.counts(ident) {
             self.uses.written.insert(ident.sym.clone());
-            if self.function_depth > 0 {
+            if self.function_depth > 0 && self.assign_helper.as_ref() != Some(&ident.sym) {
                 self.uses.written_in_function.insert(ident.sym.clone());
             }
         }
@@ -1066,6 +1145,17 @@ impl BindingUseCollector<'_> {
     {
         for ident in find_pat_ids::<_, Ident>(pattern) {
             self.write(&ident);
+        }
+    }
+
+    /// Visits `value`, the new value of the top-level binding `target`.
+    fn visit_value_of(&mut self, target: Option<&Ident>, value: &Expr) {
+        if self.function_depth == 0 && ts_expr_matches_helper_kind(value, TsHelperKind::Assign) {
+            self.assign_helper = target.map(|ident| ident.sym.clone());
+        }
+        value.visit_with(self);
+        if self.function_depth == 0 {
+            self.assign_helper = None;
         }
     }
 
@@ -1088,7 +1178,14 @@ impl Visit for BindingUseCollector<'_> {
         for ident in find_pat_ids::<_, Ident>(&declarator.name) {
             self.declare(&ident);
         }
-        declarator.visit_children_with(self);
+        declarator.name.visit_with(self);
+        if let Some(init) = &declarator.init {
+            let target = match &declarator.name {
+                Pat::Ident(binding) => Some(&binding.id),
+                _ => None,
+            };
+            self.visit_value_of(target, init);
+        }
     }
 
     fn visit_fn_decl(&mut self, decl: &FnDecl) {
@@ -1139,7 +1236,12 @@ impl Visit for BindingUseCollector<'_> {
             AssignTarget::Simple(_) => {}
             AssignTarget::Pat(pattern) => self.write_pattern(pattern),
         }
-        assign.visit_children_with(self);
+        assign.left.visit_with(self);
+        let target = match &assign.left {
+            AssignTarget::Simple(SimpleAssignTarget::Ident(binding)) => Some(&binding.id),
+            _ => None,
+        };
+        self.visit_value_of(target, &assign.right);
     }
 
     fn visit_update_expr(&mut self, update: &UpdateExpr) {

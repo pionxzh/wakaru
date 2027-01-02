@@ -736,6 +736,241 @@ fn define_merged_into_a_sequence_with_other_code_is_not_partially_unpacked() {
     );
 }
 
+// --- Other top-level code beside named defines -----------------------------
+
+fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+    files
+        .iter()
+        .find(|(filename, _)| filename == name)
+        .map(|(_, code)| code.as_str())
+        .unwrap_or_else(|| panic!("expected {name} in {files:#?}"))
+}
+
+fn names(files: &[(String, String)]) -> Vec<&str> {
+    files.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+#[test]
+fn typescript_out_file_helpers_go_to_a_prelude_the_modules_import() {
+    // shape: producer typescript@5.4.5 --module amd --target es5
+    // --outFile out.js. The helpers stand before the first define, and
+    // __assign replaces itself when it is first called.
+    let source = r#"
+var __assign = (this && this.__assign) || function () {
+    __assign = Object.assign || function(t) {
+        for (var s, i = 1, n = arguments.length; i < n; i++) {
+            s = arguments[i];
+            for (var p in s) if (Object.prototype.hasOwnProperty.call(s, p))
+                t[p] = s[p];
+        }
+        return t;
+    };
+    return __assign.apply(this, arguments);
+};
+define("util", ["require", "exports"], function (require, exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.merge = void 0;
+    var merge = function (a, b) { return (__assign(__assign({}, a), b)); };
+    exports.merge = merge;
+});
+define("main", ["require", "exports", "util"], function (require, exports, util_1) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.load = void 0;
+    function load(o) { return (0, util_1.merge)(o, { a: 1 }); }
+    exports.load = load;
+});
+"#;
+
+    let raw = raw_pairs(source);
+    assert_eq!(names(&raw), vec!["util.js", "main.js", "prelude.js"]);
+    assert!(
+        file(&raw, "util.js").contains(r#"var { __assign } = require("./prelude.js")"#),
+        "the module that reads the helper should load it:\n{raw:#?}"
+    );
+    assert!(
+        !file(&raw, "main.js").contains("prelude.js"),
+        "a module that reads no helper should not load the prelude:\n{raw:#?}"
+    );
+    assert!(file(&raw, "prelude.js").contains("export { __assign }"));
+
+    let decompiled = unpack(
+        source,
+        DecompileOptions {
+            filename: "amd.js".to_string(),
+            dce_mode: wakaru_core::DceMode::Full,
+            ..Default::default()
+        },
+    )
+    .expect("unpack should succeed")
+    .modules;
+    assert_eq!(
+        names(&decompiled),
+        vec!["util.js", "main.js"],
+        "a prelude whose helpers are all recovered should go: {decompiled:#?}"
+    );
+    assert!(file(&decompiled, "util.js").contains("...a"));
+    assert!(file(&decompiled, "main.js").contains(r#"from "./util.js""#));
+    assert!(validate_output_modules(&decompiled).is_empty());
+}
+
+#[test]
+fn code_beside_defines_goes_to_entry_with_its_requires_linked() {
+    // shape: hypothetical.
+    let source = r#"
+window.queue = [];
+define("lib/twice", [], function () { return function (n) { return 2 * n; }; });
+define("app/main", ["lib/twice"], function (twice) { window.sink = twice(3); });
+require(["app/main", "jquery"], function (main, $) { $(main); });
+var twice = require("lib/twice");
+requirejs("unknown");
+(function (require) { require("lib/twice"); })(window.load);
+"#;
+
+    let raw = raw_pairs(source);
+    assert_eq!(names(&raw), vec!["lib/twice.js", "app/main.js", "entry.js"]);
+    let entry = file(&raw, "entry.js");
+    assert!(entry.contains("window.queue = []"), "{entry}");
+    assert!(!entry.contains("define("), "{entry}");
+    assert!(
+        entry.contains(r#"require(["./app/main.js", "jquery"]"#)
+            || entry.contains("\"./app/main.js\",\n    \"jquery\""),
+        "only an id with a define should be linked:\n{entry}"
+    );
+    assert!(
+        entry.contains(r#"var twice = require("./lib/twice.js")"#),
+        "{entry}"
+    );
+    assert!(entry.contains(r#"requirejs("unknown")"#), "{entry}");
+    assert!(
+        entry.contains(r#"require("lib/twice")"#),
+        "a local require is not the loader:\n{entry}"
+    );
+}
+
+#[test]
+fn defines_and_other_code_merged_into_one_sequence_unpack() {
+    // One define outside the sequence must not end detection before the
+    // sequence is split. shape: hypothetical.
+    let source = r#"boot(),define("a",[],function(){return 1}),define("b",["a"],function(a){globalThis.sink=a});define("c",[],function(){return 3});define("d",[],function(){return 4});"#;
+
+    let raw = raw_pairs(source);
+    assert_eq!(
+        names(&raw),
+        vec!["a.js", "b.js", "c.js", "d.js", "entry.js"]
+    );
+    assert!(file(&raw, "entry.js").contains("boot()"));
+}
+
+#[test]
+fn a_module_reads_a_hoisted_umd_parameter_named_global_from_the_prelude() {
+    // Terser hoists the parameters of an inlined UMD wrapper to the top
+    // level, where a module's own "typeof global" finds them.
+    // shape: hypothetical.
+    let source = r#"
+var global, factory;
+global = window, factory = function () { return 1; }, typeof define === "function" && define.amd ? define("lib/one", factory) : global.one = factory();
+define("a", ["lib/one"], function (one) {
+  var root = typeof globalThis !== "undefined" ? globalThis : typeof global !== "undefined" ? global : {};
+  root.sink = one;
+});
+define("b", ["a"], function () { return 2; });
+"#;
+
+    let raw = raw_pairs(source);
+    assert_eq!(names(&raw), vec!["a.js", "b.js", "prelude.js"]);
+    assert!(file(&raw, "a.js").contains(r#"var { global } = require("./prelude.js")"#));
+    assert!(file(&raw, "prelude.js").contains("export { global }"));
+    assert!(file(&raw, "prelude.js").contains(r#"define("lib/one""#));
+    assert!(
+        file(&raw, "a.js").contains(r#"require("lib/one")"#),
+        "a module the surrounding code still registers stays external"
+    );
+}
+
+#[test]
+fn a_define_named_like_the_entry_or_prelude_gets_another_file() {
+    let source = r#"
+var version = 4;
+define("entry", [], function () { return version; });
+define("prelude", ["entry"], function (entry) { return entry; });
+"#;
+
+    let raw = raw_pairs(source);
+    assert_eq!(
+        names(&raw),
+        vec!["entry_2.js", "prelude_2.js", "prelude.js"]
+    );
+    assert!(file(&raw, "entry_2.js").contains(r#"require("./prelude.js")"#));
+    assert!(file(&raw, "prelude_2.js").contains(r#"require("./entry_2.js")"#));
+}
+
+#[test]
+fn a_define_no_module_can_stand_for_stays_in_the_entry() {
+    // shape: wild-observed (a factory argument read from a page global), with
+    // synthetic ids; the factory that uses `this` is hypothetical.
+    let source = r#"
+define("static/log", window.app.log);
+define("a", ["static/log"], function (log) { log("a"); return 1; });
+define("legacy", ["a"], function (a) { this.a = a; });
+define("b", ["a", "legacy"], function (a) { return a + 1; });
+"#;
+
+    let raw = raw_pairs(source);
+    assert_eq!(names(&raw), vec!["a.js", "b.js", "entry.js"]);
+    let entry = file(&raw, "entry.js");
+    assert!(
+        entry.contains(r#"define("static/log", window.app.log)"#),
+        "{entry}"
+    );
+    assert!(entry.contains(r#"define("legacy""#), "{entry}");
+    assert!(
+        file(&raw, "a.js").contains(r#"require("static/log")"#),
+        "a module the loader still gets from entry.js stays external:\n{raw:#?}"
+    );
+    assert!(file(&raw, "b.js").contains(r#"require("./a.js")"#));
+}
+
+#[test]
+fn defines_stay_whole_when_the_code_beside_them_cannot_move() {
+    let two = r#"define("a", [], function () { return version; });
+define("b", ["a"], function (a) { return a; });
+"#;
+    for (case, source) in [
+        (
+            "the code declares the loader",
+            format!("var require, define;\nload();\n{two}"),
+        ),
+        (
+            "the code writes the name later",
+            format!("var version = 1;\nfunction next() {{ version++; }}\n{two}"),
+        ),
+        (
+            "a factory writes the name",
+            format!("var count = 0;\n{two}define(\"c\", [], function () {{ count++; }});"),
+        ),
+        (
+            "the code runs a module that reads the name",
+            format!("var version = 1;\n{two}require(\"b\");\nversion = 2;"),
+        ),
+        (
+            "the code runs such a module through a define that stays",
+            format!(
+                "var version = 1;\n{two}define(\"c\", [\"b\"], function () {{ this.c = 1; }});\nrequire(\"c\");\nversion = 2;"
+            ),
+        ),
+        (
+            "a define has no name",
+            format!("boot();\n{two}define([], function () {{ return 1; }});"),
+        ),
+    ] {
+        let raw = raw_pairs(&source);
+        assert_eq!(names(&raw), vec!["module.js"], "{case}");
+        assert!(raw[0].1.contains("define(\"a\""), "{case}:\n{}", raw[0].1);
+    }
+}
+
 // --- Plain UMD factory parameters ------------------------------------------
 //
 // A plain UMD file lifts to module scope only through the branch Node takes

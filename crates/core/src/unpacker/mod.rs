@@ -1465,7 +1465,7 @@ fn detect_parsed_source(
 /// prelude, esbuild's scope hoisting, Closure's shared bootstrap) would copy
 /// an element without its `;` or those parentheses, and no producer merges
 /// their bundles into a sequence, so they do not run. AMD takes only its
-/// define-only path: the single-UMD fallback belongs to the parsed input.
+/// path for defines: the single-UMD fallback belongs to the parsed input.
 fn detect_split_module(
     module: &mut Module,
     cm: Lrc<SourceMap>,

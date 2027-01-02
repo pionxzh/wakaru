@@ -429,9 +429,10 @@ in order, so the code is the same, and the webpack bootstrap is then a
 region like any other. A directly invoked require in the factory's final
 `return` is a startup call; the value the factory returns is wrapper
 plumbing and is kept only when it has an effect. Finally, **AMD** (`amd.rs`)
-detects files consisting of top-level `define(id, deps, factory)` calls and
-splits each define into a module, or lifts a file whose only statement is a
-UMD wrapper call (see [Plain UMD files](#plain-umd-files)).
+detects files of top-level `define(id, deps, factory)` calls and splits each
+define into a module (see [Code beside AMD defines](#code-beside-amd-defines)
+for a file that also holds other code), or lifts a file whose only statement
+is a UMD wrapper call (see [Plain UMD files](#plain-umd-files)).
 
 When nothing matches and the input has a top-level expression statement that
 is a comma sequence, detection runs once more with each element of such a
@@ -448,7 +449,7 @@ its own span, so source ranges and raw extraction point at the element. Only
 top-level statements split; a sequence inside a function stays as it is.
 
 The second pass runs webpack 5 (bootstrap, runtime-only entry, chunk),
-webpack 4, Browserify, and AMD's define-only path, in that order. Each builds
+webpack 4, Browserify, and AMD's path for defines, in that order. Each builds
 its output from the AST, where a split element carries its parentheses. The
 other detectors copy top-level statements as source text (Turbopack's
 prelude, esbuild's scope hoisting, Closure's shared bootstrap), which would
@@ -457,7 +458,51 @@ their bundles into a sequence. AMD's single-UMD fallback is left out because
 it belongs to the input as parsed. The split moves nodes in place and is
 undone when the second pass finds nothing, so an input that is still no
 bundle keeps its plain output, and an input detected without the split is
-never re-detected.
+never re-detected. AMD leaves a file with a `define` inside a sequence to the
+second pass, which sees every define.
+
+### Code beside AMD defines
+
+A file with two or more named defines can hold other top-level code: the
+helpers of `typescript@5.4.5 --module amd --outFile`, which stand before the
+first define, or UMD libraries concatenated with the modules (a wrapper keeps
+its own `define` call and is not a module). A define only hands its factory to
+the loader, so the other code runs the same with the defines taken out. It
+goes to `entry.js`, in source order. In it, `require("id")`,
+`require(["id", …], callback)`, and `requirejs` get the file of each id that
+has a define (`require(["./app/main.js"], callback)`); other ids stay as
+written.
+
+When a factory reads a name that code declares, all of the code goes to
+`prelude.js` instead and there is no `entry.js`. The modules import the name
+from it, under the limits of [webpack 5](#webpack-5-code-around-the-bootstrap)
+for a name that something writes later. `global` is an ordinary name here:
+Terser hoists the parameters of a UMD wrapper to a top-level
+`var global, factory`, and a module's `typeof global` then finds that
+variable. TypeScript's `__assign` assigns itself when it is first called, to a
+function that does the same, so a copy of the old value is as good. A prelude
+of TypeScript helpers is removed when every call was recovered.
+
+A define that no module can stand for stays in that code as written, also in a
+file of only defines: its factory uses its own `this`, `arguments`, or
+`new.target`, or is not written in place (`define("log", window.app.log)`; the
+loader calls the value if it is a function). A module that depends on it, or on
+a wrapper's own `define`, requires it by its id.
+
+The file with that code is the entry. When a prelude only declares names, the
+last define is the entry, as in a file of only defines.
+
+The input stays one file when:
+
+- it has only one define that can be a module: that is mostly a library that
+  names itself;
+- a define has no id;
+- the code declares `require`, `requirejs`, or `define`: the file holds its
+  own loader;
+- the code runs, with `require("id")`, a module that reads one of its names,
+  directly or through other modules: that module would load a prelude that is
+  still running;
+- a name cannot be bound, as for webpack 5.
 
 ## Vercel ncc
 
