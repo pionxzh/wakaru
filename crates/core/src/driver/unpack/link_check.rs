@@ -223,6 +223,18 @@ mod tests {
     }
 
     #[test]
+    fn a_query_without_a_value_does_not_name_the_siblings_exports() {
+        let found = warnings(&[
+            (
+                "a.js",
+                "import text from \"./p.js?raw\";\nconsole.log(text);\n",
+            ),
+            ("p.js", "export function f() {}\n"),
+        ]);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
     fn reports_missing_named_imports_and_reexports() {
         let found = warnings(&[
             (

@@ -23,15 +23,29 @@ pub(crate) fn resolve_relative_specifier(from_filename: &str, spec: &str) -> Opt
 }
 
 /// `spec` without its URL query and fragment (`./x.js?v=1`, `./x.js#part`),
-/// or `None` when it is not relative or has neither.
+/// when it still loads that file as a module. `None` when it is not relative
+/// or has neither.
+///
+/// Deployments add `name=value` parameters to bust caches (`?v=1`,
+/// `?dpl=abc`). A parameter without a value asks a bundler for something else
+/// made from the file (`?raw`, `?worker`, `?vue&type=script`), so the file's
+/// exports say nothing about that import, and the result is `None`.
 ///
 /// A file name may itself hold `?` or `#`, so match `spec` as written first
 /// and use this only when that names no known file.
 pub(crate) fn without_url_suffix(spec: &str) -> Option<&str> {
-    if !(spec.starts_with("./") || spec.starts_with("../")) {
-        return None;
-    }
-    spec.find(['?', '#']).map(|end| &spec[..end])
+    let file = file_part(spec)?;
+    let suffix = spec[file.len()..].split('#').next().unwrap_or_default();
+    suffix
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|parameter| !parameter.is_empty())
+        .all(|parameter| {
+            parameter
+                .split_once('=')
+                .is_some_and(|(_, value)| !value.is_empty())
+        })
+        .then_some(file)
 }
 
 /// `spec` up to its URL query or fragment: the file it names, whatever the
@@ -144,11 +158,27 @@ mod tests {
         let resolve = |files: &[&str], spec: &str| {
             resolve_relative_specifier_in(|key| files.contains(&key), "src/index.js", spec)
         };
-        for spec in ["./value.js?v=1", "./value.js#part", "./value.js?v=1#part"] {
+        for spec in [
+            "./value.js?v=1",
+            "./value.js?v=1&t=2",
+            "./value.js#part",
+            "./value.js?v=1#part",
+        ] {
             assert_eq!(
                 resolve(&["src/value.js"], spec).as_deref(),
-                Some("src/value.js")
+                Some("src/value.js"),
+                "{spec}"
             );
+        }
+        // A parameter without a value asks for something other than the module.
+        for spec in [
+            "./value.js?raw",
+            "./value.js?raw#part",
+            "./value.js?raw=",
+            "./value.js?vue&type=script",
+            "./value.js?v=1&raw",
+        ] {
+            assert_eq!(resolve(&["src/value.js"], spec), None, "{spec}");
         }
         assert_eq!(
             resolve(&["src/value.js", "src/value.js?v=1"], "./value.js?v=1").as_deref(),

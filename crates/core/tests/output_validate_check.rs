@@ -185,6 +185,22 @@ fn a_url_query_or_fragment_names_the_file_without_it() {
 }
 
 #[test]
+fn a_query_without_a_value_needs_the_file_but_not_its_exports() {
+    let entry = "import text from \"./dep.js?raw\"; console.log(text);";
+    assert_eq!(
+        kinds(&[
+            ("entry.js", entry),
+            ("dep.js", "export const present = 1;\n"),
+        ]),
+        vec![]
+    );
+    assert_eq!(
+        kinds(&[("entry.js", entry)]),
+        vec![(OutputFindingKind::DanglingRelativeRef, "entry.js".into())]
+    );
+}
+
+#[test]
 fn dangling_reference_location_points_to_the_specifier() {
     let findings = locations(&[("entry.js", "\nimport \"./missing.js\";\n")]);
     assert_eq!(

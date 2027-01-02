@@ -36,6 +36,7 @@ use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::utils::find_pat_ids;
 use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
 
+use crate::module_path::{file_part, resolve_relative_specifier, without_url_suffix};
 use crate::utils::paren::strip_parens;
 
 /// A structural defect found in emitted output.
@@ -1840,7 +1841,9 @@ fn module_export_name_atom(name: &ModuleExportName) -> Atom {
 
 /// Resolve a specifier against the module set. Returns the resolved in-set
 /// filename, `None` for bare/external specifiers, and records a dangling
-/// finding for relative specifiers that don't resolve to a set member.
+/// finding for relative specifiers that don't resolve to a set member. Also
+/// `None` when the file is there but the query asks for something other than
+/// its module (`./x.js?raw`): the file's exports don't describe that import.
 fn check_relative_ref(
     from_filename: &str,
     spec: &Str,
@@ -1855,6 +1858,11 @@ fn check_relative_ref(
     }
     match resolve_in_set(from_filename, spec_value, filenames) {
         Some(target) => Some(target),
+        None if file_part(spec_value)
+            .is_some_and(|file| resolve_in_set(from_filename, file, filenames).is_some()) =>
+        {
+            None
+        }
         None => {
             findings.push(finding_at_span(
                 from_filename,
@@ -1869,8 +1877,6 @@ fn check_relative_ref(
 }
 
 fn resolve_in_set(from_filename: &str, spec: &str, filenames: &HashSet<&str>) -> Option<String> {
-    use crate::module_path::{resolve_relative_specifier, without_url_suffix};
-
     let resolve = |spec: &str| {
         let target = resolve_relative_specifier(from_filename, spec)?;
         if filenames.contains(target.as_str()) {

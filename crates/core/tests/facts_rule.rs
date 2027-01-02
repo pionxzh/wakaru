@@ -115,6 +115,8 @@ fn module_facts_map_ignores_a_url_suffix_when_the_written_name_is_unknown() {
     assert_eq!(resolve("./value.js#part").as_deref(), Some("src/value.js"));
     assert_eq!(resolve("./a#b.js").as_deref(), Some("src/a#b.js"));
     assert_eq!(resolve("./other.js?v=1"), None);
+    // Asks for the file's text, not its module.
+    assert_eq!(resolve("./value.js?raw"), None);
     // Not relative: a package request, whose query belongs to its loader.
     assert_eq!(resolve("src/value.js?v=1"), None);
 }

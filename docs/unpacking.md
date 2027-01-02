@@ -121,7 +121,8 @@ attempted in order — first match wins:
    the name (Driver intake below). The
    specifier is resolved against the importing input's path, and a URL query
    or fragment on it (`./chunk-X.js?v=1`, `wild-observed`) is ignored unless
-   an input's own name holds it. The emitted
+   an input's own name holds it or a query parameter has no value
+   (`?raw` asks for the file's text, not its module). The emitted
    factory modules need no helper; the chunk keeps its import of the shared
    chunk, so load order does not change. When the path names no input, the
    chunk is not split by that import; it gets a non-error
