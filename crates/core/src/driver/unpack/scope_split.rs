@@ -8,8 +8,11 @@
 use crate::collections::HashSet;
 
 use swc_core::common::{sync::Lrc, Mark, SourceMap, GLOBALS};
+use swc_core::ecma::ast::{
+    CallExpr, Callee, ExportAll, Expr, Ident, ImportDecl, Lit, NamedExport, Str, UnaryExpr, UnaryOp,
+};
 use swc_core::ecma::transforms::base::resolver;
-use swc_core::ecma::visit::VisitMutWith;
+use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
 
 use super::super::io::parse_js;
 use super::super::output::sanitize_relative_path;
@@ -80,14 +83,17 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
             if let Some(split) =
                 split_nested_module_by_source(&module, origin, &taken, positions, level)
             {
-                let outside = OutsideImports::of(&module, &taken, moves_to_public_path);
+                let outside = OutsideImports::of(
+                    &module,
+                    &parent_imports(&module),
+                    &taken,
+                    moves_to_public_path,
+                );
                 let split_modules = adopt_source_split(&module, split.modules, &outside);
                 let mut available_filenames = taken.clone();
                 available_filenames
                     .extend(split_modules.iter().map(|module| module.filename.clone()));
-                if scope_split_imports_resolve(&split_modules, &available_filenames, &outside)
-                    && scope_split_modules_parse(&split_modules)
-                {
+                if scope_split_imports_resolve(&split_modules, &available_filenames, &outside) {
                     did_split = true;
                     taken.extend(split_modules.iter().map(|module| module.filename.clone()));
                     modules.extend(split_modules);
@@ -95,22 +101,26 @@ pub(super) fn maybe_split_scope_hoisted_modules_excluding(
                 }
             }
         }
-        match split_nested_scope_hoisted_module(&module, render_mode, positions, level) {
+        let split = split_nested_scope_hoisted_module(&module, render_mode, positions, level)
+            .map(|split| (split, parent_imports(&module)));
+        match split {
             // The split names its modules before it is namespaced, and a
             // specifier of the parent that spells such a name would then read
             // as an import of that module.
-            Some(split) if !imports_a_split_name(&module, &split.modules) => {
+            Some((split, imports)) if !imports_a_split_name(&imports, &split.modules) => {
                 let parent_filename = module.filename.clone();
-                let outside =
-                    OutsideImports::of(&module, &original_filenames, moves_to_public_path);
+                let outside = OutsideImports::of(
+                    &module,
+                    &imports,
+                    &original_filenames,
+                    moves_to_public_path,
+                );
                 let split_modules = namespace_scope_hoisted_split(&module, split.modules, &outside);
                 let mut available_filenames = original_filenames.clone();
                 available_filenames.remove(&parent_filename);
                 available_filenames
                     .extend(split_modules.iter().map(|module| module.filename.clone()));
-                if scope_split_imports_resolve(&split_modules, &available_filenames, &outside)
-                    && scope_split_modules_parse(&split_modules)
-                {
+                if scope_split_imports_resolve(&split_modules, &available_filenames, &outside) {
                     did_split = true;
                     modules.extend(split_modules);
                 } else {
@@ -144,28 +154,35 @@ struct OutsideImports {
 impl OutsideImports {
     fn of(
         module: &UnpackedModule,
+        imports: &[RelativeImport],
         bundle_filenames: &HashSet<String>,
         moves_to_public_path: bool,
     ) -> Self {
         let mut outside = Self::default();
-        for specifier in extract_static_relative_imports(&module.code) {
-            let target = resolve_relative_module_filename(&module.filename, &specifier);
+        for RelativeImport { specifier, .. } in imports {
+            let target = resolve_relative_module_filename(&module.filename, specifier);
             if bundle_filenames.contains(&target) {
                 continue;
             }
             outside.targets.insert(target);
             if moves_to_public_path {
-                outside.carried.insert(specifier);
+                outside.carried.insert(specifier.clone());
             }
         }
         outside
     }
 }
 
-fn imports_a_split_name(parent: &UnpackedModule, split_modules: &[UnpackedModule]) -> bool {
-    extract_static_relative_imports(&parent.code)
+/// The relative imports of a module that a split was made of. A split exists
+/// only for a module that parses.
+fn parent_imports(parent: &UnpackedModule) -> Vec<RelativeImport> {
+    relative_imports(&parent.code, &parent.filename).unwrap_or_default()
+}
+
+fn imports_a_split_name(imports: &[RelativeImport], split_modules: &[UnpackedModule]) -> bool {
+    imports
         .iter()
-        .filter_map(|specifier| specifier.strip_prefix("./"))
+        .filter_map(|import| import.specifier.strip_prefix("./"))
         .any(|name| split_modules.iter().any(|module| module.filename == name))
 }
 
@@ -342,14 +359,16 @@ fn adopt_source_split(
 
 /// Edits that rewrite each relative specifier of `code`, written for a module
 /// at `from_filename`, for a module at `to_filename` instead. Those in
-/// `carried` stay as written.
+/// `carried` stay as written. Code that does not parse gets none;
+/// [`scope_split_imports_resolve`] refuses it.
 fn rebase_relative_imports(
     code: &str,
     from_filename: &str,
     to_filename: &str,
     carried: &HashSet<String>,
 ) -> Vec<(usize, usize, String)> {
-    scan_static_relative_imports(code)
+    relative_imports(code, from_filename)
+        .unwrap_or_default()
         .into_iter()
         .filter(|import| !carried.contains(&import.specifier))
         .filter_map(|import| {
@@ -480,9 +499,6 @@ fn references_commonjs_wrapper(
     module: &swc_core::ecma::ast::Module,
     unresolved_mark: Mark,
 ) -> bool {
-    use swc_core::ecma::ast::{Expr, Ident, UnaryExpr, UnaryOp};
-    use swc_core::ecma::visit::{Visit, VisitWith};
-
     struct Finder {
         unresolved_mark: Mark,
         found: bool,
@@ -713,7 +729,8 @@ fn scope_child_import_edits(
     child_filenames: &HashSet<String>,
     carried: &HashSet<String>,
 ) -> Vec<(usize, usize, String)> {
-    scan_static_relative_imports(code)
+    relative_imports(code, parent_basename)
+        .unwrap_or_default()
         .into_iter()
         .filter(|import| !carried.contains(&import.specifier))
         .filter_map(|import| {
@@ -733,6 +750,8 @@ fn scope_child_import_edits(
         .collect()
 }
 
+/// Whether every module of a split parses and each relative import it holds
+/// names an available module or one the unsplit module already imported.
 fn scope_split_imports_resolve(
     modules: &[UnpackedModule],
     available_filenames: &HashSet<String>,
@@ -747,196 +766,98 @@ fn scope_split_imports_resolve(
         return false;
     }
     modules.iter().all(|module| {
-        extract_static_relative_imports(&module.code)
-            .into_iter()
-            .all(|spec| {
-                let target = resolve_relative_module_filename(&module.filename, &spec);
+        relative_imports(&module.code, &module.filename).is_some_and(|imports| {
+            imports.iter().all(|import| {
+                let target = resolve_relative_module_filename(&module.filename, &import.specifier);
                 available_filenames.contains(&target)
                     || outside.targets.contains(&target)
-                    || outside.carried.contains(&spec)
+                    || outside.carried.contains(&import.specifier)
             })
-    })
-}
-
-fn scope_split_modules_parse(modules: &[UnpackedModule]) -> bool {
-    modules.iter().all(|module| {
-        GLOBALS.set(&Default::default(), || {
-            let cm: Lrc<SourceMap> = Default::default();
-            parse_js(&module.code, &module.filename, cm).is_ok()
         })
     })
 }
 
-fn extract_static_relative_imports(code: &str) -> Vec<String> {
-    scan_static_relative_imports(code)
-        .into_iter()
-        .map(|import| import.specifier)
-        .collect()
-}
-
+/// A `./` or `../` specifier a module names: the text between the quotes as
+/// written, and its byte range.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StaticRelativeImport {
+struct RelativeImport {
     specifier: String,
     start: usize,
     end: usize,
 }
 
-fn scan_static_relative_imports(code: &str) -> Vec<StaticRelativeImport> {
-    let mut imports = Vec::new();
-    let bytes = code.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\'' | b'"' => {
-                index = skip_quoted(code, index);
-                continue;
-            }
-            b'`' => {
-                index = skip_template_literal(code, index);
-                continue;
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index = skip_line_comment(code, index + 2);
-                continue;
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = skip_block_comment(code, index + 2);
-                continue;
-            }
-            _ => {}
-        }
-
-        if starts_with_keyword(code, index, "from") {
-            if let Some(import) = scan_quoted_specifier(code, skip_ascii_ws(code, index + 4)) {
-                imports.push(import);
-                index += 4;
-                continue;
-            }
-        } else if starts_with_keyword(code, index, "import") {
-            let import = scan_quoted_specifier(code, skip_ascii_ws(code, index + 6))
-                .or_else(|| scan_call_specifier(code, index + 6));
-            if let Some(import) = import {
-                imports.push(import);
-                index += 6;
-                continue;
-            }
-        } else if starts_with_keyword(code, index, "require") {
-            if let Some(import) = scan_call_specifier(code, index + 7) {
-                imports.push(import);
-                index += 7;
-                continue;
-            }
-        }
-
-        index += 1;
-    }
-
-    imports
-}
-
-fn starts_with_keyword(code: &str, index: usize, keyword: &str) -> bool {
-    let after = index + keyword.len();
-    if after > code.len() || !code.is_char_boundary(index) || !code.is_char_boundary(after) {
-        return false;
-    }
-
-    code[index..].starts_with(keyword)
-        && !code[..index]
-            .bytes()
-            .next_back()
-            .is_some_and(is_js_ident_continue)
-        && !code[index + keyword.len()..]
-            .bytes()
-            .next()
-            .is_some_and(is_js_ident_continue)
-}
-
-fn is_js_ident_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
-}
-
-fn skip_ascii_ws(code: &str, mut index: usize) -> usize {
-    let bytes = code.as_bytes();
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    index
-}
-
-/// The specifier of a `require(...)` or `import(...)` call whose arguments
-/// start at `index`.
-fn scan_call_specifier(code: &str, index: usize) -> Option<StaticRelativeImport> {
-    let index = skip_ascii_ws(code, index);
-    if code.as_bytes().get(index) != Some(&b'(') {
-        return None;
-    }
-    scan_quoted_specifier(code, skip_ascii_ws(code, index + 1))
-}
-
-fn scan_quoted_specifier(code: &str, index: usize) -> Option<StaticRelativeImport> {
-    let quote = *code.as_bytes().get(index)?;
-    if !matches!(quote, b'\'' | b'"') {
-        return None;
-    }
-    let start = index + 1;
-    let end = find_quoted_end(code, index)?;
-    let specifier = &code[start..end];
-    if !(specifier.starts_with("./") || specifier.starts_with("../")) {
-        return None;
-    }
-    Some(StaticRelativeImport {
-        specifier: specifier.to_string(),
-        start,
-        end,
+/// The relative specifiers of `code` in source order: static imports,
+/// re-exports, and `import(...)` and `require(...)` calls whose first argument
+/// is a string literal. `None` when `code` does not parse.
+///
+/// The parser finds them, since telling code from the text of a string,
+/// template, comment or regex literal (`/["']/`) takes a full tokenizer.
+fn relative_imports(code: &str, filename: &str) -> Option<Vec<RelativeImport>> {
+    GLOBALS.set(&Default::default(), || {
+        let cm: Lrc<SourceMap> = Default::default();
+        let module = parse_js(code, filename, cm.clone()).ok()?;
+        let mut collector = RelativeImportCollector {
+            code,
+            file_start: cm.files().first()?.start_pos.0,
+            imports: Vec::new(),
+        };
+        module.visit_with(&mut collector);
+        collector.imports.sort_by_key(|import| import.start);
+        Some(collector.imports)
     })
 }
 
-fn find_quoted_end(code: &str, index: usize) -> Option<usize> {
-    let quote = *code.as_bytes().get(index)?;
-    let bytes = code.as_bytes();
-    let mut cursor = index + 1;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\\' => cursor = cursor.saturating_add(2),
-            byte if byte == quote => return Some(cursor),
-            _ => cursor += 1,
+struct RelativeImportCollector<'a> {
+    code: &'a str,
+    file_start: u32,
+    imports: Vec<RelativeImport>,
+}
+
+impl RelativeImportCollector<'_> {
+    fn add(&mut self, source: &Str) {
+        let start = (source.span.lo.0 - self.file_start) as usize + 1;
+        let end = (source.span.hi.0 - self.file_start) as usize - 1;
+        let specifier = &self.code[start..end];
+        if specifier.starts_with("./") || specifier.starts_with("../") {
+            self.imports.push(RelativeImport {
+                specifier: specifier.to_string(),
+                start,
+                end,
+            });
         }
     }
-    None
 }
 
-fn skip_quoted(code: &str, index: usize) -> usize {
-    find_quoted_end(code, index)
-        .map(|end| end + 1)
-        .unwrap_or(code.len())
-}
+impl Visit for RelativeImportCollector<'_> {
+    fn visit_import_decl(&mut self, import: &ImportDecl) {
+        self.add(&import.src);
+    }
 
-fn skip_template_literal(code: &str, index: usize) -> usize {
-    let bytes = code.as_bytes();
-    let mut cursor = index + 1;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\\' => cursor = cursor.saturating_add(2),
-            b'`' => return cursor + 1,
-            _ => cursor += 1,
+    fn visit_named_export(&mut self, export: &NamedExport) {
+        if let Some(source) = &export.src {
+            self.add(source);
         }
     }
-    code.len()
-}
 
-fn skip_line_comment(code: &str, index: usize) -> usize {
-    code[index..]
-        .find('\n')
-        .map(|offset| index + offset + 1)
-        .unwrap_or(code.len())
-}
+    fn visit_export_all(&mut self, export: &ExportAll) {
+        self.add(&export.src);
+    }
 
-fn skip_block_comment(code: &str, index: usize) -> usize {
-    code[index..]
-        .find("*/")
-        .map(|offset| index + offset + 2)
-        .unwrap_or(code.len())
+    fn visit_call_expr(&mut self, call: &CallExpr) {
+        let loads_a_module = match &call.callee {
+            Callee::Import(_) => true,
+            Callee::Expr(callee) => {
+                matches!(&**callee, Expr::Ident(callee) if callee.sym == *"require")
+            }
+            Callee::Super(_) => false,
+        };
+        if loads_a_module {
+            if let Some(Expr::Lit(Lit::Str(source))) = call.args.first().map(|arg| &*arg.expr) {
+                self.add(source);
+            }
+        }
+        call.visit_children_with(self);
+    }
 }
 
 /// The path `specifier`, written in `from_filename`, names relative to the
@@ -1025,6 +946,50 @@ mod tests {
         let edits = rebase_relative_imports(source, "entry.js", "a/b.js", &carried);
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].2, "../y.js");
+    }
+
+    #[test]
+    fn relative_imports_are_read_from_the_syntax() {
+        let specifiers = |code: &str| -> Vec<String> {
+            relative_imports(code, "module.js")
+                .expect("the code parses")
+                .into_iter()
+                .map(|import| {
+                    assert_eq!(&code[import.start..import.end], import.specifier);
+                    import.specifier
+                })
+                .collect()
+        };
+        assert_eq!(
+            specifiers(
+                r#"import a from "./a.js"; import './b.js'; export { c } from "../c.js";
+                export * from "./d.js"; import e from "pkg";
+                const f = import(/* lazy */ "./f.js").then(() => require("./g.js"));"#
+            ),
+            ["./a.js", "./b.js", "../c.js", "./d.js", "./f.js", "./g.js"]
+        );
+        // Quotes, backticks and comment openers inside another literal.
+        for literal in [
+            r#"/[&<>"']/gu"#,
+            r#"/["]/"#,
+            "/[`]/",
+            r#"/^https?:\/\//u"#,
+            r#"/[/*]/"#,
+            r#"`a ${b ? `"` : "'"} c`"#,
+        ] {
+            assert_eq!(
+                specifiers(&format!("const é = {literal}; import(\"./lazy.js\");")),
+                ["./lazy.js"],
+                "{literal}"
+            );
+        }
+        // Text that only looks like an import.
+        assert!(specifiers(
+            r#"const a = 'import("./a.js")'; // import "./b.js"
+            const c = `from "./c.js"`; const d = /from "./;"#
+        )
+        .is_empty());
+        assert_eq!(relative_imports("const = ;", "module.js"), None);
     }
 
     #[test]
@@ -1232,6 +1197,23 @@ mod tests {
     }
 
     #[test]
+    fn nested_split_keeps_a_dynamic_import_after_a_regex_with_a_quote() {
+        let code = nested_scope_hoist_fixture()
+            .replace("return 1;", r#"return /[&<>"']/u.test("x") ? 1 : 0;"#)
+            .replace("return 10;", r#"import("./lazy.js"); return 10;"#);
+        let modules = split_nested(code, false);
+        assert!(modules.len() > 1, "the import keeps the module whole");
+        let holder = modules
+            .iter()
+            .find(|module| module.code.contains("lazy.js"))
+            .expect("one module holds the import");
+        let imports = relative_imports(&holder.code, &holder.filename).expect("it parses");
+        assert!(imports.iter().any(|import| {
+            resolve_relative_module_filename(&holder.filename, &import.specifier) == "lazy.js"
+        }));
+    }
+
+    #[test]
     fn nested_split_is_refused_when_the_module_imports_a_split_name() {
         // The split gives these names and this path to its own modules, so
         // the import could not be told from a link.
@@ -1260,7 +1242,12 @@ mod tests {
         };
         let bundle = HashSet::from_iter([parent.filename.clone()]);
         for moves_to_public_path in [false, true] {
-            let outside = OutsideImports::of(&parent, &bundle, moves_to_public_path);
+            let outside = OutsideImports::of(
+                &parent,
+                &parent_imports(&parent),
+                &bundle,
+                moves_to_public_path,
+            );
             let resolves = |child_import: &str| {
                 let split = vec![
                     UnpackedModule {
@@ -1530,8 +1517,12 @@ console.log(value);
             },
         ];
 
+        let available = modules
+            .iter()
+            .map(|module| module.filename.clone())
+            .collect();
         assert!(
-            !scope_split_modules_parse(&modules),
+            !scope_split_imports_resolve(&modules, &available, &OutsideImports::default()),
             "invalid nested split output should be rejected before CLI unpack fails"
         );
     }
