@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 
 use serde_json::json;
-use wakaru_core::scope_hoist::trace_scope_hoisted;
+use wakaru_core::scope_hoist::{split_scope_hoisted, trace_scope_hoisted};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = env::args()
@@ -10,6 +10,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: scope_hoist_trace <input.js>")?;
     let source = fs::read_to_string(&path)?;
     let trace = trace_scope_hoisted(&source).ok_or("failed to parse input as an ES module")?;
+
+    // The final modules of an Executable split, with the input ranges each one
+    // holds. Empty when the input does not split.
+    let executable_modules = split_scope_hoisted(&source)
+        .map(|result| result.modules)
+        .unwrap_or_default();
 
     let payload = json!({
         "input": path,
@@ -31,6 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "written_items": item.written_items,
             "signal_cluster": item.signal_cluster,
             "post_write_cluster": item.post_write_cluster,
+        })).collect::<Vec<_>>(),
+        "executable_modules": executable_modules.into_iter().map(|module| json!({
+            "filename": module.filename,
+            "is_entry": module.is_entry,
+            "source_ranges": module.source_ranges,
         })).collect::<Vec<_>>(),
         "cross_write_edges": trace.cross_write_edges.into_iter().map(|edge| json!({
             "writer_item": edge.writer_item,
