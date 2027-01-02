@@ -34,6 +34,15 @@ pub(crate) fn without_url_suffix(spec: &str) -> Option<&str> {
     spec.find(['?', '#']).map(|end| &spec[..end])
 }
 
+/// `spec` up to its URL query or fragment: the file it names, whatever the
+/// query asks for. `None` when it is not relative or has neither.
+pub(crate) fn file_part(spec: &str) -> Option<&str> {
+    if !(spec.starts_with("./") || spec.starts_with("../")) {
+        return None;
+    }
+    spec.find(['?', '#']).map(|end| &spec[..end])
+}
+
 /// [`resolve_relative_specifier`] to a file `contains` holds: `spec` as
 /// written, else without its URL query and fragment.
 pub(crate) fn resolve_relative_specifier_in(

@@ -33,7 +33,8 @@ use super::super::io::{parse_js, print_js};
 use super::super::output_finalize::strip_redundant_module_use_strict;
 use super::super::types::UnpackWarning;
 use crate::analysis::purity::{is_pure_decl, is_pure_default_decl, is_pure_init};
-use crate::module_path::resolve_relative_specifier;
+use crate::facts::resolve_module_key;
+use crate::module_path::{file_part, resolve_relative_specifier};
 
 /// Per-module facts needed to decide dead-module elimination, gathered from the
 /// final Phase-2 AST (before print).
@@ -42,9 +43,10 @@ pub(super) struct ImportReport {
     /// where `has_binding` is true when the import binds specifiers (vs a bare
     /// side-effect import).
     static_imports: Vec<(String, bool)>,
-    /// Sources referenced via dynamic `import("<src>")` / `require("<src>")`.
-    /// These bind a value, so they keep their target alive.
-    dynamic_refs: Vec<String>,
+    /// Sources of `import("<src>")`, `require("<src>")`, and re-exports
+    /// (`export … from "<src>"`). These use a value of their target, so they
+    /// keep it alive.
+    value_refs: Vec<String>,
     /// The module's own top-level code is side-effect-free (only declarations +
     /// exports). Imports are allowed — whether the imported modules are also pure
     /// is decided transitively at the barrier.
@@ -71,20 +73,29 @@ pub(super) fn collect_import_report(
     external_consumers: bool,
 ) -> ImportReport {
     let mut static_imports = Vec::new();
+    let mut value_refs = Vec::new();
     for item in &module.body {
-        if let ModuleItem::ModuleDecl(ModuleDecl::Import(import)) = item {
-            if let Some(src) = import.src.value.as_str() {
-                static_imports.push((src.to_string(), !import.specifiers.is_empty()));
+        let reexported = match item {
+            ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => {
+                if let Some(src) = import.src.value.as_str() {
+                    static_imports.push((src.to_string(), !import.specifiers.is_empty()));
+                }
+                continue;
             }
-        }
+            ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(named)) => named.src.as_deref(),
+            ModuleItem::ModuleDecl(ModuleDecl::ExportAll(all)) => Some(&*all.src),
+            _ => None,
+        };
+        value_refs.extend(reexported.and_then(|src| src.value.as_str().map(str::to_string)));
     }
 
     let mut dyn_collector = DynamicRefCollector::default();
     module.visit_with(&mut dyn_collector);
+    value_refs.extend(dyn_collector.refs);
 
     ImportReport {
         static_imports,
-        dynamic_refs: dyn_collector.refs,
+        value_refs,
         own_body_pure: is_own_body_pure(module),
         is_entry,
         is_helper,
@@ -122,6 +133,7 @@ pub(super) fn eliminate_dead_helper_modules(
         dropped
     };
 
+    let all: HashSet<String> = triples.iter().map(|(name, ..)| name.clone()).collect();
     let mut modules = Vec::with_capacity(triples.len());
     let mut warnings = Vec::new();
     for (filename, code, module_warnings, report) in triples {
@@ -133,7 +145,7 @@ pub(super) fn eliminate_dead_helper_modules(
         let imports_dropped = report.as_ref().is_some_and(|report| {
             report.static_imports.iter().any(|(src, has_binding)| {
                 !has_binding
-                    && resolve_relative_specifier(&filename, src)
+                    && referenced_module(&all, &filename, src)
                         .is_some_and(|target| dropped.contains(&target))
             })
         });
@@ -143,7 +155,7 @@ pub(super) fn eliminate_dead_helper_modules(
             .is_some_and(|report| report.use_strict_waits_for_imports);
 
         if imports_dropped || use_strict_waits {
-            match strip_side_effect_imports(&code, &filename, &dropped, use_strict_waits) {
+            match strip_side_effect_imports(&code, &filename, &all, &dropped, use_strict_waits) {
                 Ok(stripped) => modules.push((filename, stripped)),
                 // Re-parse should not fail (we just printed this code), but fall
                 // back to the unstripped code rather than losing the module.
@@ -155,6 +167,24 @@ pub(super) fn eliminate_dead_helper_modules(
     }
 
     (modules, warnings)
+}
+
+/// The module of `all` that `specifier`, written in `from_filename`, loads
+/// from. It may leave out the `.js` extension and carry a URL query or
+/// fragment. Whatever a query asks for (`./x.js?v=1`, `./x.js?raw`), the file
+/// has to be there.
+fn referenced_module(
+    all: &HashSet<String>,
+    from_filename: &str,
+    specifier: &str,
+) -> Option<String> {
+    [Some(specifier), file_part(specifier)]
+        .into_iter()
+        .flatten()
+        .find_map(|specifier| {
+            let path = resolve_relative_specifier(from_filename, specifier)?;
+            resolve_module_key(|key| all.contains(key), None, &path)
+        })
 }
 
 /// Compute the set of module filenames to drop, via two fixpoints over the
@@ -169,7 +199,7 @@ fn compute_dropped(
             .and_then(|(_, _, _, report)| report.as_ref())
             .expect("reports are present")
     };
-    let all: HashSet<&str> = triples.iter().map(|(name, ..)| name.as_str()).collect();
+    let all: HashSet<String> = triples.iter().map(|(name, ..)| name.clone()).collect();
 
     // Per-module: eager in-set import deps, an external-dep flag (any import that
     // is bare or resolves outside the bundle), and the binding-importer edges.
@@ -182,8 +212,8 @@ fn compute_dropped(
         let report = report.as_ref().expect("reports are present");
         let mut deps = Vec::new();
         for (src, has_binding) in &report.static_imports {
-            match resolve_relative_specifier(filename, src) {
-                Some(target) if all.contains(target.as_str()) => {
+            match referenced_module(&all, filename, src) {
+                Some(target) => {
                     if *has_binding {
                         binding_importers
                             .entry(target.clone())
@@ -199,14 +229,12 @@ fn compute_dropped(
                 }
             }
         }
-        for src in &report.dynamic_refs {
-            if let Some(target) = resolve_relative_specifier(filename, src) {
-                if all.contains(target.as_str()) {
-                    binding_importers
-                        .entry(target)
-                        .or_default()
-                        .push(filename.clone());
-                }
+        for src in &report.value_refs {
+            if let Some(target) = referenced_module(&all, filename, src) {
+                binding_importers
+                    .entry(target)
+                    .or_default()
+                    .push(filename.clone());
             }
         }
         in_deps.insert(filename.as_str(), deps);
@@ -282,6 +310,7 @@ fn compute_dropped(
 fn strip_side_effect_imports(
     code: &str,
     from_filename: &str,
+    all: &HashSet<String>,
     dropped: &HashSet<String>,
     use_strict_waits: bool,
 ) -> Result<String> {
@@ -298,7 +327,7 @@ fn strip_side_effect_imports(
             let Some(src) = import.src.value.as_str() else {
                 return true;
             };
-            !resolve_relative_specifier(from_filename, src)
+            !referenced_module(all, from_filename, src)
                 .is_some_and(|target| dropped.contains(&target))
         });
         if use_strict_waits {
@@ -381,14 +410,14 @@ mod tests {
 
     fn report(
         static_imports: Vec<(&str, bool)>,
-        dynamic_refs: Vec<&str>,
+        value_refs: Vec<&str>,
         own_body_pure: bool,
         is_entry: bool,
         is_helper: bool,
     ) -> Option<ImportReport> {
         let mut report = report_with_external_consumers(
             static_imports,
-            dynamic_refs,
+            value_refs,
             own_body_pure,
             is_entry,
             is_helper,
@@ -399,7 +428,7 @@ mod tests {
 
     fn report_with_external_consumers(
         static_imports: Vec<(&str, bool)>,
-        dynamic_refs: Vec<&str>,
+        value_refs: Vec<&str>,
         own_body_pure: bool,
         is_entry: bool,
         is_helper: bool,
@@ -409,7 +438,7 @@ mod tests {
                 .into_iter()
                 .map(|(s, b)| (s.to_string(), b))
                 .collect(),
-            dynamic_refs: dynamic_refs.into_iter().map(str::to_string).collect(),
+            value_refs: value_refs.into_iter().map(str::to_string).collect(),
             own_body_pure,
             is_entry,
             is_helper,
@@ -573,15 +602,15 @@ mod tests {
     }
 
     #[test]
-    fn report_collects_dynamic_refs() {
+    fn report_collects_value_refs() {
         let report = collect_import_report(
             &parse("const x = import(\"./a.js\"); const y = require(\"./b.js\");"),
             false,
             false,
             false,
         );
-        assert!(report.dynamic_refs.contains(&"./a.js".to_string()));
-        assert!(report.dynamic_refs.contains(&"./b.js".to_string()));
+        assert!(report.value_refs.contains(&"./a.js".to_string()));
+        assert!(report.value_refs.contains(&"./b.js".to_string()));
     }
 
     #[test]
@@ -627,6 +656,42 @@ mod tests {
         ];
         let (modules, _) = eliminate_dead_helper_modules(triples);
         assert!(names(&modules).contains(&"helper.js"));
+    }
+
+    #[test]
+    fn keeps_a_helper_used_through_any_spelling_of_its_file() {
+        let helper = "export default function _x() {}";
+        let run = |user: &str, other: &str| {
+            let module = |name: &str, code: &str, is_helper| {
+                let report = collect_import_report(&parse(code), false, is_helper, false);
+                (name.to_string(), code.to_string(), vec![], Some(report))
+            };
+            let (modules, _) = eliminate_dead_helper_modules(vec![
+                module("lib/helper.js", helper, true),
+                module("lib/user.js", user, false),
+                module("other.js", other, false),
+            ]);
+            modules
+        };
+        let unused = "import \"./lib/helper.js?v=1\"; console.log(1);";
+        for user in [
+            "import _x from \"./helper.js?v=1\"; console.log(_x);",
+            "import _x from \"./helper.js?raw\"; console.log(_x);",
+            "import _x from \"./helper.js#part\"; console.log(_x);",
+            "import _x from \"./helper\"; console.log(_x);",
+            "export { default as x } from \"./helper.js\";",
+            "export * from \"./helper.js\";",
+            "export const load = () => import(\"./helper.js?v=1\");",
+        ] {
+            assert!(
+                names(&run(user, unused)).contains(&"lib/helper.js"),
+                "{user}"
+            );
+        }
+        // No module uses it: the bare imports of it go as well.
+        let modules = run("import \"./helper\"; console.log(2);", unused);
+        assert_eq!(names(&modules), ["lib/user.js", "other.js"]);
+        assert!(modules.iter().all(|(_, code)| !code.contains("import")));
     }
 
     #[test]
