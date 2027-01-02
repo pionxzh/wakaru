@@ -7544,3 +7544,73 @@ fn scope_hoisted_modules_evaluate_in_source_order() {
         }
     }
 }
+
+#[test]
+fn nested_scope_split_exports_the_commonjs_exports_from_the_parent() {
+    let group = |name: &str| {
+        format!(
+            "function {name}1() {{ return 1; }}
+            function {name}2() {{ return {name}1() + 1; }}
+            function {name}3() {{ return {name}2() * 2; }}
+            function {name}4() {{ return {name}3() + 3; }}
+            function {name}5() {{ return {name}4() + 4; }}\n"
+        )
+    };
+    let source = format!(
+        r#"(self.webpackChunkdemo = self.webpackChunkdemo || []).push([[0], {{
+          100: function(module, exports, require) {{
+            "use strict";
+            var tools = require(200);
+            {}{}
+            module.exports.write = function(value) {{ return tools.join(alpha5(), beta5(), value); }};
+            module.exports.read = beta5;
+          }},
+          200: function(module, exports, require) {{
+            exports.join = function(a, b, c) {{ return a + b + c; }};
+          }},
+          300: function(module, exports, require) {{
+            var codec = require(100);
+            console.log(codec.write(1), codec.read());
+          }}
+        }}]);"#,
+        group("alpha"),
+        group("beta")
+    );
+    let output = unpack_files(
+        vec![UnpackInput {
+            filename: "chunk.js".to_string(),
+            source,
+        }],
+        DecompileOptions {
+            heuristic_split: true,
+            level: wakaru_core::RewriteLevel::Aggressive,
+            ..Default::default()
+        },
+    )
+    .expect("the chunk should unpack");
+
+    let code = |filename: &str| -> &str {
+        &output
+            .modules
+            .iter()
+            .find(|(name, _)| name == filename)
+            .unwrap_or_else(|| panic!("no {filename} in {:#?}", output.modules))
+            .1
+    };
+    let parent = code("module-100.js");
+    assert!(parent.contains("export const write = "), "{parent}");
+    assert!(parent.contains("as read }"), "{parent}");
+    let children = output
+        .modules
+        .iter()
+        .filter(|(name, _)| name.starts_with("module-100/"))
+        .collect::<Vec<_>>();
+    assert_eq!(children.len(), 2, "{:#?}", output.modules);
+    for (name, child) in children {
+        assert!(
+            !child.contains("write") && !child.contains("read"),
+            "{name}:\n{child}"
+        );
+    }
+    assert_eq!(validate_output_modules(&output.modules), vec![]);
+}

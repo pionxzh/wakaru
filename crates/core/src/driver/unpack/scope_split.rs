@@ -8,9 +8,7 @@
 use crate::collections::HashSet;
 
 use swc_core::common::{sync::Lrc, Mark, SourceMap, GLOBALS};
-use swc_core::ecma::ast::{
-    CallExpr, Callee, ExportAll, Expr, Ident, ImportDecl, Lit, NamedExport, Str, UnaryExpr, UnaryOp,
-};
+use swc_core::ecma::ast::{CallExpr, Callee, ExportAll, Expr, ImportDecl, Lit, NamedExport, Str};
 use swc_core::ecma::transforms::base::resolver;
 use swc_core::ecma::visit::{Visit, VisitMutWith, VisitWith};
 
@@ -279,9 +277,10 @@ fn split_nested_module_by_source(
     .filter(is_usable_nested_split)
 }
 
-/// [`references_commonjs_wrapper`] outside top-level ES module markers
-/// ([`scope_hoist::is_esmodule_marker`]). The source split keeps those in the entry, which keeps the
-/// parent's identity, so the entry reads as the unsplit module did.
+/// [`scope_hoist::references_commonjs_wrapper`] outside top-level ES module
+/// markers ([`scope_hoist::is_esmodule_marker`]). The source split keeps those
+/// in the entry, which keeps the parent's identity, so the entry reads as the
+/// unsplit module did.
 fn references_commonjs_beyond_esmodule_marker(
     module: &swc_core::ecma::ast::Module,
     unresolved_mark: Mark,
@@ -296,7 +295,7 @@ fn references_commonjs_beyond_esmodule_marker(
             .collect(),
         shebang: None,
     };
-    references_commonjs_wrapper(&rest, unresolved_mark)
+    scope_hoist::references_commonjs_wrapper(&rest, unresolved_mark)
 }
 
 /// The output path for an original file a source map names: the path below
@@ -443,7 +442,7 @@ fn split_esm_recovered_scope_hoisted_module(
     level: RewriteLevel,
 ) -> Option<UnpackResult> {
     with_recovered_module(source, filename, level, |module, cm, unresolved_mark| {
-        if references_commonjs_wrapper(module, unresolved_mark) {
+        if scope_hoist::references_commonjs_wrapper(module, unresolved_mark) {
             return None;
         }
         scope_hoist::split_scope_hoisted_module_with_mode(
@@ -463,7 +462,7 @@ fn split_esm_recovered_scope_hoisted_module(
 /// load.
 fn recovers_without_commonjs(source: &str, filename: &str, level: RewriteLevel) -> bool {
     with_recovered_module(source, filename, level, |module, _, unresolved_mark| {
-        (!references_commonjs_wrapper(module, unresolved_mark)).then_some(())
+        (!scope_hoist::references_commonjs_wrapper(module, unresolved_mark)).then_some(())
     })
     .is_some()
 }
@@ -507,44 +506,6 @@ fn with_recovered_module<R>(
         );
         then(&module, cm, unresolved_mark)
     })
-}
-
-/// A free `module` or `exports` reference other than a `typeof` operand. A
-/// `typeof module` probe (UMD detection) is valid in an ES module.
-fn references_commonjs_wrapper(
-    module: &swc_core::ecma::ast::Module,
-    unresolved_mark: Mark,
-) -> bool {
-    struct Finder {
-        unresolved_mark: Mark,
-        found: bool,
-    }
-
-    impl Visit for Finder {
-        fn visit_unary_expr(&mut self, unary: &UnaryExpr) {
-            if unary.op == UnaryOp::TypeOf {
-                if let Expr::Ident(_) = crate::utils::paren::strip_parens(&unary.arg) {
-                    return;
-                }
-            }
-            unary.visit_children_with(self);
-        }
-
-        fn visit_ident(&mut self, ident: &Ident) {
-            if ident.ctxt.outer() == self.unresolved_mark
-                && matches!(ident.sym.as_ref(), "module" | "exports")
-            {
-                self.found = true;
-            }
-        }
-    }
-
-    let mut finder = Finder {
-        unresolved_mark,
-        found: false,
-    };
-    module.visit_with(&mut finder);
-    finder.found
 }
 
 fn namespace_scope_hoisted_split(

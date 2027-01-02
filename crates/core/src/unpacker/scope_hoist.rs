@@ -325,7 +325,7 @@ fn split_from_module(
     let modules = match render_mode {
         ScopeHoistRenderMode::Executable => {
             let body = prepare_executable_body(body)?;
-            let (items, segments) = plan_executable_segments(&body)?;
+            let (items, segments) = plan_executable_segments(&body, origin)?;
             emit_clusters(
                 &body,
                 &items,
@@ -612,17 +612,22 @@ fn name_default_exports(body: Cow<'_, [ModuleItem]>) -> Cow<'_, [ModuleItem]> {
 /// source order.
 ///
 /// The entry holds the input's module requests and export lists, and code only
-/// from the first item that [`runs_only_in_entry`] on. `None` when the program
+/// from the first item that [`runs_only_in_entry`], or that uses the module's
+/// own CommonJS exports ([`commonjs_items`]), on. `None` when the program
 /// makes fewer than two groups; such a tail is one only when it declares as
 /// much as any other group.
-fn plan_executable_segments(body: &[ModuleItem]) -> Option<(Vec<TopLevelItem>, Vec<Cluster>)> {
+fn plan_executable_segments(
+    body: &[ModuleItem],
+    origin: ScopeHoistSource,
+) -> Option<(Vec<TopLevelItem>, Vec<Cluster>)> {
     let items = collect_top_level_items(body);
     let graph = build_reference_graph(&items);
     let mut uf = UnionFind::new(items.len());
     apply_merge_signals(&items, &graph, &mut uf);
     merge_adjacent_cross_item_writes(&graph, &mut uf);
     let labels = source_order_labels(&items, &extract_root_clusters(&items, &mut uf))?;
-    let segments = executable_segments(body, &items, &graph, &labels);
+    let commonjs = commonjs_items(body, &items, origin);
+    let segments = executable_segments(body, &items, &graph, &labels, &commonjs);
     let (entry, chunks) = segments.split_last()?;
     let entry_declarations = entry
         .item_indices
@@ -674,6 +679,7 @@ fn executable_segments(
     items: &[TopLevelItem],
     graph: &ReferenceGraph,
     labels: &[usize],
+    commonjs: &[bool],
 ) -> Vec<Cluster> {
     let Some(last_item) = items.len().checked_sub(1) else {
         return Vec::new();
@@ -686,7 +692,10 @@ fn executable_segments(
         reach[first] = reach[first].max(last);
     };
 
-    let entry_start = body.iter().position(runs_only_in_entry);
+    let entry_start = body
+        .iter()
+        .zip(commonjs)
+        .position(|(item, &commonjs)| commonjs || runs_only_in_entry(item));
     for (item, pair) in labels.windows(2).enumerate() {
         if pair[0] == pair[1] && entry_start != Some(item + 1) {
             join(item, item + 1);
@@ -698,7 +707,7 @@ fn executable_segments(
             join(*first_declaration.entry(name).or_insert(index), index);
         }
     }
-    let positions = hoisted_positions(body, items, graph);
+    let positions = hoisted_positions(body, items, graph, commonjs);
     for index in (0..items.len()).filter(|&index| !is_entry_module_request_or_export(&body[index]))
     {
         for &target in &graph.writes[index] {
@@ -792,14 +801,20 @@ fn executable_segments(
 /// evaluating the declaration does nothing, so any module that loads early
 /// enough can hold it. Classes, and functions that a variable holds, are
 /// created where they stand and keep their index. So does a function that
-/// another item assigns to, which has to share that item's module, and one
-/// whose name another item declares as well.
+/// another item assigns to, which has to share that item's module, one whose
+/// name another item declares as well, and one that uses the input's CommonJS
+/// exports (`commonjs`), which only the entry can.
 fn hoisted_positions(
     body: &[ModuleItem],
     items: &[TopLevelItem],
     graph: &ReferenceGraph,
+    commonjs: &[bool],
 ) -> Vec<usize> {
-    let mut movable: Vec<bool> = body.iter().map(is_function_declaration).collect();
+    let mut movable: Vec<bool> = body
+        .iter()
+        .zip(commonjs)
+        .map(|(item, &commonjs)| !commonjs && is_function_declaration(item))
+        .collect();
     for &written in graph.writes.iter().flatten() {
         movable[written] = false;
     }
@@ -939,6 +954,8 @@ fn module_request_imports<'a>(
 ///   that does not import it, so a later segment would run during the wait.
 /// - A `return` of a lifted function body ends the rest of that body.
 /// - `export default` of an unnamed value has no binding to re-export.
+///
+/// [`commonjs_items`] lists the items that have to for another reason.
 fn runs_only_in_entry(item: &ModuleItem) -> bool {
     match item {
         ModuleItem::Stmt(statement) => {
@@ -949,6 +966,103 @@ fn runs_only_in_entry(item: &ModuleItem) -> bool {
             super::module_items_have_top_level_await(std::slice::from_ref(item))
         }
         ModuleItem::ModuleDecl(_) => !is_entry_module_request_or_export(item),
+    }
+}
+
+/// Which items read or write the input's own CommonJS exports: the free
+/// `module` or `exports`. They belong to the file that stands for the input,
+/// so a segment that wrote `module.exports.a` would export `a` in the input's
+/// place, and the entry would export nothing.
+///
+/// A nested module had a CommonJS wrapper around it. A direct asset is CommonJS
+/// only when a top-level statement writes the exports whatever happens;
+/// otherwise a free `module` is at most a probe of a library bundled into it.
+fn commonjs_items(
+    body: &[ModuleItem],
+    items: &[TopLevelItem],
+    origin: ScopeHoistSource,
+) -> Vec<bool> {
+    let names_wrapper = |item: &TopLevelItem| {
+        item.referenced_names
+            .iter()
+            .any(|name| matches!(name.as_ref(), "module" | "exports"))
+    };
+    if !items.iter().any(names_wrapper) {
+        return vec![false; body.len()];
+    }
+    let mut module = Module {
+        span: DUMMY_SP,
+        body: body.to_vec(),
+        shebang: None,
+    };
+    let unresolved_mark = super::resolve_prepared_module(&mut module);
+    if matches!(origin, ScopeHoistSource::DirectAsset)
+        && !module
+            .body
+            .iter()
+            .any(|item| always_writes_commonjs_exports(item, unresolved_mark))
+    {
+        return vec![false; body.len()];
+    }
+    module
+        .body
+        .iter()
+        .map(|item| references_commonjs_wrapper(item, unresolved_mark))
+        .collect()
+}
+
+/// An assignment to `module.exports`, `exports.name`, or a property below
+/// them that is a statement of its own.
+fn always_writes_commonjs_exports(item: &ModuleItem, unresolved_mark: Mark) -> bool {
+    let ModuleItem::Stmt(Stmt::Expr(statement)) = item else {
+        return false;
+    };
+    let Expr::Assign(assign) = strip_parens(&statement.expr) else {
+        return false;
+    };
+    let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &assign.left else {
+        return false;
+    };
+    let mut object = strip_parens(&target.obj);
+    while let Expr::Member(member) = object {
+        object = strip_parens(&member.obj);
+    }
+    matches!(object, Expr::Ident(_)) && references_commonjs_wrapper(object, unresolved_mark)
+}
+
+/// A free `module` or `exports` reference other than a `typeof` operand. A
+/// `typeof module` probe (UMD detection) is valid in an ES module.
+pub(crate) fn references_commonjs_wrapper<N: VisitWith<CommonJsWrapperFinder>>(
+    node: &N,
+    unresolved_mark: Mark,
+) -> bool {
+    let mut finder = CommonJsWrapperFinder {
+        unresolved_mark,
+        found: false,
+    };
+    node.visit_with(&mut finder);
+    finder.found
+}
+
+pub(crate) struct CommonJsWrapperFinder {
+    unresolved_mark: Mark,
+    found: bool,
+}
+
+impl Visit for CommonJsWrapperFinder {
+    fn visit_unary_expr(&mut self, unary: &UnaryExpr) {
+        if unary.op == UnaryOp::TypeOf && matches!(strip_parens(&unary.arg), Expr::Ident(_)) {
+            return;
+        }
+        unary.visit_children_with(self);
+    }
+
+    fn visit_ident(&mut self, ident: &Ident) {
+        if ident.ctxt.outer() == self.unresolved_mark
+            && matches!(ident.sym.as_ref(), "module" | "exports")
+        {
+            self.found = true;
+        }
     }
 }
 
@@ -1044,7 +1158,8 @@ fn debug_clusters(source: &str) -> Vec<(Vec<String>, bool)> {
             .ok()
             .unwrap();
         let body = prepare_executable_body(Cow::Borrowed(&module.body)).unwrap();
-        let (items, clusters) = plan_executable_segments(&body).unwrap();
+        let (items, clusters) =
+            plan_executable_segments(&body, ScopeHoistSource::DirectAsset).unwrap();
         clusters
             .iter()
             .map(|c| {

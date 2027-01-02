@@ -1509,7 +1509,12 @@ together with everything after it:
 - a `return` that belongs to a lifted IIFE body, because it ends the rest of
   that body;
 - an `export default` of a value without a name, which has no binding to
-  export from another module.
+  export from another module;
+- a use of the input's own CommonJS exports (a free `module` or `exports`,
+  except under `typeof`), because those exports belong to the file that stands
+  for the input. In a whole asset this applies only when a top-level statement
+  assigns to them unconditionally; otherwise a free `module` is at most a
+  bundled library's probe.
 
 An input with a top-level `using` declaration is not split, since the resource
 has to outlive every segment. Neither is an input whose joined segments leave

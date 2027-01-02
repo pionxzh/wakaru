@@ -2751,3 +2751,66 @@ fn only_an_unassigned_function_declaration_moves() {
         assert_eq!(joined, !moves, "{declaration}: {modules:#?}");
     }
 }
+
+#[test]
+fn executable_entry_keeps_the_commonjs_exports_of_the_input() {
+    let source = format!(
+        "{}{}module.exports.first = a;\nfunction last() {{ return b(); }}\nexports.last = last;",
+        segment_group("a"),
+        segment_group("b")
+    );
+    let modules = split(&source).expect("the source should split");
+    assert_eq!(modules.len(), 3, "{modules:#?}");
+    for (filename, code, is_entry) in &modules {
+        assert_eq!(code.contains("exports."), *is_entry, "{filename}:\n{code}");
+    }
+    let entry = &modules.last().unwrap().1;
+    assert!(
+        entry.contains("import { a } from \"./chunk_a1.js\""),
+        "{entry}"
+    );
+}
+
+#[test]
+fn function_that_reads_the_commonjs_exports_does_not_move() {
+    // `a` calls `late`, so both stay with the exports that `late` reads.
+    let source = format!(
+        "{}{}{}function late() {{ return module.exports.limit; }}\nmodule.exports.limit = c();",
+        segment_group("b"),
+        segment_group("c"),
+        segment_group("a").replace("return 1;", "return late();")
+    );
+    let modules = split(&source).expect("the source should split");
+    assert_eq!(modules.len(), 3, "{modules:#?}");
+    let entry = &modules.last().unwrap().1;
+    assert!(
+        entry.contains("function late(") && entry.contains("function a1("),
+        "{entry}"
+    );
+}
+
+#[test]
+fn module_probes_and_local_exports_stay_in_their_segment() {
+    for statement in [
+        // Only tells whether CommonJS is there.
+        "globalThis.cjs = typeof module;",
+        "(function(module, exports) { module.exports = exports; })({}, {});",
+        // A library bundled into the input asks where it runs.
+        "if (typeof module === \"object\") module.exports = a;",
+        "var root = typeof exports == \"object\" && exports && !exports.nodeType && exports;",
+    ] {
+        let source = format!(
+            "{}{statement}\n{}{}",
+            segment_group("a"),
+            segment_group("b"),
+            segment_group("c")
+        );
+        let modules = split_valid(&source);
+        assert_eq!(modules.len(), 4, "{statement}: {modules:#?}");
+        let entry = &modules.last().unwrap().1;
+        assert!(
+            !entry.contains("module") && !entry.contains("exports"),
+            "{statement}:\n{entry}"
+        );
+    }
+}
