@@ -1,3 +1,5 @@
+mod packer;
+
 use anyhow::Result;
 use swc_core::common::{sync::Lrc, Mark, SourceMap, GLOBALS};
 use swc_core::ecma::transforms::base::resolver;
@@ -47,6 +49,14 @@ pub fn decompile_owned(
                 .map_err(|error| (DriverErrorKind::Parse, error))?
         };
         let mut module = parsed.module;
+        if parsed.recoverable_errors.is_empty()
+            && options.sourcemap.is_none()
+            && !options.emit_source_map
+        {
+            if let Some(decoded) = packer::recover(&module, cm.clone()) {
+                module = decoded;
+            }
+        }
 
         let unresolved_mark = Mark::new();
         let top_level_mark = Mark::new();

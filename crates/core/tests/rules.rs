@@ -22,6 +22,7 @@ mod noop_pipeline;
 mod obj_shorthand_rule;
 mod object_assign_spread_rule;
 mod output_validate_check;
+mod packer;
 mod pipeline_helpers_rule;
 mod pipeline_properties;
 mod pipeline_ts_async_helpers_rule;
